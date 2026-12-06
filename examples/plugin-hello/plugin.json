@@ -1,0 +1,15 @@
+{
+    "id": "hello",
+    "name": "Hello 插件",
+    "version": "1.0.0",
+    "apiVersion": 1,
+    "description": "一个演示插件：提供命令、通知与一个简单路由",
+    "engine": "./engine.js",
+    "renderer": "./renderer.js",
+    "activation": { "onStartup": true },
+    "permissions": {
+        "engine": ["routes", "tasks"],
+        "renderer": ["engine.invoke", "notify", "navigate"]
+    },
+    "bundled": false
+}

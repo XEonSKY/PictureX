@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="PictureX">
+    <defs>
+        <clipPath id="px-icon-window">
+            <rect x="248" y="352" width="496" height="352" rx="36" />
+        </clipPath>
+    </defs>
+    <rect width="1024" height="1024" rx="224" fill="#0A59F7" />
+    <rect x="248" y="288" width="560" height="416" rx="64" fill="#6FA6FF" />
+    <rect x="216" y="320" width="560" height="416" rx="64" fill="#FFFFFF" />
+    <rect x="248" y="352" width="496" height="352" rx="36" fill="#0630AC" />
+    <g clip-path="url(#px-icon-window)">
+        <circle cx="596" cy="426" r="46" fill="#FFFFFF" />
+        <path
+            d="M248 672 L248 634 L396 474 L520 594 L616 540 L744 630 L744 672 Z"
+            fill="#FFFFFF"
+            stroke="#FFFFFF"
+            stroke-width="24"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+        />
+        <rect x="248" y="672" width="496" height="32" fill="#6FA6FF" />
+    </g>
+</svg>

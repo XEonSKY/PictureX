@@ -1,0 +1,192 @@
+import { AppError } from '@picturex/contracts'
+import type { AppDatabase } from '../database'
+
+/** 相册锁行。 */
+export interface AlbumLock {
+    /** 相册 ID */
+    readonly albumId: string
+    /** 关联任务 ID */
+    readonly taskId: string | null
+    /** 锁类型，如 import、compaction */
+    readonly kind: string
+    /** 进程 ID */
+    readonly pid: number | null
+    /** 获取时间 */
+    readonly acquiredAt: number
+}
+
+/** 获取锁参数。 */
+export interface AcquireLockInput {
+    /** 关联任务 ID */
+    readonly taskId?: string | null
+    /** 锁类型 */
+    readonly kind: string
+    /** 进程 ID */
+    readonly pid?: number | null
+    /** 锁超时毫秒，默认 30 分钟 */
+    readonly ttlMs?: number
+    /** 当前时间，便于测试 */
+    readonly now?: number
+}
+
+/** 清理参数。 */
+export interface CleanupLocksOptions {
+    /** 锁超时毫秒，默认 30 分钟 */
+    readonly ttlMs?: number
+    /** 当前时间，便于测试 */
+    readonly now?: number
+}
+
+/** 数据库原始锁行。 */
+interface RawLockRow {
+    album_id: string
+    task_id: string | null
+    kind: string
+    pid: number | null
+    acquired_at: number
+}
+
+/**
+ * 映射锁行。
+ *
+ * @param row 原始行
+ * @returns 相册锁
+ */
+function toLock(row: RawLockRow): AlbumLock {
+    return {
+        albumId: row.album_id,
+        taskId: row.task_id,
+        kind: row.kind,
+        pid: row.pid,
+        acquiredAt: row.acquired_at,
+    }
+}
+
+/**
+ * 读取相册当前锁。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @returns 锁；未加锁返回 null
+ */
+export function readAlbumLock(database: AppDatabase, albumId: string): AlbumLock | null {
+    const row = database.prepare('SELECT * FROM album_locks WHERE album_id = ?').get(albumId) as
+        RawLockRow | undefined
+    return row ? toLock(row) : null
+}
+
+/**
+ * 列出全部相册锁。
+ *
+ * @param database 应用数据库
+ * @returns 锁列表
+ */
+export function listAlbumLocks(database: AppDatabase): AlbumLock[] {
+    const rows = database
+        .prepare('SELECT * FROM album_locks ORDER BY acquired_at ASC')
+        .all() as unknown as RawLockRow[]
+    return rows.map(toLock)
+}
+
+/**
+ * 获取相册锁，同一相册同时只允许一个持有者。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param input 获取参数
+ * @returns 新的锁
+ * @throws {AppError} 锁未过期时抛出 CONFLICT
+ */
+export function acquireAlbumLock(
+    database: AppDatabase,
+    albumId: string,
+    input: AcquireLockInput,
+): AlbumLock {
+    const now = input.now ?? Date.now()
+    const ttlMs = input.ttlMs ?? 30 * 60_000
+    const existing = readAlbumLock(database, albumId)
+    if (existing && existing.acquiredAt + ttlMs > now) {
+        if (existing.taskId === (input.taskId ?? null) && existing.kind === input.kind) {
+            return existing
+        }
+        throw new AppError('CONFLICT', '相册已被其他任务锁定')
+    }
+    database
+        .prepare(
+            `INSERT INTO album_locks (album_id, task_id, kind, pid, acquired_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (album_id) DO UPDATE SET
+                 task_id = excluded.task_id, kind = excluded.kind,
+                 pid = excluded.pid, acquired_at = excluded.acquired_at`,
+        )
+        .run(albumId, input.taskId ?? null, input.kind, input.pid ?? process.pid, now)
+    return {
+        albumId,
+        taskId: input.taskId ?? null,
+        kind: input.kind,
+        pid: input.pid ?? process.pid,
+        acquiredAt: now,
+    }
+}
+
+/**
+ * 释放相册锁。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param taskId 指定任务 ID 时只释放该任务的锁
+ * @returns 是否释放
+ */
+export function releaseAlbumLock(database: AppDatabase, albumId: string, taskId?: string): boolean {
+    const existing = readAlbumLock(database, albumId)
+    if (!existing) {
+        return false
+    }
+    if (taskId !== undefined && existing.taskId !== taskId) {
+        return false
+    }
+    database.prepare('DELETE FROM album_locks WHERE album_id = ?').run(albumId)
+    return true
+}
+
+/**
+ * 清理超时锁。
+ *
+ * @param database 应用数据库
+ * @param options 清理参数
+ * @returns 清理数量
+ */
+export function cleanupStaleLocks(
+    database: AppDatabase,
+    options: CleanupLocksOptions = {},
+): number {
+    const now = options.now ?? Date.now()
+    const ttlMs = options.ttlMs ?? 30 * 60_000
+    const result = database
+        .prepare('DELETE FROM album_locks WHERE acquired_at < ?')
+        .run(now - ttlMs) as { changes: number }
+    return Number(result.changes)
+}
+
+/**
+ * 在相册锁保护下执行异步操作，结束时自动释放。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param input 获取参数
+ * @param action 操作体
+ * @returns 操作结果
+ */
+export async function withAlbumLock<T>(
+    database: AppDatabase,
+    albumId: string,
+    input: AcquireLockInput,
+    action: () => Promise<T> | T,
+): Promise<T> {
+    acquireAlbumLock(database, albumId, input)
+    try {
+        return await action()
+    } finally {
+        releaseAlbumLock(database, albumId, input.taskId ?? undefined)
+    }
+}

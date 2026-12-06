@@ -1,0 +1,13 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "rootDir": "src",
+        "outDir": "../../dist/out/types/core",
+        "emitDeclarationOnly": true,
+        "tsBuildInfoFile": "../../dist/out/types/core/.tsbuildinfo"
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["src/**/*.test.ts"],
+    "references": [{ "path": "../contracts" }, { "path": "../runtime" }]
+}

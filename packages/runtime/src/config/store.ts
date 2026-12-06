@@ -1,0 +1,506 @@
+import { randomBytes } from 'node:crypto'
+import {
+    copyFileSync,
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    writeFileSync,
+} from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { parseSettings, settingsSchema, type Settings } from '@picturex/contracts'
+import { withConfigFileLock } from './file-lock'
+import {
+    configGroupNames,
+    configGroups,
+    configKeyToPath,
+    configPathToKey,
+    type ConfigGroup,
+    type ConfigPath,
+    type GroupSettingsKey,
+    type ValueOfPath,
+} from './groups'
+
+/** 当前配置文件结构版本；不兼容的旧配置直接回落默认值。 */
+export const configVersion = 0
+
+/** 配置文件内容。 */
+export interface ConfigFileContent {
+    /** 结构版本 */
+    readonly version: number
+    /** 数据目录指针；null 表示使用默认目录 */
+    readonly dataDir: string | null
+    /** 扁平设置快照 */
+    readonly settings: Settings
+}
+
+/** 配置存储创建参数。 */
+export interface ConfigStoreOptions {
+    /** `config.json` 绝对路径 */
+    readonly filePath: string
+}
+
+/** 配置变更监听器。 */
+export type ConfigChangeListener = (settings: Settings, changed: readonly ConfigPath[]) => void
+
+/** 默认设置。 */
+const defaultSettings: Settings = settingsSchema.parse({})
+
+/** 进程内配置存储缓存，键为解析后的绝对路径。 */
+const stores = new Map<string, ConfigStore>()
+
+/**
+ * 读取磁盘上的配置文件。
+ *
+ * 文件缺失或损坏时返回默认值；损坏或字段非法的文件会先备份再回退。
+ *
+ * @param filePath `config.json` 绝对路径
+ * @returns 配置文件内容
+ */
+export function readConfigFile(filePath: string): ConfigFileContent {
+    const store = createConfigStore({ filePath })
+    return {
+        version: store.version,
+        dataDir: store.dataDir,
+        settings: store.snapshot(),
+    }
+}
+
+/**
+ * 写入完整配置文件。
+ *
+ * 只保留 `version`、`dataDir` 与当前设置分组，未知字段不会写回。
+ *
+ * @param filePath `config.json` 绝对路径
+ * @param content 配置内容
+ * @returns 无
+ * @throws {TypeError} 设置字段非法时抛出
+ */
+export function writeConfigFile(filePath: string, content: ConfigFileContent): void {
+    getConfigStore(filePath).replaceAll({
+        dataDir: content.dataDir,
+        settings: content.settings,
+    })
+}
+
+/**
+ * 只写入数据目录指针，保留磁盘上的其余字段。
+ *
+ * 主进程切换数据目录时走这里：它只关心指针，不应该用自己那份（可能过期的）
+ * 设置快照覆盖引擎进程刚保存的配置。
+ *
+ * @param filePath `config.json` 绝对路径
+ * @param dataDir 数据目录绝对路径；null 表示回到默认目录
+ * @returns 无
+ * @throws {TypeError} 指针类型非法时抛出
+ */
+export function writeConfigDataDir(filePath: string, dataDir: string | null): void {
+    if (dataDir !== null && typeof dataDir !== 'string') {
+        throw new TypeError('数据目录指针必须是字符串或 null')
+    }
+    getConfigStore(filePath).setDataDir(dataDir)
+}
+
+/**
+ * 创建配置存储。
+ *
+ * 不进入进程缓存，适合一次性读取或测试。
+ *
+ * @param options 创建参数
+ * @returns 配置存储
+ */
+export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
+    return new ConfigStore(options)
+}
+
+/**
+ * 获取进程内共享的配置存储。
+ *
+ * 同一路径只会读取一次磁盘；写入后缓存同步更新。
+ *
+ * @param filePath `config.json` 绝对路径
+ * @returns 配置存储
+ */
+export function getConfigStore(filePath: string): ConfigStore {
+    const key = resolve(filePath)
+    const existing = stores.get(key)
+    if (existing) {
+        return existing
+    }
+    const store = new ConfigStore({ filePath: key })
+    stores.set(key, store)
+    return store
+}
+
+/**
+ * 清除配置存储缓存。
+ *
+ * @param filePath 指定路径时只清除该路径；省略时清除全部
+ * @returns 无
+ */
+export function clearConfigStoreCache(filePath?: string): void {
+    if (filePath === undefined) {
+        stores.clear()
+        return
+    }
+    stores.delete(resolve(filePath))
+}
+
+/**
+ * 分组配置存储。
+ *
+ * 磁盘结构按功能分组，运行时通过 `get('pixiv.enabled')` 形式的点路径读写，
+ * 对外仍以扁平 `Settings` 快照提供给 IPC 与表单。
+ */
+export class ConfigStore {
+    /** `config.json` 绝对路径。 */
+    readonly filePath: string
+
+    private versionValue = configVersion
+    private dataDirValue: string | null = null
+    /** 数据目录指针是否被本进程改动；未改动时写盘沿用磁盘值，避免回退别的进程刚写入的指针。 */
+    private dataDirDirty = false
+    private settingsValue: Settings = structuredClone(defaultSettings)
+    private readonly listeners = new Set<ConfigChangeListener>()
+
+    /**
+     * 创建配置存储并立即读取磁盘。
+     *
+     * @param options 创建参数
+     */
+    constructor(options: ConfigStoreOptions) {
+        this.filePath = resolve(options.filePath)
+        this.load()
+    }
+
+    /** 配置文件结构版本。 */
+    get version(): number {
+        return this.versionValue
+    }
+
+    /** 数据目录指针；null 表示使用默认目录。 */
+    get dataDir(): string | null {
+        return this.dataDirValue
+    }
+
+    /**
+     * 读取扁平设置快照。
+     *
+     * @returns 设置副本
+     */
+    snapshot(): Settings {
+        return structuredClone(this.settingsValue)
+    }
+
+    /**
+     * 按点路径读取配置。
+     *
+     * @param path 形如 `pixiv.enabled` 的点路径
+     * @returns 配置值
+     * @throws {TypeError} 路径不存在时抛出
+     */
+    get<P extends ConfigPath>(path: P): ValueOfPath<P> {
+        const key = configPathToKey[path]
+        if (key === undefined) {
+            throw new TypeError(`未知配置路径：${path}`)
+        }
+        return this.settingsValue[key] as ValueOfPath<P>
+    }
+
+    /**
+     * 按点路径写入单个配置并落盘。
+     *
+     * @param path 形如 `pixiv.enabled` 的点路径
+     * @param value 新值
+     * @returns 无
+     * @throws {TypeError} 路径或取值非法时抛出
+     */
+    set<P extends ConfigPath>(path: P, value: ValueOfPath<P>): void {
+        const key = configPathToKey[path]
+        if (key === undefined) {
+            throw new TypeError(`未知配置路径：${path}`)
+        }
+        validateField(key, value)
+        ;(this.settingsValue as Record<string, unknown>)[key] = value
+        this.persist([path])
+    }
+
+    /**
+     * 按分组批量写入配置。
+     *
+     * @param group 分组名
+     * @param values 分组内字段补丁
+     * @returns 无
+     * @throws {TypeError} 字段或取值非法时抛出
+     */
+    patch<G extends ConfigGroup>(
+        group: G,
+        values: Partial<Pick<Settings, GroupSettingsKey<G>>>,
+    ): void {
+        const fields = configGroups[group] as Record<string, keyof Settings>
+        const changed: ConfigPath[] = []
+        for (const [field, key] of Object.entries(fields)) {
+            if (!Object.hasOwn(values, field)) {
+                continue
+            }
+            const value = (values as Record<string, unknown>)[field]
+            validateField(key, value)
+            ;(this.settingsValue as Record<string, unknown>)[key] = value
+            changed.push(`${group}.${field}` as ConfigPath)
+        }
+        if (changed.length > 0) {
+            this.persist(changed)
+        }
+    }
+
+    /**
+     * 用完整扁平设置替换当前配置并落盘。
+     *
+     * @param settings 完整设置
+     * @returns 写入后的设置
+     * @throws {TypeError} 设置非法时抛出
+     */
+    replace(settings: Settings): Settings {
+        const parsed = settingsSchema.safeParse(settings)
+        if (!parsed.success) {
+            const issue = parsed.error.issues[0]
+            throw new TypeError(
+                `配置项非法：${issue?.path.join('.') ?? '未知'} ${issue?.message ?? ''}`,
+            )
+        }
+        // 只把真正变化的字段标记为已改动：其它字段保留磁盘上的最新值，
+        // 这样两个进程各自保存设置时不会互相回退对方刚写的项。
+        const changed = Object.keys(configKeyToPath).filter(
+            (key) =>
+                (this.settingsValue as Record<string, unknown>)[key] !==
+                (parsed.data as Record<string, unknown>)[key],
+        ) as (keyof Settings)[]
+        this.settingsValue = structuredClone(parsed.data)
+        if (changed.length > 0 || this.dataDirDirty) {
+            this.persist(changed.map((key) => configKeyToPath[key] as ConfigPath))
+        }
+        return this.snapshot()
+    }
+
+    /**
+     * 同时替换数据目录指针与设置。
+     *
+     * @param input 数据目录与设置
+     * @returns 无
+     * @throws {TypeError} 设置非法时抛出
+     */
+    replaceAll(input: { dataDir: string | null; settings: Settings }): void {
+        this.dataDirValue = input.dataDir
+        this.dataDirDirty = true
+        this.replace(input.settings)
+    }
+
+    /**
+     * 更新数据目录指针并落盘。
+     *
+     * @param dataDir 数据目录绝对路径；null 表示使用默认目录
+     * @returns 无
+     */
+    setDataDir(dataDir: string | null): void {
+        this.dataDirValue = dataDir
+        this.dataDirDirty = true
+        this.persist([])
+    }
+
+    /**
+     * 订阅配置变更。
+     *
+     * @param listener 变更回调
+     * @returns 取消订阅函数
+     */
+    subscribe(listener: ConfigChangeListener): () => void {
+        this.listeners.add(listener)
+        return () => {
+            this.listeners.delete(listener)
+        }
+    }
+
+    /**
+     * 重新从磁盘加载配置。
+     *
+     * @returns 无
+     */
+    reload(): void {
+        this.load()
+    }
+
+    /** 从磁盘读取配置。 */
+    private load(): void {
+        this.versionValue = configVersion
+        this.dataDirValue = null
+        this.settingsValue = structuredClone(defaultSettings)
+        if (!existsSync(this.filePath)) {
+            return
+        }
+        let raw: unknown
+        try {
+            raw = JSON.parse(readFileSync(this.filePath, 'utf8'))
+        } catch (error) {
+            this.backup('corrupt')
+            console.warn('[config] 配置文件损坏，已回退默认值：', error)
+            return
+        }
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+            this.backup('corrupt')
+            return
+        }
+        const record = raw as Record<string, unknown>
+        if (record['version'] !== configVersion) {
+            this.backup('incompatible')
+            console.warn('[config] 配置文件结构版本不匹配，已备份并回落默认值')
+            return
+        }
+        this.dataDirValue = typeof record['dataDir'] === 'string' ? record['dataDir'] : null
+        const parsed = parseSettings(flattenRecord(record))
+        if (parsed.issues.length > 0) {
+            this.backup('invalid')
+            console.warn('[config] 部分配置项无效，已逐字段回落默认值：', parsed.issues)
+        }
+        this.settingsValue = parsed.settings
+    }
+
+    /**
+     * 将当前配置写回磁盘。
+     *
+     * `config.json` 由主进程与引擎进程共写：写盘前先取跨进程锁，再读取磁盘上的最新内容，
+     * 只让本次真正改动的字段覆盖磁盘，其余字段沿用磁盘值（字段级合并）。这样两个进程
+     * 先后保存时不会把对方刚写入的项回退成自己的旧快照。
+     *
+     * @param changed 本次变更的点路径
+     * @returns 无
+     */
+    private persist(changed: readonly ConfigPath[]): void {
+        mkdirSync(dirname(this.filePath), { recursive: true })
+        const changedKeys = new Set<keyof Settings>(
+            changed.map((path) => configPathToKey[path] as keyof Settings),
+        )
+        withConfigFileLock(`${this.filePath}.lock`, () => {
+            const disk = this.readForMerge()
+            const merged: Record<string, unknown> = { ...this.settingsValue }
+            const payload: Record<string, unknown> = { version: configVersion }
+            payload['dataDir'] =
+                this.dataDirDirty || disk === null ? this.dataDirValue : disk.dataDir
+            for (const group of configGroupNames) {
+                const section: Record<string, unknown> = {}
+                for (const [field, key] of Object.entries(
+                    configGroups[group] as Record<string, keyof Settings>,
+                )) {
+                    const value =
+                        disk === null || changedKeys.has(key)
+                            ? this.settingsValue[key]
+                            : disk.settings[key]
+                    section[field] = value
+                    merged[key] = value
+                }
+                payload[group] = section
+            }
+            // 合并结果回灌内存：下次写其它字段时，不会又把磁盘上的新值覆盖回旧快照。
+            this.settingsValue = merged as unknown as Settings
+            this.dataDirValue = payload['dataDir'] as string | null
+            this.dataDirDirty = false
+            // 临时文件名带进程号与随机串：固定 `.tmp` 在多进程下会互相截断。
+            const temporary = `${this.filePath}.${String(process.pid)}-${randomBytes(4).toString('hex')}.tmp`
+            writeFileSync(temporary, `${JSON.stringify(payload, null, 4)}\n`, 'utf8')
+            renameSync(temporary, this.filePath)
+        })
+        const snapshot = this.snapshot()
+        for (const listener of this.listeners) {
+            try {
+                listener(snapshot, changed)
+            } catch (error) {
+                console.warn('[config] 配置变更监听器执行失败：', error)
+            }
+        }
+    }
+
+    /**
+     * 读取磁盘上的配置用于字段级合并。
+     *
+     * 文件缺失、损坏或结构版本不匹配时返回 null，表示「磁盘没有可用内容」，
+     * 此时按内存快照整份写回。
+     *
+     * @returns 磁盘内容；不可用时返回 null
+     */
+    private readForMerge(): ConfigFileContent | null {
+        if (!existsSync(this.filePath)) {
+            return null
+        }
+        try {
+            const raw: unknown = JSON.parse(readFileSync(this.filePath, 'utf8'))
+            if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+                return null
+            }
+            const record = raw as Record<string, unknown>
+            if (record['version'] !== configVersion) {
+                return null
+            }
+            const parsed = parseSettings(flattenRecord(record))
+            return {
+                version: configVersion,
+                dataDir: typeof record['dataDir'] === 'string' ? record['dataDir'] : null,
+                settings: parsed.settings,
+            }
+        } catch {
+            return null
+        }
+    }
+
+    /**
+     * 备份当前配置文件。
+     *
+     * @param suffix 备份原因后缀
+     * @returns 无
+     */
+    private backup(suffix: string): void {
+        try {
+            copyFileSync(this.filePath, `${this.filePath}.${suffix}-${String(Date.now())}`)
+        } catch {
+            // 备份失败不阻断启动。
+        }
+    }
+}
+
+/**
+ * 把分组结构拍平为扁平设置字段。
+ *
+ * @param record 磁盘上的配置对象
+ * @returns 扁平字段表
+ */
+function flattenRecord(record: Record<string, unknown>): Record<string, unknown> {
+    const flat: Record<string, unknown> = {}
+    for (const group of configGroupNames) {
+        const section = record[group]
+        if (typeof section !== 'object' || section === null || Array.isArray(section)) {
+            continue
+        }
+        for (const [field, key] of Object.entries(
+            configGroups[group] as Record<string, keyof Settings>,
+        )) {
+            if (Object.hasOwn(section, field)) {
+                flat[key] = (section as Record<string, unknown>)[field]
+            }
+        }
+    }
+    return flat
+}
+
+/**
+ * 校验单个设置字段。
+ *
+ * @param key 扁平设置键
+ * @param value 待校验值
+ * @returns 无
+ * @throws {TypeError} 取值非法时抛出
+ */
+function validateField(key: keyof Settings, value: unknown): void {
+    const field = settingsSchema.shape[key]
+    const parsed = field.safeParse(value)
+    if (!parsed.success) {
+        throw new TypeError(`配置项 ${key} 非法：${parsed.error.issues[0]?.message ?? '未知错误'}`)
+    }
+}

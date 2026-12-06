@@ -1,0 +1,16 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "composite": false,
+        "lib": ["ES2023", "DOM", "DOM.Iterable"],
+        "types": ["node"]
+    },
+    "include": [
+        "src/**/*.ts",
+        "src/**/*.vue",
+        "server.ts",
+        "vite.config.ts",
+        "../../packages/renderer/src/lib/gifenc.d.ts"
+    ]
+}

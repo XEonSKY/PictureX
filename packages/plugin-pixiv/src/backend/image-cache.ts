@@ -1,0 +1,775 @@
+import { createHash, randomBytes } from 'node:crypto'
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    renameSync,
+    rmSync,
+    statSync,
+    unlinkSync,
+} from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { PixivImageEvent, PixivImagePhase } from '@picturex/contracts'
+import type { AppDatabase } from '@picturex/core/db'
+import { mimeToExtension } from '@picturex/core/media/mime'
+import { pixivFetch } from './pixiv-connection'
+import { pixivAppHeaders } from './headers'
+import { pixivImageCandidates } from './mirrors'
+
+/**
+ * Pixiv 图片缓存分区。
+ *
+ * 四个分区各自独立计配额，互不挤占：缩略图被淘汰不应连带清掉原图。
+ * 这是**分区类型**；创建参数里的 `partitionQuotaBytes` 是按分区覆盖配额，两者别混用。
+ */
+export type PixivImagePartition = 'thumb' | 'avatar' | 'cover' | 'original'
+
+/** 全部分区，顺序固定，用于遍历与统计。 */
+export const PIXIV_IMAGE_PARTITIONS: readonly PixivImagePartition[] = [
+    'thumb',
+    'avatar',
+    'cover',
+    'original',
+]
+
+/**
+ * 各分区默认配额（字节）。
+ *
+ * 缩略图数量最多所以额度最大；头像与封面是小图，额度较小；原图单张最大，给到 1 GB。
+ */
+export const PIXIV_IMAGE_PARTITION_QUOTA_BYTES: Readonly<Record<PixivImagePartition, number>> = {
+    thumb: 512 * 1024 * 1024,
+    avatar: 64 * 1024 * 1024,
+    cover: 128 * 1024 * 1024,
+    original: 1024 * 1024 * 1024,
+}
+
+/**
+ * 每个分区允许的图片类型白名单。
+ *
+ * 原图分区额外接受 mp4（动图兜底）与 bin（响应类型未知时的占位落点），
+ * 其余分区只放静态图片，避免把视频或未知类型塞进网格。
+ */
+const PIXIV_IMAGE_PARTITION_EXTENSIONS: Readonly<Record<PixivImagePartition, readonly string[]>> = {
+    // 头像与封面在上游确实存在 gif（用户上传的动图头像），webp 同理；一并放行，
+    // 否则这些作者的头像会一直下载失败。
+    thumb: ['jpg', 'png', 'webp'],
+    avatar: ['jpg', 'png', 'webp', 'gif'],
+    cover: ['jpg', 'png', 'webp', 'gif'],
+    original: ['jpg', 'png', 'webp', 'gif', 'bin'],
+}
+
+/** 缓存键哈希长度，与既有图片缓存保持一致。 */
+const CACHE_KEY_HASH_LENGTH = 32
+
+/** 单张图片默认体积上限：32 MB。 */
+const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+
+/** 默认允许的图床域名后缀。 */
+const DEFAULT_HOST_SUFFIXES: readonly string[] = ['pximg.net', 'pixiv.net']
+
+/** Pixiv 图床要求的 Referer。 */
+const PIXIV_REFERER = 'https://app-api.pixiv.net/'
+
+/** 创建缓存管理器参数。 */
+export interface PixivImageCacheOptions {
+    /** 引擎数据目录，落点固定为 `<dataDir>/cache/pixiv/<partition>` */
+    readonly dataDir: string
+    /** 按分区覆盖配额，未给出的分区用默认值 */
+    readonly partitionQuotaBytes?: Partial<Record<PixivImagePartition, number>>
+    /** 事件回调，状态跃迁时调用 */
+    readonly events?: (event: PixivImageEvent) => void
+    /** 注入 fetch */
+    readonly fetchImpl?: typeof fetch
+    /** 注入时钟，便于测试 */
+    readonly now?: () => number
+    /** 允许的域名后缀，省略时只允许 Pixiv 图床 */
+    readonly allowedHostSuffixes?: readonly string[]
+    /** 读取当前自定义图床配置；空字符串表示只走官方 i.pximg.net */
+    readonly imageHost?: () => string
+    /** 应用数据库；提供后把缓存索引写进 `pixiv_image_cache`，供离线地址解析 */
+    readonly database?: AppDatabase
+}
+
+/** 单次取图参数。 */
+interface EnsurePixivImageOptions {
+    /** 分区 */
+    readonly partition: PixivImagePartition
+    /** 远程地址 */
+    readonly url: string
+    /** 请求方作用域 ID，用于事件分流；省略时发往默认作用域 */
+    readonly scope?: string
+    /** 命中不回源；未命中直接抛错而不是静默下载 */
+    readonly onlyCached?: boolean
+    /** 附加请求头，与默认 Pixiv 请求头合并 */
+    readonly headers?: Record<string, string>
+    /** 本张体积上限，省略时 32 MB */
+    readonly maxBytes?: number
+}
+
+/** 取图结果。 */
+interface PixivImageCacheEntry {
+    /** 缓存键（不含扩展名的 32 位摘要），可直接用于 `signCacheUrl` 的键部分 */
+    readonly cacheKey: string
+    /** 绝对路径 */
+    readonly path: string
+    /** 分区 */
+    readonly partition: PixivImagePartition
+    /** 扩展名 */
+    readonly ext: string
+    /** 字节数 */
+    readonly bytes: number
+    /** 是否命中本地文件（未回源） */
+    readonly hit: boolean
+}
+
+/** 单分区统计。 */
+interface PixivImagePartitionStats {
+    /** 分区 */
+    readonly partition: PixivImagePartition
+    /** 文件数 */
+    readonly entries: number
+    /** 占用字节 */
+    readonly bytes: number
+    /** 配额字节 */
+    readonly quotaBytes: number
+}
+
+/**
+ * 计算缓存键。
+ *
+ * 只对规范化后的 URL 求哈希，算法与既有图片缓存一致；URL 唯一即保证键唯一。
+ *
+ * @param url 规范化后的远程地址
+ * @returns 32 位十六进制摘要
+ */
+export function pixivImageCacheKey(url: string): string {
+    return createHash('sha256').update(url).digest('hex').slice(0, CACHE_KEY_HASH_LENGTH)
+}
+
+/**
+ * 判断域名是否在允许范围内。
+ *
+ * @param host 主机名
+ * @param suffixes 允许的域名后缀
+ * @returns 是否允许
+ */
+function isAllowedHost(host: string, suffixes: readonly string[]): boolean {
+    const lower = host.toLowerCase()
+    return suffixes.some((suffix) => lower === suffix || lower.endsWith(`.${suffix}`))
+}
+
+/**
+ * 规范化并校验远程地址。
+ *
+ * 统一走 WHATWG 规范化结果（小写主机、补根路径），保证同一地址恒得同一键。
+ *
+ * @param raw 原始地址
+ * @param suffixes 允许的域名后缀
+ * @returns 规范化后的地址
+ * @throws {Error} 地址非法、非 http(s) 或域名不在白名单时抛出
+ */
+function normalizeUrl(raw: string, suffixes: readonly string[]): string {
+    let parsed: URL
+    try {
+        parsed = new URL(raw)
+    } catch {
+        throw new Error('远程地址非法')
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('远程地址协议不受支持')
+    }
+    if (!isAllowedHost(parsed.hostname, suffixes)) {
+        throw new Error(`远程地址不在允许的域名内：${parsed.hostname}`)
+    }
+    return parsed.toString()
+}
+
+/**
+ * 按响应类型推导扩展名，并校验是否在该分区白名单内。
+ *
+ * @param contentType 响应类型
+ * @param partition 分区
+ * @returns 扩展名
+ * @throws {Error} 类型不在该分区白名单内时抛出
+ */
+function resolveExtension(contentType: string, partition: PixivImagePartition): string {
+    // 扩展名只按响应类型推导，不看 URL 后缀；image/jpg 是上游会返回的非标准别名。
+    const ext = mimeToExtension(contentType, { jpgAlias: true }) ?? 'bin'
+    if (!PIXIV_IMAGE_PARTITION_EXTENSIONS[partition].includes(ext)) {
+        throw new Error(`该分区不接受 ${ext} 类型：${partition}`)
+    }
+    return ext
+}
+
+/**
+ * 从缓存文件名里还原纯键（去掉扩展名）。
+ *
+ * @param fileName 缓存文件名
+ * @returns 32 位十六进制摘要
+ */
+function keyOfFileName(fileName: string): string {
+    const index = fileName.lastIndexOf('.')
+    return index > 0 ? fileName.slice(0, index) : fileName
+}
+
+/**
+ * 逐块读取响应体，超上限立即中止。
+ *
+ * 逐块累加而不是先看 content-length，避免服务端不声明长度或谎报长度。
+ *
+ * @param response 响应
+ * @param maxBytes 字节上限
+ * @returns 完整字节
+ * @throws {Error} 超过上限或响应不可读时抛出
+ */
+async function readLimited(response: Response, maxBytes: number): Promise<Buffer> {
+    const declared = Number(response.headers.get('content-length') ?? 0)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+        throw new Error(`远程图片超过 ${String(maxBytes)} 字节上限`)
+    }
+    if (!response.body) {
+        return Buffer.from(await response.arrayBuffer())
+    }
+    const reader = response.body.getReader()
+    const chunks: Buffer[] = []
+    let total = 0
+    for (;;) {
+        const { done, value } = await reader.read()
+        if (done) {
+            break
+        }
+        total += value.byteLength
+        if (total > maxBytes) {
+            await reader.cancel()
+            throw new Error(`远程图片超过 ${String(maxBytes)} 字节上限`)
+        }
+        chunks.push(Buffer.from(value))
+    }
+    return Buffer.concat(chunks)
+}
+
+/** 分区内一个已有文件的描述。 */
+interface PartitionFile {
+    /** 文件名 */
+    readonly name: string
+    /** 字节数 */
+    readonly bytes: number
+    /** 最近修改时间，作为最近访问的近似 */
+    readonly accessMs: number
+}
+
+/**
+ * Pixiv 图片缓存管理器。
+ *
+ * 文件系统是唯一真相：命中就是看分区目录里是否存在 `<cacheKey>.<ext>`。
+ * 写入走「同目录临时文件 + rename」，避免读到半截文件；单张超过该分区配额直接拒绝，
+ * 分区超配额时按 LRU（近似用最近修改时间）淘汰最旧文件，直到回到配额内。
+ */
+export interface PixivImageCache {
+    /** 数据目录 */
+    readonly dataDir: string
+    /** 分区根目录 `<dataDir>/cache/pixiv` */
+    readonly rootDir: string
+    /**
+     * 返回分区目录。
+     *
+     * @param partition 分区
+     * @returns 绝对路径
+     */
+    partitionDir(partition: PixivImagePartition): string
+    /**
+     * 判断本地是否已有该地址的缓存（只查本地，不发请求）。
+     *
+     * @param partition 分区
+     * @param url 远程地址
+     * @returns 命中时返回条目，否则 null
+     */
+    probe(partition: PixivImagePartition, url: string): PixivImageCacheEntry | null
+    /**
+     * 确保图片在本地：命中直接返回，未命中按分区白名单回源并缓存。
+     *
+     * @param options 取图参数
+     * @returns 缓存条目
+     * @throws {Error} 地址非法、类型不在白名单、超出单张上限或分区配额时抛出
+     */
+    ensure(options: EnsurePixivImageOptions): Promise<PixivImageCacheEntry>
+    /**
+     * 读取缓存文件内容。
+     *
+     * @param entry 缓存条目
+     * @returns 文件字节
+     * @throws {Error} 文件已被淘汰或读取失败时抛出
+     */
+    read(entry: PixivImageCacheEntry): Promise<Buffer>
+    /**
+     * 触发一次分包 LRU 淘汰，把每个分区压回配额内。
+     *
+     * @returns 被删除的文件数
+     */
+    enforceQuota(): number
+    /**
+     * 统计各分区占用。
+     *
+     * @returns 四个分区的统计
+     */
+    stats(): PixivImagePartitionStats[]
+    /**
+     * 删除单个地址的缓存文件，其余缓存保持不变。
+     *
+     * @param partition 分区
+     * @param url 远程地址
+     * @returns 删除的字节数，未缓存时为 0
+     */
+    remove(partition: PixivImagePartition, url: string): number
+    /**
+     * 按分区整目录删除。
+     *
+     * @param partitions 要清理的分区，缺省为全部
+     * @returns 删除的字节数
+     */
+    clear(partitions?: readonly PixivImagePartition[]): number
+}
+
+/**
+ * 创建 Pixiv 图片缓存管理器。
+ *
+ * @param options 创建参数
+ * @returns 缓存管理器
+ */
+export function createPixivImageCache(options: PixivImageCacheOptions): PixivImageCache {
+    const dataDir = options.dataDir
+    const rootDir = join(dataDir, 'cache', 'pixiv')
+    const now = options.now ?? Date.now
+    const suffixes = options.allowedHostSuffixes ?? DEFAULT_HOST_SUFFIXES
+    /** 顺序事件序号，供 pixiv.image 事件使用 */
+    let seq = 0
+
+    /**
+     * 读取分区配额，未覆盖时用默认值。
+     *
+     * @param partition 分区
+     * @returns 配额字节
+     */
+    function quotaOf(partition: PixivImagePartition): number {
+        const overrides = options.partitionQuotaBytes
+        const value = overrides ? overrides[partition] : undefined
+
+        if (typeof value === 'number' && Number.isFinite(value)) {
+            return value
+        }
+        return PIXIV_IMAGE_PARTITION_QUOTA_BYTES[partition]
+    }
+
+    /**
+     * 发送一条单图缓存事件。
+     *
+     * @param scope 作用域 ID
+     * @param cacheKey 缓存键
+     * @param phase 阶段
+     * @param progress 0..1 进度，未知时 null
+     * @param error 失败原因
+     * @returns 无
+     */
+    function emit(
+        scope: string,
+        cacheKey: string,
+        phase: PixivImagePhase,
+        progress: number | null,
+        error?: string,
+    ): void {
+        const listener = options.events
+        if (!listener) {
+            return
+        }
+        seq += 1
+        listener({
+            type: 'pixiv.image',
+            seq,
+            scope,
+            cacheKey,
+            phase,
+            progress,
+            ...(error === undefined ? {} : { error }),
+            at: now(),
+        })
+    }
+
+    /**
+     * 返回分区目录绝对路径。
+     *
+     * @param partition 分区
+     * @returns 绝对路径
+     */
+    function partitionDir(partition: PixivImagePartition): string {
+        return join(rootDir, partition)
+    }
+
+    /**
+     * 列出分区内文件。
+     *
+     * @param partition 分区
+     * @returns 文件描述数组；目录不存在时为空
+     */
+    function listFiles(partition: PixivImagePartition): PartitionFile[] {
+        const directory = partitionDir(partition)
+        if (!existsSync(directory)) {
+            return []
+        }
+        const files: PartitionFile[] = []
+        for (const name of readdirSync(directory)) {
+            if (name.endsWith('.tmp')) {
+                continue
+            }
+            try {
+                const info = statSync(join(directory, name))
+                if (info.isFile()) {
+                    files.push({ name, bytes: info.size, accessMs: info.mtimeMs })
+                }
+            } catch {
+                // 并发删除导致的读取失败直接跳过
+            }
+        }
+        return files
+    }
+
+    /**
+     * 在一个分区内按 LRU 淘汰，直到占用回到配额内。
+     *
+     * @param partition 分区
+     * @param preserve 本次刚写入、不允许被淘汰的文件名
+     * @returns 删除的文件数
+     */
+    function evictPartition(partition: PixivImagePartition, preserve?: string): number {
+        const quota = quotaOf(partition)
+        const files = listFiles(partition)
+        let total = 0
+        for (const file of files) {
+            total += file.bytes
+        }
+        if (total <= quota) {
+            return 0
+        }
+        const candidates = files
+            .filter((file) => file.name !== preserve)
+            .sort((left, right) => left.accessMs - right.accessMs)
+        let removed = 0
+        for (const file of candidates) {
+            if (total <= quota) {
+                break
+            }
+            try {
+                unlinkSync(join(partitionDir(partition), file.name))
+                total -= file.bytes
+                removed += 1
+            } catch {
+                // 文件被占用时留到下一轮淘汰
+            }
+        }
+        return removed
+    }
+
+    /**
+     * 在分区里查找缓存键对应的文件。
+     *
+     * @param partition 分区
+     * @param cacheKey 缓存键
+     * @returns 命中的条目，未命中为 null
+     */
+    function locate(partition: PixivImagePartition, cacheKey: string): PixivImageCacheEntry | null {
+        for (const ext of PIXIV_IMAGE_PARTITION_EXTENSIONS[partition]) {
+            const name = `${cacheKey}.${ext}`
+            const path = join(partitionDir(partition), name)
+            try {
+                const info = statSync(path)
+                if (!info.isFile() || info.size <= 0) {
+                    continue
+                }
+                return { cacheKey, path, partition, ext, bytes: info.size, hit: true }
+            } catch {
+                // 该扩展名没有文件，继续试下一个
+            }
+        }
+        return null
+    }
+
+    /**
+     * 原子写入：先写同目录临时文件再 rename。
+     *
+     * @param partition 分区
+     * @param fileName 缓存文件名
+     * @param data 文件字节
+     * @returns 条目
+     * @throws {Error} 写文件或改名失败时抛出
+     */
+    async function writeAtomic(
+        partition: PixivImagePartition,
+        fileName: string,
+        data: Buffer,
+    ): Promise<PixivImageCacheEntry> {
+        const directory = partitionDir(partition)
+        mkdirSync(directory, { recursive: true })
+        const target = join(directory, fileName)
+        const temp = join(directory, `${fileName}.${randomBytes(6).toString('hex')}.tmp`)
+        try {
+            await writeFile(temp, data)
+            renameSync(temp, target)
+        } catch (error) {
+            try {
+                unlinkSync(temp)
+            } catch {
+                // 临时文件已被清理
+            }
+            throw error
+        }
+        return {
+            cacheKey: keyOfFileName(fileName),
+            path: target,
+            partition,
+            ext: fileName.slice(fileName.lastIndexOf('.') + 1),
+            bytes: data.length,
+            hit: false,
+        }
+    }
+
+    /**
+     * 把缓存条目写进索引表，供离线地址解析使用。
+     *
+     * @param entry 缓存条目
+     * @param url 规范化后的远程地址
+     * @param hit 是否命中已有文件
+     * @returns 无
+     */
+    function indexEntry(entry: PixivImageCacheEntry, url: string, hit: boolean): void {
+        const db = options.database
+        if (!db) {
+            return
+        }
+        const now = Date.now()
+        db.prepare(
+            `INSERT INTO pixiv_image_cache
+                (cache_key, url, partition, ext, bytes, fetched_at, last_access, source)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'proxy')
+             ON CONFLICT(cache_key) DO UPDATE SET
+                url = excluded.url,
+                partition = excluded.partition,
+                ext = excluded.ext,
+                bytes = excluded.bytes,
+                last_access = excluded.last_access`,
+        ).run(entry.cacheKey, url, entry.partition, entry.ext, entry.bytes, now, now)
+        if (hit) {
+            db.prepare('UPDATE pixiv_image_cache SET last_access = ? WHERE cache_key = ?').run(
+                now,
+                entry.cacheKey,
+            )
+        }
+    }
+
+    /**
+     * 脱敏失败原因：去掉查询串参数并截断，避免令牌进入事件。
+     *
+     * @param message 原始信息
+     * @returns 脱敏后的信息
+     */
+    function redactError(message: string): string {
+        return message.replace(/[?&][^\s?&]+=[^\s&]*/g, '').slice(0, 200)
+    }
+
+    /**
+     * 判断本地是否已有缓存。
+     *
+     * @param partition 分区
+     * @param url 远程地址
+     * @returns 命中条目或 null
+     */
+    function probe(partition: PixivImagePartition, url: string): PixivImageCacheEntry | null {
+        return locate(partition, pixivImageCacheKey(normalizeUrl(url, suffixes)))
+    }
+
+    /**
+     * 确保图片在本地。
+     *
+     * 事件只在状态跃迁时发：queued → resolving → fetching → decoding → done，
+     * 任一环节失败发 failed 并带脱敏原因；命中本地时不发事件。
+     *
+     * @param request 取图参数
+     * @returns 缓存条目
+     * @throws {Error} 地址非法、类型不在白名单或超出单张上限时抛出
+     */
+    async function ensure(request: EnsurePixivImageOptions): Promise<PixivImageCacheEntry> {
+        const url = normalizeUrl(request.url, suffixes)
+        const partition = request.partition
+        const cacheKey = pixivImageCacheKey(url)
+        const scope = request.scope ?? 'pixiv-image-cache'
+        const probed = locate(partition, cacheKey)
+        if (probed) {
+            indexEntry(probed, url, true)
+            return probed
+        }
+        if (request.onlyCached === true) {
+            throw new Error(`本地未缓存：${cacheKey}`)
+        }
+        const quota = quotaOf(partition)
+        // 单张上限不超过分区配额：配额更小时以配额为准，超限的图下来也要立刻被淘汰，白费流量。
+        const maxBytes = Math.min(request.maxBytes ?? DEFAULT_MAX_BYTES, quota)
+        if (request.maxBytes !== undefined && request.maxBytes >= quota) {
+            // 单张就装不下时直接拒绝，不发请求。
+            emit(scope, cacheKey, 'failed', null, '单张体积超过缓存配额')
+            throw new Error('单张图片体积超过该分区缓存配额')
+        }
+        // 图片与 API 共用同一连接方式：enhanced 时同样走源站 IP + 无 SNI。
+        const fetcher = options.fetchImpl ?? pixivFetch()
+        emit(scope, cacheKey, 'queued', null)
+        emit(scope, cacheKey, 'resolving', null)
+        try {
+            emit(scope, cacheKey, 'fetching', null)
+            // 用户配置的图床优先；未配置时只走官方 i.pximg.net。
+            const headers = { ...pixivAppHeaders(), Referer: PIXIV_REFERER, ...request.headers }
+            let response: Response | null = null
+            let lastError: unknown = null
+            for (const candidate of pixivImageCandidates(url, options.imageHost?.() ?? '')) {
+                try {
+                    const attempt = await fetcher(candidate, { headers })
+                    if (attempt.ok) {
+                        response = attempt
+                        break
+                    }
+                    lastError = new Error(`图片下载失败：HTTP ${String(attempt.status)}`)
+                    await attempt.body?.cancel().catch(() => {})
+                } catch (error) {
+                    lastError = error
+                }
+            }
+            if (!response) {
+                throw lastError instanceof Error ? lastError : new Error('图片下载失败')
+            }
+            const buffer = await readLimited(response, maxBytes)
+            if (buffer.length === 0) {
+                throw new Error('图片响应为空')
+            }
+            const ext = resolveExtension(response.headers.get('content-type') ?? '', partition)
+            const fileName = `${cacheKey}.${ext}`
+            const entry = await writeAtomic(partition, fileName, buffer)
+            indexEntry(entry, url, false)
+            emit(scope, cacheKey, 'decoding', 1)
+            evictPartition(partition, fileName)
+            emit(scope, cacheKey, 'done', 1)
+            return entry
+        } catch (error) {
+            emit(
+                scope,
+                cacheKey,
+                'failed',
+                null,
+                redactError(error instanceof Error ? error.message : '图片缓存失败'),
+            )
+            throw error
+        }
+    }
+
+    /**
+     * 读取缓存文件内容。
+     *
+     * @param entry 缓存条目
+     * @returns 文件字节
+     * @throws {Error} 文件已被淘汰或读取失败时抛出
+     */
+    async function read(entry: PixivImageCacheEntry): Promise<Buffer> {
+        return readFile(entry.path)
+    }
+
+    /**
+     * 触发一次分包 LRU 淘汰。
+     *
+     * @returns 删除的文件数
+     */
+    function enforceQuota(): number {
+        let removed = 0
+        for (const partition of PIXIV_IMAGE_PARTITIONS) {
+            removed += evictPartition(partition)
+        }
+        return removed
+    }
+
+    /**
+     * 统计各分区占用。
+     *
+     * @returns 四个分区的统计
+     */
+    function stats(): PixivImagePartitionStats[] {
+        const result: PixivImagePartitionStats[] = []
+        for (const partition of PIXIV_IMAGE_PARTITIONS) {
+            const files = listFiles(partition)
+            let bytes = 0
+            for (const file of files) {
+                bytes += file.bytes
+            }
+            result.push({
+                partition,
+                entries: files.length,
+                bytes,
+                quotaBytes: quotaOf(partition),
+            })
+        }
+        return result
+    }
+
+    /**
+     * 删除单个地址的缓存文件。
+     *
+     * 刷新单张图只应让它自己失效：整分区清理会把该档全部缓存打掉并引发回源风暴。
+     *
+     * @param partition 分区
+     * @param url 远程地址
+     * @returns 删除的字节数，未缓存时为 0
+     */
+    function remove(partition: PixivImagePartition, url: string): number {
+        const entry = probe(partition, url)
+        if (!entry) {
+            return 0
+        }
+        try {
+            unlinkSync(entry.path)
+            options.database
+                ?.prepare('DELETE FROM pixiv_image_cache WHERE cache_key = ?')
+                .run(entry.cacheKey)
+            return entry.bytes
+        } catch {
+            return 0
+        }
+    }
+
+    /**
+     * 按分区整目录删除。
+     *
+     * @param partitions 要清理的分区，缺省为全部
+     * @returns 删除的字节数
+     */
+    function clear(partitions: readonly PixivImagePartition[] = PIXIV_IMAGE_PARTITIONS): number {
+        let removed = 0
+        for (const partition of partitions) {
+            for (const file of listFiles(partition)) {
+                removed += file.bytes
+            }
+            rmSync(partitionDir(partition), { recursive: true, force: true })
+            options.database
+                ?.prepare('DELETE FROM pixiv_image_cache WHERE partition = ?')
+                .run(partition)
+        }
+        return removed
+    }
+
+    return {
+        dataDir,
+        rootDir,
+        partitionDir,
+        probe,
+        ensure,
+        read,
+        enforceQuota,
+        stats,
+        remove,
+        clear,
+    }
+}

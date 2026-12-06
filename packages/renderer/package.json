@@ -1,0 +1,26 @@
+{
+    "name": "@picturex/renderer",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "main": "./src/index.ts",
+    "types": "./src/index.ts",
+    "exports": {
+        ".": "./src/index.ts",
+        "./*": "./src/*"
+    },
+    "dependencies": {
+        "@picturex/contracts": "workspace:*",
+        "@picturex/plugin-api": "workspace:*",
+        "@picturex/ui": "workspace:*",
+        "@vueuse/core": "^15.1.0",
+        "es-toolkit": "^1.52.0",
+        "gifenc": "^1.0.3",
+        "scroll-into-view-if-needed": "^3.2.1",
+        "vue": "^3.5.47"
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.11",
+        "vue-tsc": "^3.4.0"
+    }
+}

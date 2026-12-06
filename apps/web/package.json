@@ -1,0 +1,28 @@
+{
+    "name": "@picturex/web",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "bun server.ts --dev",
+        "build": "vite build",
+        "preview": "bun server.ts",
+        "start": "bun server.ts"
+    },
+    "dependencies": {
+        "@picturex/contracts": "workspace:*",
+        "@picturex/plugin-pixiv": "workspace:*",
+        "@picturex/plugin-sdk": "workspace:*",
+        "@picturex/plugin-viewer": "workspace:*",
+        "@picturex/renderer": "workspace:*",
+        "@picturex/ui": "workspace:*",
+        "vue": "^3.5.47",
+        "@picturex/engine": "workspace:*"
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.11",
+        "@vitejs/plugin-vue": "^6.1.1",
+        "vite": "^8.4.1",
+        "vue-tsc": "^3.4.0"
+    }
+}

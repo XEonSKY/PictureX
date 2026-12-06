@@ -1,0 +1,175 @@
+import type { TaskStatus, TaskSummary, TaskTerminalStatus } from '@picturex/contracts'
+import { formatBytes } from '../../lib/format'
+import { t } from '../../lib/i18n'
+
+/** 任务中心的分组键：进行中、已完成、失败或取消。 */
+export type TaskGroupKey = 'active' | 'completed' | 'failed'
+
+/** 「进行中」包含的任务状态。 */
+export const activeStatuses: readonly TaskStatus[] = ['pending', 'running', 'paused']
+
+/** 异常结束（失败 / 取消 / 中断）的终态集合。 */
+export const abnormalStatuses: readonly TaskTerminalStatus[] = [
+    'failed',
+    'cancelled',
+    'interrupted',
+]
+
+/**
+ * 判断任务状态是否属于「进行中」分组。
+ *
+ * @param status 任务状态
+ * @returns 是否进行中
+ */
+function isActiveStatus(status: TaskStatus): boolean {
+    return activeStatuses.includes(status)
+}
+
+/**
+ * 把任务状态归入界面分组。
+ *
+ * @param status 任务状态
+ * @returns 分组键
+ */
+export function groupOf(status: TaskStatus): TaskGroupKey {
+    if (isActiveStatus(status)) {
+        return 'active'
+    }
+    return status === 'completed' ? 'completed' : 'failed'
+}
+
+/**
+ * 读取任务类型文案，缺少对应文案时回退原始类型名。
+ *
+ * @param type 任务类型
+ * @returns 本地化类型名
+ */
+export function taskTypeLabel(type: string): string {
+    const key = `tasks.type.${type}`
+    const label = t(key)
+    return label === key ? type : label
+}
+
+/**
+ * 判断任务进度是否按字节而非条目计数。
+ *
+ * @param task 任务摘要
+ * @returns 是否按字节计
+ */
+function isByteTask(task: TaskSummary): boolean {
+    return task.type === 'model-download'
+}
+
+/**
+ * 计算任务完成百分比。
+ *
+ * @param task 任务摘要
+ * @returns 0–100 的整数，总数未知时按状态推算
+ */
+export function taskPercent(task: TaskSummary): number {
+    if (task.total <= 0) {
+        return task.status === 'completed' ? 100 : 0
+    }
+    return Math.min(100, Math.round((task.progress / task.total) * 100))
+}
+
+/**
+ * 生成进度文案，例如 `128.4 MB / 512.0 MB` 或 `12 / 40`。
+ *
+ * @param task 任务摘要
+ * @returns 可读的进度文案
+ */
+export function taskProgressText(task: TaskSummary): string {
+    const done = isByteTask(task)
+        ? formatBytes(Math.max(0, task.progress))
+        : String(Math.max(0, task.progress))
+    if (task.total <= 0) {
+        return `${done} / —`
+    }
+    const total = isByteTask(task) ? formatBytes(task.total) : String(task.total)
+    return `${done} / ${total}`
+}
+
+/** 已知任务错误码到文案键的映射；未登记的错误码原样显示。 */
+const taskErrorKeys: Record<string, string> = {
+    INDEX_FAILED: 'tasks.error.indexFailed',
+    INDEX_MODEL_MISSING: 'tasks.error.indexModelMissing',
+    IMPORT_FAILED: 'tasks.error.importFailed',
+}
+
+/**
+ * 任务错误摘要。
+ *
+ * @param task 任务摘要
+ * @returns 可读错误文案；没有错误码时为 null
+ */
+export function taskErrorMessage(task: TaskSummary): string | null {
+    const code = task.errorCode
+    if (!code) {
+        return null
+    }
+    const key = taskErrorKeys[code]
+    return key ? t(key) : code
+}
+
+/**
+ * 任务结果摘要：把导入的入库 / 重复 / 失败数字摊到任务行上。
+ *
+ * 进度条只表达「处理了多少」，结果中的重复数量才解释「为什么入库比总数少」。
+ *
+ * @param task 任务摘要
+ * @returns 可读结果文案；没有可展示结果时为 null
+ */
+export function taskResultText(task: TaskSummary): string | null {
+    const result = task.result
+    if (result === null || typeof result !== 'object') {
+        return null
+    }
+    const record = result as Record<string, unknown>
+    if (task.type === 'import' && typeof record.imported === 'number') {
+        return t('tasks.result.import', {
+            imported: record.imported,
+            duplicated: typeof record.duplicated === 'number' ? record.duplicated : 0,
+            failed: typeof record.failed === 'number' ? record.failed : 0,
+        })
+    }
+    if (task.type === 'pixiv-sync' && typeof record.linked === 'number') {
+        const base = t('tasks.result.pixivSync', {
+            linked: record.linked,
+            missing: typeof record.missing === 'number' ? record.missing : 0,
+            failed: typeof record.failed === 'number' ? record.failed : 0,
+            skipped: typeof record.skipped === 'number' ? record.skipped : 0,
+        })
+        return record.truncated === true ? `${base} · ${t('tasks.result.truncated')}` : base
+    }
+    return null
+}
+
+/**
+ * 把任务的参数与结果整理成可展开的全文。
+ *
+ * @param task 任务摘要
+ * @returns 格式化后的 JSON 文本
+ */
+export function taskDetailsText(task: TaskSummary): string {
+    try {
+        return JSON.stringify(
+            {
+                id: task.id,
+                type: task.type,
+                albumId: task.albumId,
+                status: task.status,
+                progress: task.progress,
+                total: task.total,
+                current: task.current ?? null,
+                errorCode: task.errorCode,
+                payload: task.payload,
+                result: task.result,
+            },
+            null,
+            2,
+        )
+    } catch {
+        return String(task.result ?? '')
+    }
+}

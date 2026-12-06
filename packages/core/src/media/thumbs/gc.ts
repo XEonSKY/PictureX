@@ -1,0 +1,169 @@
+import { renameSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AppDatabase } from '../../database'
+import { ensureThumbPackIndex, removeCorruptThumbPack } from './integrity'
+import { listThumbEntries, rewriteThumbPack, type ThumbEntry } from './pack'
+import { thumbPackPath, type ThumbSize } from './paths'
+
+/** 所有缩略图尺寸档位。 */
+const allSizes: readonly ThumbSize[] = [64, 256, 1024, 2048, 4096]
+
+/** 缩略图 pack 的物理版本信息，用于让跨进程缓存随重写失效。 */
+export interface ThumbPackRevision {
+    /** pack 字节数 */
+    readonly size: number
+    /** pack 最后修改时间（毫秒） */
+    readonly mtimeMs: number
+}
+
+/** 垃圾回收结果。 */
+export interface CompactResult {
+    /** 回收的字节数 */
+    readonly bytes: number
+    /** 清理的死条目数 */
+    readonly removed: number
+}
+
+/** 索引行。 */
+interface IndexRow {
+    readonly rowid: number
+    readonly offset: number
+    readonly length: number
+    readonly crc32: number
+}
+
+/**
+ * 生成缩略图 pack 版本键。
+ *
+ * 压缩会用临时文件原子替换 pack，替换后大小或 mtime 变化，
+ * 读取方把该键纳入缓存键即可让旧条目自动失效。
+ *
+ * @param revision pack 物理版本；文件缺失时为 null
+ * @returns 版本键
+ */
+export function thumbPackRevision(revision: ThumbPackRevision | null): string {
+    if (!revision) {
+        return 'missing'
+    }
+    return `${String(revision.size)}-${String(revision.mtimeMs)}`
+}
+
+/**
+ * 生成条目身份键，用于把物理条目与索引行对上。
+ *
+ * @param entry 条目
+ * @returns 身份键
+ */
+function entryKey(entry: { offset: number; length: number; crc32: number }): string {
+    return `${String(entry.offset)}:${String(entry.length)}:${String(entry.crc32)}`
+}
+
+/**
+ * 压缩单个尺寸的 pack 文件，丢弃没有索引引用的字节。
+ *
+ * 只保留 `thumb_cache` 中仍标记为 ready 的条目；重写采用临时文件 + 原子替换，
+ * 并在同一事务里更新偏移，避免并发读取读到半成品。
+ *
+ * @param database 应用数据库
+ * @param cacheRoot 缓存目录
+ * @param size 尺寸档位
+ * @returns 回收结果
+ */
+export function compactThumbPack(
+    database: AppDatabase,
+    cacheRoot: string,
+    size: ThumbSize,
+): CompactResult {
+    const path = thumbPackPath(cacheRoot, size)
+    // 先按完整性判断再动手：缺失或损坏的 pack 只重置索引并清理坏文件，
+    // 不能让回收流程（清空回收站、清除缩略图）因一个坏文件整体失败。
+    const health = ensureThumbPackIndex(database, cacheRoot, size)
+    if (!health.usable) {
+        const bytes = health.size
+        if (health.state !== 'missing') {
+            removeCorruptThumbPack(cacheRoot, size)
+        }
+        return { bytes, removed: 0 }
+    }
+    const physical = listThumbEntries(path)
+    const rows = database
+        .prepare(
+            `SELECT rowid, offset, length, crc32 FROM thumb_cache
+             WHERE size = ? AND state = 'ready' AND offset IS NOT NULL
+                   AND length IS NOT NULL AND crc32 IS NOT NULL
+             ORDER BY offset ASC`,
+        )
+        .all(size) as unknown as IndexRow[]
+
+    if (rows.length === 0) {
+        // 索引里没有任何 ready 行但 pack 里有数据：说明索引先被打回了 pending，
+        // 绝不是「可以整包删除」。旧实现在这里删掉整个 pack，一次索引重置就会
+        // 让该档位的所有缩略图永久消失（只能重渲染全部原图才能恢复）。
+        // 这里保持文件不动，交给预热重建索引与内容。
+        return { bytes: 0, removed: 0 }
+    }
+    if (rows.length >= physical.length) {
+        return { bytes: 0, removed: 0 }
+    }
+
+    const live = new Map<string, IndexRow>()
+    for (const row of rows) {
+        live.set(entryKey(row), row)
+    }
+    const keep: ThumbEntry[] = []
+    const keepRows: IndexRow[] = []
+    let deadBytes = 0
+    for (const entry of physical) {
+        const row = live.get(entryKey(entry))
+        if (row) {
+            keep.push(entry)
+            keepRows.push(row)
+        } else {
+            deadBytes += entry.length
+        }
+    }
+    if (keep.length === physical.length) {
+        return { bytes: 0, removed: 0 }
+    }
+
+    // 阶段一：先把该档全部索引置为 pending。任一阶段崩溃时读取方得到 404 并触发重建，
+    // 而不是拿旧 offset 去读新 pack 导致 CRC 全失败。
+    database.prepare("UPDATE thumb_cache SET state = 'pending' WHERE size = ?").run(size)
+
+    const temporary = `${path}.compact`
+    const rewritten = rewriteThumbPack(path, temporary, keep)
+    renameSync(temporary, path)
+
+    const update = database.prepare(
+        "UPDATE thumb_cache SET offset = ?, length = ?, crc32 = ?, state = 'ready' WHERE rowid = ?",
+    )
+    database.transaction(() => {
+        for (const [index, row] of keepRows.entries()) {
+            const entry = rewritten[index]
+            if (entry) {
+                update.run(entry.offset, entry.length, entry.crc32, row.rowid)
+            }
+        }
+    })
+
+    return { bytes: deadBytes, removed: physical.length - keep.length }
+}
+
+/**
+ * 压缩全部尺寸的 pack 文件。
+ *
+ * @param database 应用数据库
+ * @param dataDir 数据目录
+ * @returns 汇总的回收结果
+ */
+export function compactThumbPacks(database: AppDatabase, dataDir: string): CompactResult {
+    const cacheRoot = join(dataDir, 'cache')
+    let bytes = 0
+    let removed = 0
+    for (const size of allSizes) {
+        const result = compactThumbPack(database, cacheRoot, size)
+        bytes += result.bytes
+        removed += result.removed
+    }
+    return { bytes, removed }
+}

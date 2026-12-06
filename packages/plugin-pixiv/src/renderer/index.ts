@@ -1,0 +1,1 @@
+export { pixivRendererPlugin } from './plugin'

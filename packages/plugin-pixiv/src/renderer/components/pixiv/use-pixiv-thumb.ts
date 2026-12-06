@@ -1,0 +1,330 @@
+import type { PixivImagePhase, PixivImageUsage } from '@picturex/contracts'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import {
+    cachedPixivImageUrl,
+    forgetPixivImageFailure,
+    isPixivImageFailed,
+    loadPixivImageUrl,
+    pixivImagePhase,
+    subscribePixivImagePhase,
+} from './pixiv-images'
+
+/**
+ * 进度环可见阶段：idle 不画环，done 尚未淡出，其余是取图过程。
+ *
+ * 引擎契约的六相位里 `queued` 由调用方是否进入视口表达，`done` 与 `failed`
+ * 收敛成终态；这里补齐组件自身解码与淡出所需的 idle / done。
+ */
+type PixivThumbPhase = 'idle' | PixivImagePhase | 'done'
+
+/** 进度环的视觉状态：进行中、完成、失败。 */
+export type PixivThumbStatus = 'loading' | 'success' | 'error'
+
+/** 进度环淡出时长，与样式里的过渡保持一致。 */
+const PIXIV_THUMB_FADE_MS = 300
+
+/** 组件属性。 */
+export interface UsePixivThumbOptions {
+    /** 本地已有图片地址（pxasset / data URL）；有值时完全不联网，环直接隐藏 */
+    localUrl?: () => string | null | undefined
+    /** 上游图片原始地址，必须经引擎代理 */
+    remoteUrl: () => string | null | undefined
+    /** 缓存分区：缩略图走 thumb，头像走 avatar */
+    usage?: () => PixivImageUsage
+    /** 是否立即解析，跳过视口懒加载 */
+    eager?: () => boolean
+    /** 视口观察的根节点；未进入视口前保持 idle，不画环 */
+    root?: () => HTMLElement | null
+}
+
+/** 组合式函数返回值。 */
+export interface UsePixivThumbResult {
+    /** 可展示地址；解析中或失败时为 null */
+    src: Ref<string | null>
+    /** 当前阶段 */
+    phase: Ref<PixivThumbPhase>
+    /** 进度环状态 */
+    status: Ref<PixivThumbStatus>
+    /** 0..1 的真实进度；引擎尚未给出可信长度时为 null（环走不确定态） */
+    progress: Ref<number | null>
+    /** 是否显示进度环 */
+    ringVisible: Ref<boolean>
+    /** 失败原因（已脱敏） */
+    error: Ref<string | null>
+    /** 图片解码完成，用于淡入 */
+    loaded: Ref<boolean>
+    /** 开始解析（进入视口或 eager 时由组件调用） */
+    activate: () => void
+    /** 图片 onload */
+    onLoad: () => void
+    /** 图片 onerror */
+    onError: () => void
+    /** 失败后重试：清掉失败黑名单并强制重取 */
+    retry: () => void
+}
+
+/**
+ * 视口懒加载：进入视口前保持 idle，避免长列表一次性打满代理请求。
+ *
+ * @param element 观察的根节点
+ * @param callback 进入视口时触发一次
+ * @returns 停止观察函数
+ */
+function observeOnce(element: HTMLElement, callback: () => void): () => void {
+    if (typeof IntersectionObserver !== 'function') {
+        callback()
+        return () => {}
+    }
+    const observer = new IntersectionObserver(
+        (entries) => {
+            if (!entries.some((entry) => entry.isIntersecting)) {
+                return
+            }
+            observer.disconnect()
+            callback()
+        },
+        { rootMargin: '320px' },
+    )
+    observer.observe(element)
+    return () => {
+        observer.disconnect()
+    }
+}
+
+/**
+ * 单张 Pixiv 在线图的取图状态：阶段、进度、成功与失败重试。
+ *
+ * 组件只负责画图与画环，所有「什么时候联网、联网到哪一步」都在这里：
+ * 本地已有图直接成功；上游图进入视口后按 queued → resolving → fetching →
+ * decoding → done 推进，失败进黑名单并给出重试入口。进度只来自引擎事件，
+ * 绝不用定时器凑百分比。
+ *
+ * @param options 地址来源、缓存分区与懒加载配置
+ * @returns 地址、阶段、进度与回调
+ */
+export function usePixivThumb(options: UsePixivThumbOptions): UsePixivThumbResult {
+    const src = ref<string | null>(null)
+    const phase = ref<PixivThumbPhase>('idle')
+    const status = ref<PixivThumbStatus>('loading')
+    const progress = ref<number | null>(null)
+    const ringVisible = ref(false)
+    const error = ref<string | null>(null)
+    const loaded = ref(false)
+
+    /** 当前展示的是不是本地图；本地图加载失败时要改走上游代理。 */
+    let srcFromLocal = false
+    /** 本地图已在本次挂载内失败过，后续解析跳过它。 */
+    let localRejected = false
+    /** 当前订阅的地址，切换地址时要退订。 */
+    let unsubscribe: (() => void) | null = null
+    /** 停止视口观察。 */
+    let stopObserve: (() => void) | null = null
+    /** 淡出计时器。 */
+    let fadeTimer: ReturnType<typeof setTimeout> | undefined
+    /** 解析令牌：地址切换后丢弃过期结果。 */
+    let token = 0
+
+    /** 清掉淡出计时器。 */
+    function clearFade(): void {
+        if (fadeTimer !== undefined) {
+            globalThis.clearTimeout(fadeTimer)
+            fadeTimer = undefined
+        }
+    }
+
+    /**
+     * 应用一次阶段跃迁。
+     *
+     * @param next 阶段
+     * @param value 进度
+     * @param reason 失败原因
+     * @returns 无
+     */
+    function applyPhase(
+        next: PixivImagePhase | 'idle' | 'done',
+        value: number | null,
+        reason?: string,
+    ): void {
+        phase.value = next
+        if (next === 'done') {
+            status.value = 'success'
+            progress.value = 1
+            clearFade()
+            // 完成态保留环占位一小会儿再淡出，避免 100% 一闪而过。
+            fadeTimer = globalThis.setTimeout(() => {
+                fadeTimer = undefined
+                ringVisible.value = false
+            }, PIXIV_THUMB_FADE_MS)
+            return
+        }
+        if (next === 'failed') {
+            status.value = 'error'
+            progress.value = null
+            error.value = reason ?? null
+            ringVisible.value = true
+            return
+        }
+        status.value = 'loading'
+        progress.value = value
+        ringVisible.value = next !== 'idle'
+    }
+
+    /** 退回 idle：重新进入视口或切换地址时调用。 */
+    function resetState(): void {
+        clearFade()
+        phase.value = 'idle'
+        status.value = 'loading'
+        progress.value = null
+        ringVisible.value = false
+        error.value = null
+    }
+
+    /**
+     * 解析当前地址。
+     *
+     * @param refresh 是否跳过缓存强制重取
+     * @returns 无
+     */
+    async function resolve(refresh = false): Promise<void> {
+        const current = ++token
+        unsubscribe?.()
+        unsubscribe = null
+        const local = localRejected ? null : (options.localUrl?.() ?? null)
+        if (local) {
+            // 本地图不联网也不画环：直接可用。
+            src.value = local
+            srcFromLocal = true
+            loaded.value = false
+            resetState()
+            return
+        }
+        const remote = options.remoteUrl?.() ?? null
+        src.value = null
+        srcFromLocal = false
+        loaded.value = false
+        if (!remote) {
+            resetState()
+            phase.value = 'failed'
+            status.value = 'error'
+            return
+        }
+        const cached = cachedPixivImageUrl(remote)
+        if (cached && !refresh) {
+            src.value = cached
+            resetState()
+            return
+        }
+        if (isPixivImageFailed(remote) && !refresh) {
+            applyPhase('failed', null)
+            return
+        }
+        unsubscribe = subscribePixivImagePhase(remote, (event) => {
+            if (current !== token) {
+                return
+            }
+            applyPhase(event.phase, event.progress, event.error)
+        })
+        const known = pixivImagePhase(remote)
+        applyPhase(known === 'done' ? 'resolving' : (known ?? 'resolving'), progress.value)
+        const signed = await loadPixivImageUrl(remote, {
+            usage: options.usage?.() ?? 'thumb',
+            refresh,
+        })
+        if (current !== token) {
+            return
+        }
+        if (signed) {
+            src.value = signed
+            return
+        }
+        // 引擎可能已经在别处分发过同一个地址的失败阶段，这里兜底一次。
+        if (status.value !== 'error') {
+            applyPhase('failed', null)
+        }
+    }
+
+    /** 开始解析：eager 直接开始，否则等进入视口。 */
+    function activate(): void {
+        stopObserve?.()
+        stopObserve = null
+        const element = options.root?.() ?? null
+        if (options.eager?.() === true || !element) {
+            applyPhase('queued', null)
+            void resolve()
+            return
+        }
+        applyPhase('queued', null)
+        stopObserve = observeOnce(element, () => {
+            stopObserve = null
+            void resolve()
+        })
+    }
+
+    /** 图片解码完成：环立刻淡出。 */
+    function onLoad(): void {
+        loaded.value = true
+        if (phase.value !== 'failed') {
+            applyPhase('done', 1)
+        }
+    }
+
+    /**
+     * 图片解码失败：本地图先回落到上游代理，其余情况转失败态并保留重试入口。
+     *
+     * 本地缩略图 404（索引待重建、pack 缺失或签名过期）时整张卡会空着，
+     * 上游方形缩略图总比空白可读，因此这里先换源，只有换源也不行才报失败。
+     *
+     * @returns 无
+     */
+    function onError(): void {
+        loaded.value = false
+        src.value = null
+        if (srcFromLocal && options.remoteUrl?.()) {
+            localRejected = true
+            srcFromLocal = false
+            void resolve()
+            return
+        }
+        applyPhase('failed', null)
+    }
+
+    /** 失败后重试：清掉失败黑名单并强制重取。 */
+    function retry(): void {
+        const remote = options.remoteUrl?.() ?? null
+        if (!remote) {
+            return
+        }
+        forgetPixivImageFailure(remote)
+        error.value = null
+        void resolve(true)
+    }
+
+    watch(
+        () => [options.localUrl?.() ?? null, options.remoteUrl?.() ?? null] as const,
+        () => {
+            localRejected = false
+            activate()
+        },
+        { immediate: true },
+    )
+
+    onScopeDispose(() => {
+        clearFade()
+        unsubscribe?.()
+        stopObserve?.()
+    })
+
+    return {
+        src,
+        phase,
+        status,
+        progress,
+        ringVisible,
+        error,
+        loaded,
+        activate,
+        onLoad,
+        onError,
+        retry,
+    }
+}

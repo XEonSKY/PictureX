@@ -1,0 +1,359 @@
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { basename, extname, resolve, sep } from 'node:path'
+import type { AppDatabase } from '@picturex/core/db'
+import { emit } from '../hooks'
+import { createAssetId, formatSeq } from '@picturex/core/id'
+import { probeImageSize } from '../import/probe'
+import { scanMediaFiles } from '../import/scanner'
+import { detectMedia } from '@picturex/core/media/mime'
+import { probeVideoFile } from '@picturex/core/media/video/probe'
+import { resolveFfmpegPath } from '@picturex/core/media/image'
+
+/**
+ * 关联相册（linked album）。
+ *
+ * 与相册包不同，关联相册**不向用户目录写任何东西**：目录里只有用户自己的媒体文件，
+ * 索引、缩略图、向量全部存在本地数据根。文件消失即视为解除关联，目录重建后重新关联。
+ */
+
+/** 一次关联扫描的结果。 */
+export interface LinkedScanResult {
+    /** 新登记的资产数 */
+    readonly added: number
+    /** 已登记而跳过的文件数 */
+    readonly skipped: number
+}
+
+/** 一次「解除失效关联」的结果。 */
+export interface LinkedUnlinkResult {
+    /** 解除关联的资产数 */
+    readonly removed: number
+    /** 是否因源目录不可读、为空或超过删除比例而整体跳过本轮 */
+    readonly skipped: boolean
+}
+
+/**
+ * 单轮扫描允许删除的最大资产比例。
+ *
+ * 网络盘短暂失效时目录仍然挂载但内容读不到，逐条 `existsSync` 会全部判为消失；
+ * 没有比例熔断时，一次抖动就会清空整册资产。
+ */
+const MAX_REMOVAL_RATIO = 0.3
+
+/** 触发比例熔断所需的最小待删条数，避免小相册的正常删除被误判。 */
+const MAX_REMOVAL_MIN_COUNT = 10
+
+/**
+ * 关联相册的媒体根目录就是源目录本身。
+ *
+ * @param root 关联的源目录
+ * @returns 媒体根绝对路径
+ */
+export function linkedMediaRoot(root: string): string {
+    return resolve(root)
+}
+
+/**
+ * 把相对路径规范成存储键：统一用正斜杠，避免 Windows 反斜杠进库。
+ *
+ * @param relativePath 相对源目录的路径
+ * @returns 存储键
+ */
+export function linkedStorageKey(relativePath: string): string {
+    return relativePath.split(sep).join('/')
+}
+
+/**
+ * 探测媒体宽高；视频优先用 ffprobe，失败时退回 1×1 占位。
+ *
+ * 宽高必须为正数（资产摘要契约要求），暂时探测不出时先用占位值，
+ * 后续分析任务会把真实尺寸写回。
+ *
+ * @param path 文件绝对路径
+ * @param kind 媒体类型
+ * @returns 宽高
+ */
+async function probeSize(
+    path: string,
+    kind: 'image' | 'video',
+): Promise<{ width: number; height: number }> {
+    if (kind === 'image') {
+        const size = probeImageSize(path)
+        return size && size.width > 0 && size.height > 0 ? size : { width: 1, height: 1 }
+    }
+    try {
+        const probe = await probeVideoFile(path, resolveFfmpegPath())
+        return {
+            width: Math.max(1, probe.width),
+            height: Math.max(1, probe.height),
+        }
+    } catch {
+        return { width: 1, height: 1 }
+    }
+}
+
+/**
+ * 扫描源目录并把尚未登记的媒体文件登记为资产（不复制、不改名）。
+ *
+ * @param options 数据库、相册、源目录与设备
+ * @returns 新增与跳过数量
+ */
+export async function linkFolder(options: {
+    /** 应用数据库 */
+    readonly database: AppDatabase
+    /** 相册 ID */
+    readonly albumId: string
+    /** 源目录 */
+    readonly root: string
+    /** 当前设备 ID */
+    readonly deviceId: string
+    /** 最多登记的文件数 */
+    readonly maxFiles?: number
+    /** 可注入时钟 */
+    readonly now?: () => number
+}): Promise<LinkedScanResult> {
+    const existing = new Set(
+        (
+            options.database
+                .prepare('SELECT storage_key FROM assets WHERE album_id = ?')
+                .all(options.albumId) as { storage_key: string }[]
+        ).map((row) => row.storage_key),
+    )
+    const maxRow = options.database
+        .prepare('SELECT MAX(seq) AS max_seq FROM assets WHERE album_id = ?')
+        .get(options.albumId) as { max_seq: number | null } | undefined
+    let seq = Math.max(0, maxRow?.max_seq ?? 0)
+    const insert = options.database.prepare(
+        `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
+            filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+    )
+    let added = 0
+    let skipped = 0
+    const now = options.now ?? ((): number => Date.now())
+    for await (const entry of scanMediaFiles(
+        options.root,
+        options.maxFiles === undefined ? {} : { maxFiles: options.maxFiles },
+    )) {
+        const storageKey = linkedStorageKey(entry.relativePath)
+        if (existing.has(storageKey)) {
+            skipped += 1
+            continue
+        }
+        const size = await probeSize(entry.path, entry.kind)
+        seq += 1
+        const seqHex = formatSeq(seq)
+        insert.run(
+            options.albumId,
+            seq,
+            seqHex,
+            options.deviceId,
+            createAssetId(options.deviceId, options.albumId, seq),
+            storageKey,
+            basename(entry.path),
+            entry.ext,
+            entry.mime,
+            entry.kind,
+            entry.size,
+            size.width,
+            size.height,
+            now(),
+        )
+        existing.add(storageKey)
+        added += 1
+    }
+    return { added, skipped }
+}
+
+/**
+ * 登记单个外部文件。
+ *
+ * @param options 数据库、相册、源目录与文件绝对路径
+ * @returns 序号与是否新建
+ */
+export async function linkSingleFile(options: {
+    /** 应用数据库 */
+    readonly database: AppDatabase
+    /** 相册 ID */
+    readonly albumId: string
+    /** 源目录 */
+    readonly root: string
+    /** 当前设备 ID */
+    readonly deviceId: string
+    /** 文件绝对路径 */
+    readonly filePath: string
+    /** 可注入时钟 */
+    readonly now?: () => number
+}): Promise<{ seq: number; created: boolean }> {
+    const absolute = resolve(options.filePath)
+    // 根目录为空表示散装媒体：存储键直接是绝对路径，记录可以来自任意目录。
+    const storageKey =
+        options.root.trim() === ''
+            ? linkedStorageKey(absolute)
+            : linkedStorageKey(absolute.slice(resolve(options.root).length).replace(/^[\\/]+/, ''))
+    const row = options.database
+        .prepare('SELECT seq FROM assets WHERE album_id = ? AND storage_key = ?')
+        .get(options.albumId, storageKey) as { seq: number } | undefined
+    if (row) {
+        // 之前被移入回收站的记录重新关联回来，避免重复登记同一路径。
+        options.database
+            .prepare('UPDATE assets SET deleted_at = NULL WHERE album_id = ? AND seq = ?')
+            .run(options.albumId, row.seq)
+        return { seq: row.seq, created: false }
+    }
+    const media = await probeLinkedFile(absolute)
+    if (!media) {
+        throw new Error('不是受支持的媒体文件')
+    }
+    const maxRow = options.database
+        .prepare('SELECT MAX(seq) AS max_seq FROM assets WHERE album_id = ?')
+        .get(options.albumId) as { max_seq: number | null } | undefined
+    const seq = Math.max(0, maxRow?.max_seq ?? 0) + 1
+    const seqHex = formatSeq(seq)
+    const now = options.now ?? ((): number => Date.now())
+    options.database
+        .prepare(
+            `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
+                filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+        )
+        .run(
+            options.albumId,
+            seq,
+            seqHex,
+            options.deviceId,
+            createAssetId(options.deviceId, options.albumId, seq),
+            storageKey,
+            basename(absolute),
+            media.ext,
+            media.mime,
+            media.kind,
+            media.size,
+            media.width,
+            media.height,
+            now(),
+        )
+    return { seq, created: true }
+}
+
+/**
+ * 探测单个文件的媒体信息。
+ *
+ * @param path 文件绝对路径
+ * @returns 媒体信息；不支持或不可读时为 null
+ */
+async function probeLinkedFile(path: string): Promise<{
+    ext: string
+    mime: string
+    kind: 'image' | 'video'
+    size: number
+    width: number
+    height: number
+} | null> {
+    const stat = (() => {
+        try {
+            return statSync(path)
+        } catch {
+            return null
+        }
+    })()
+    if (!stat || !stat.isFile()) {
+        return null
+    }
+    const ext = extname(path).slice(1).toLowerCase()
+    const media = detectMedia(ext)
+    if (!media) {
+        return null
+    }
+    const size = await probeSize(path, media.kind)
+    return {
+        ext,
+        mime: media.mime,
+        kind: media.kind,
+        size: stat.size,
+        width: size.width,
+        height: size.height,
+    }
+}
+
+/**
+ * 解除所有已消失文件的关联（硬删除记录，不碰用户目录）。
+ *
+ * 源目录不可读、为空，或单轮待删条数超过阈值时整体跳过：这些情况多半是网络盘、
+ * 移动硬盘或加密盘暂时失效，而不是用户真的删了文件。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param root 源目录
+ * @param options force 为真时跳过比例熔断，仅用于用户显式确认的操作
+ * @returns 解除关联的资产数与是否跳过本轮
+ */
+export function unlinkMissingAssets(
+    database: AppDatabase,
+    albumId: string,
+    root: string,
+    options: { readonly force?: boolean } = {},
+): LinkedUnlinkResult {
+    const rows = database
+        .prepare(
+            `SELECT seq, storage_key FROM assets
+             WHERE album_id = ? AND deleted_at IS NULL`,
+        )
+        .all(albumId) as { seq: number; storage_key: string }[]
+    if (rows.length === 0) {
+        return { removed: 0, skipped: false }
+    }
+    let entries: string[]
+    try {
+        entries = readdirSync(root)
+    } catch {
+        return { removed: 0, skipped: true }
+    }
+    if (entries.length === 0) {
+        return { removed: 0, skipped: true }
+    }
+    const missing = rows.filter((row) => !existsSync(resolve(root, row.storage_key)))
+    if (
+        options.force !== true &&
+        missing.length >= MAX_REMOVAL_MIN_COUNT &&
+        missing.length > rows.length * MAX_REMOVAL_RATIO
+    ) {
+        return { removed: 0, skipped: true }
+    }
+    // transaction 回调是同步立即执行的，返回值就是回调结果，不需要再调用一次。
+    database.transaction((): void => {
+        for (const row of missing) {
+            unbindAsset(database, albumId, row.seq)
+        }
+    })
+    if (missing.length > 0) {
+        emit('album.unlinked', { database, albumId })
+    }
+    return { removed: missing.length, skipped: false }
+}
+
+/**
+ * 资产硬删除需要一并清空的关联表；全库没有外键，漏表就会留下永久孤儿行。
+ *
+ * 插件自有表（如 Pixiv 关联）由插件订阅 `album.unlinked` / `album.deleted` 自行清理。
+ */
+const assetLinkTables = ['asset_tags', 'thumb_cache', 'asset_lqip', 'asset_vectors'] as const
+
+/**
+ * 硬删除一条资产记录并清空它的全部关联行。
+ *
+ * 计数表由 `asset_tags` 的删除触发器维护：被删资产仍是活动状态，所以这次删除要正常扣减。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param seq 资产序号
+ * @returns 无
+ */
+export function unbindAsset(database: AppDatabase, albumId: string, seq: number): void {
+    for (const table of assetLinkTables) {
+        database
+            .prepare(`DELETE FROM ${table} WHERE album_id = ? AND asset_seq = ?`)
+            .run(albumId, seq)
+    }
+    database.prepare('DELETE FROM assets WHERE album_id = ? AND seq = ?').run(albumId, seq)
+}

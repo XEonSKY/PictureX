@@ -1,0 +1,243 @@
+import { statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import pLimit from 'p-limit'
+import type { PurgeThumbnailsResult, WarmThumbnailsResult } from '@picturex/contracts'
+import type { AppDatabase } from '../../database'
+import { renderThumbnail } from '../image'
+import { markThumbState, putThumb, type ThumbSize } from './cache'
+import { compactThumbPacks } from './gc'
+import { ensureThumbPackIndex } from './integrity'
+import { readThumbAt } from './read'
+
+/** 单次预热最多处理的资产数量。 */
+const warmLimit = 500
+
+/** 每处理多少条（含失败与跳过）让出一次事件循环。 */
+const warmYieldInterval = 8
+
+/** 缩略图预热参数。 */
+export interface WarmAlbumThumbnailsOptions {
+    /** 应用数据库 */
+    readonly database: AppDatabase
+    /** 数据目录，缓存位于其下的 `cache` 目录 */
+    readonly dataDir: string
+    /** 相册 ID */
+    readonly albumId: string
+    /** 尺寸档位 */
+    readonly size: ThumbSize
+    /** 仅处理指定资产序号 */
+    readonly seqs?: readonly number[]
+    /** JPEG 质量 1-100，取设置里的缩略图质量 */
+    readonly quality?: number
+    /** 当前时间，便于测试 */
+    readonly now?: number
+    /** 取消信号，命中后立即停止处理剩余资产 */
+    readonly signal?: AbortSignal
+    /** 单条进度回调，参数为本次调用内已处理数与待处理总数（含跳过与失败） */
+    readonly onProgress?: (done: number, total: number) => void
+}
+
+/** 缩略图预热结果。 */
+export interface WarmAlbumThumbnailsResult extends WarmThumbnailsResult {
+    /** 是否因取消信号提前停止 */
+    readonly stopped: boolean
+}
+
+/** 待预热资产行。 */
+interface WarmAssetRow {
+    /** 资产序号 */
+    readonly seq: number
+    /** 相对媒体根的存储键 */
+    readonly storage_key: string
+    /** 媒体类型 */
+    readonly kind: string
+    /** 原始文件 SHA-256，可能为空 */
+    readonly sha256: string | null
+}
+
+/**
+ * 读取比目标档位更大的已生成缩略图，供缩小一档使用。
+ *
+ * 小档位 pack 丢失或损坏时，从大档位缩图比重解码原图快得多；
+ * 逐档尝试到 4096，全部缺失时返回 null，调用方回落原图。
+ *
+ * @param database 应用数据库
+ * @param cacheRoot 缓存目录
+ * @param albumId 相册 ID
+ * @param assetSeq 资产序号
+ * @param size 目标档位
+ * @returns 可用的较大档位缩略图字节；都没有时为 null
+ */
+function readLargerTierThumb(
+    database: AppDatabase,
+    cacheRoot: string,
+    albumId: string,
+    assetSeq: number,
+    size: ThumbSize,
+): Buffer | null {
+    for (const tier of [1024, 2048, 4096] as const) {
+        if (tier <= size) {
+            continue
+        }
+        const hit = readThumbAt(database, cacheRoot, albumId, assetSeq, tier)
+        if (hit && hit.data.length > 0) {
+            return hit.data
+        }
+    }
+    return null
+}
+
+/**
+ * 为相册中缺少指定尺寸缩略图的资产补齐缓存。
+ *
+ * 单次最多处理 500 条未就绪资产；视频与单条失败均跳过，不中断后续处理。
+ * 每处理 8 条让出一次事件循环，保证预热期间相册列表、缩略图协议与任务状态的
+ * IPC 请求仍能及时返回。每条资产处理后回调一次 `onProgress`；`signal` 命中时
+ * 立即停止处理剩余资产，已写入的缩略图保留。
+ *
+ * @param options 预热参数
+ * @returns 成功写入的缩略图数量、失败数量与是否被取消
+ */
+export async function warmAlbumThumbnails(
+    options: WarmAlbumThumbnailsOptions,
+): Promise<WarmAlbumThumbnailsResult> {
+    const album = options.database
+        .prepare('SELECT root_path, kind FROM albums WHERE id = ?')
+        .get(options.albumId) as { root_path: string; kind: string } | undefined
+    if (!album || album.root_path.trim() === '') {
+        return { queued: 0, failed: 0, stopped: false }
+    }
+
+    // 媒体根就是相册文件夹（关联相册为源目录本身）。
+    const mediaRoot = resolve(album.root_path)
+    const cacheRoot = join(options.dataDir, 'cache')
+    // 数据根里的 pack 可能被用户清理或写坏；索引仍标 ready 时下面的查询会跳过资产，
+    // 缩略图就永远不再生成。先做一次完整性校验，把失效索引打回 pending。
+    ensureThumbPackIndex(options.database, cacheRoot, options.size)
+    // 单次预热上限 500；超出的序号留给后续任务，避免 SQL 变量数超限与长事务。
+    const seqs =
+        options.seqs && options.seqs.length > 0
+            ? [...new Set(options.seqs)].slice(0, warmLimit)
+            : []
+    const seqFilter = seqs.length > 0 ? ` AND a.seq IN (${seqs.map(() => '?').join(', ')})` : ''
+    const rows = options.database
+        .prepare(
+            `SELECT a.seq, a.storage_key, a.kind, a.sha256
+             FROM assets a
+             WHERE a.album_id = ? AND a.deleted_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM thumb_cache t
+                   WHERE t.album_id = a.album_id AND t.asset_seq = a.seq
+                     AND t.size = ? AND t.state = 'ready'
+               )${seqFilter}
+             ORDER BY a.seq
+             LIMIT ?`,
+        )
+        .all(options.albumId, options.size, ...seqs, warmLimit) as unknown as WarmAssetRow[]
+
+    let queued = 0
+    let failed = 0
+    let done = 0
+    let stopped = false
+
+    /**
+     * 处理单条资产：生成缩略图，失败时记录状态便于界面提示。
+     *
+     * @param row 待预热的资产行
+     * @returns 无
+     */
+    const processRow = async (row: WarmAssetRow): Promise<void> => {
+        if (options.signal?.aborted === true) {
+            stopped = true
+            return
+        }
+        if (row.kind === 'image') {
+            const path = resolve(mediaRoot, row.storage_key)
+            try {
+                // 先找更大的档位：从已生成的 1024/2048 缩一档，比重新解码原图快一个量级，
+                // 也是小档位 pack 丢失后最快的恢复路径。
+                const larger = readLargerTierThumb(
+                    options.database,
+                    cacheRoot,
+                    options.albumId,
+                    row.seq,
+                    options.size,
+                )
+                const data = await renderThumbnail(
+                    larger ?? path,
+                    options.size,
+                    options.quality ?? 80,
+                )
+                const fingerprint =
+                    row.sha256 && row.sha256 !== ''
+                        ? row.sha256
+                        : `${String(options.size)}-${String(Math.trunc(statSync(path).mtimeMs))}`
+                putThumb({
+                    database: options.database,
+                    cacheRoot,
+                    albumId: options.albumId,
+                    assetSeq: row.seq,
+                    size: options.size,
+                    data,
+                    fingerprint,
+                    now: options.now,
+                })
+                queued += 1
+            } catch (error) {
+                // 记录失败原因，避免每次浏览都对同一张图重复尝试并静默失败。
+                failed += 1
+                markThumbState(
+                    options.database,
+                    options.albumId,
+                    row.seq,
+                    options.size,
+                    'failed',
+                    error instanceof Error ? error.message : '缩略图生成失败',
+                )
+            }
+        }
+        done += 1
+        options.onProgress?.(done, rows.length)
+        if (done % warmYieldInterval === 0) {
+            // 让出事件循环，避免长时间占用引擎线程而饿死其它 IPC 请求。
+            await new Promise((resolve) => setImmediate(resolve))
+        }
+    }
+
+    // 与 sharp 单操作线程上限（最多 4）配合，总线程数不超过可用核心数。
+    const concurrency = Math.min(2, Math.max(1, rows.length))
+    await pLimit(concurrency).map(rows, processRow)
+    if (options.signal?.aborted === true) {
+        stopped = true
+    }
+    return { queued, failed, stopped }
+}
+
+/**
+ * 清除相册的高清缩略图索引，并回收 pack 中的死字节。
+ *
+ * 只删除该相册的 `thumb_cache` 行，其它相册仍在引用的条目会被保留。
+ * 64 档是随相册携带的基础占位图，清空后无法从其它设备立即显示小图，
+ * 因此不属于可清理缓存：它的索引行与相册包中的副本都保留，其余档位照旧删除。
+ *
+ * @param database 应用数据库
+ * @param dataDir 数据目录
+ * @param albumId 相册 ID
+ * @returns 删除的索引行数与回收的字节数
+ */
+export async function purgeAlbumThumbnails(
+    database: AppDatabase,
+    dataDir: string,
+    albumId: string,
+): Promise<PurgeThumbnailsResult> {
+    const row = database
+        .prepare('SELECT COUNT(*) AS count FROM thumb_cache WHERE album_id = ? AND size <> 64')
+        .get(albumId) as { count: number } | undefined
+    const removed = row?.count ?? 0
+    if (removed === 0) {
+        return { removed, reclaimedBytes: 0 }
+    }
+    database.prepare('DELETE FROM thumb_cache WHERE album_id = ? AND size <> 64').run(albumId)
+    const compacted = compactThumbPacks(database, dataDir)
+    return { removed, reclaimedBytes: compacted.bytes }
+}

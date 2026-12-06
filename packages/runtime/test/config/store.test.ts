@@ -1,0 +1,173 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { settingsSchema } from '@picturex/contracts'
+import { configKeyToPath, type ConfigPath } from '../../src/config/groups.ts'
+import { createConfigStore, readConfigFile } from '../../src/config/store.ts'
+
+let directories: string[] = []
+
+/**
+ * 创建临时配置目录。
+ *
+ * @returns 配置目录绝对路径
+ */
+function makeDirectory(): string {
+    const directory = mkdtempSync(join(tmpdir(), 'picturex-config-'))
+    directories.push(directory)
+    return directory
+}
+
+afterEach(() => {
+    for (const directory of directories) {
+        rmSync(directory, { recursive: true, force: true })
+    }
+    directories = []
+})
+
+describe('ConfigStore 分组配置', () => {
+    it('文件缺失时返回默认值', () => {
+        const store = createConfigStore({ filePath: join(makeDirectory(), 'config.json') })
+        expect(store.version).toBe(0)
+        expect(store.dataDir).toBeNull()
+        expect(store.get('pixiv.enabled')).toBe(false)
+        expect(store.snapshot()).toEqual(settingsSchema.parse({}))
+    })
+
+    it('按点路径写入并落盘为分组结构', () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        const store = createConfigStore({ filePath })
+
+        store.set('pixiv.enabled', true)
+        store.set('browsing.thumbnailQuality', 90)
+
+        const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>
+        expect(raw['version']).toBe(0)
+        expect(raw['settings']).toBeUndefined()
+        expect(raw['pixiv']).toEqual(expect.objectContaining({ enabled: true }))
+        expect(raw['browsing']).toEqual(expect.objectContaining({ thumbnailQuality: 90 }))
+        expect(store.get('pixiv.enabled')).toBe(true)
+    })
+
+    it('按分组批量写入并通知订阅者', () => {
+        const store = createConfigStore({ filePath: join(makeDirectory(), 'config.json') })
+        const changes: (readonly ConfigPath[])[] = []
+        const unsubscribe = store.subscribe((_settings, changed) => {
+            changes.push(changed)
+        })
+
+        store.patch('network', { proxyMode: 'none', proxyScope: 'modules' })
+
+        expect(store.get('network.proxyMode')).toBe('none')
+        expect(store.get('network.proxyScope')).toBe('modules')
+        expect(changes).toHaveLength(1)
+        expect(changes[0]).toEqual(['network.proxyMode', 'network.proxyScope'])
+        unsubscribe()
+    })
+
+    it('拒绝非法取值', () => {
+        const store = createConfigStore({ filePath: join(makeDirectory(), 'config.json') })
+        expect(() => store.set('browsing.thumbnailQuality', 500)).toThrow(TypeError)
+        expect(() => store.patch('network', { proxyMode: 'bogus' as never })).toThrow(TypeError)
+    })
+
+    it('替换完整设置并保留数据目录指针', () => {
+        const filePath = join(makeDirectory(), 'config.json')
+        const store = createConfigStore({ filePath })
+        const settings = { ...store.snapshot(), theme: 'dark' as const }
+
+        store.replaceAll({ dataDir: 'D:/Pictures', settings })
+
+        expect(store.dataDir).toBe('D:/Pictures')
+        expect(store.get('appearance.theme')).toBe('dark')
+        expect(readConfigFile(filePath).dataDir).toBe('D:/Pictures')
+    })
+
+    it('损坏文件先备份再回退默认值', () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        writeFileSync(filePath, '{ 不是 JSON', 'utf8')
+
+        const store = createConfigStore({ filePath })
+
+        expect(store.get('appearance.theme')).toBe('system')
+        expect(readdirNames(directory).some((name) => name.includes('.corrupt-'))).toBe(true)
+    })
+
+    it('两个进程先后保存时按字段级合并，不互相回退', () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        // 同路径两个独立实例，等价于主进程与引擎进程各自缓存一份快照。
+        const mainProcess = createConfigStore({ filePath })
+        const engineProcess = createConfigStore({ filePath })
+
+        engineProcess.set('appearance.theme', 'dark')
+        // 主进程的 snapshot 仍是磁盘加载时的旧值，此时保存自己的字段不应覆盖主题。
+        expect(mainProcess.get('appearance.theme')).toBe('system')
+        mainProcess.set('network.proxyMode', 'none')
+
+        const disk = readConfigFile(filePath)
+        expect(disk.settings.theme).toBe('dark')
+        expect(disk.settings.proxyMode).toBe('none')
+    })
+
+    it('完整保存只覆盖真正变化的字段', () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        const engineProcess = createConfigStore({ filePath })
+        engineProcess.set('appearance.theme', 'dark')
+
+        // 主进程用旧快照整份保存，但只有它改过的选项会写盘。
+        const mainProcess = createConfigStore({ filePath })
+        const stale = { ...mainProcess.snapshot(), proxyMode: 'none' as const }
+        mainProcess.replace(stale)
+
+        const disk = readConfigFile(filePath)
+        expect(disk.settings.theme).toBe('dark')
+        expect(disk.settings.proxyMode).toBe('none')
+    })
+
+    it('切换数据目录只改指针，不动引擎刚保存的设置', () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        const engineProcess = createConfigStore({ filePath })
+        engineProcess.set('appearance.language', 'en-US')
+
+        const mainProcess = createConfigStore({ filePath })
+        mainProcess.setDataDir('D:/Pictures')
+
+        const disk = readConfigFile(filePath)
+        expect(disk.dataDir).toBe('D:/Pictures')
+        expect(disk.settings.language).toBe('en-US')
+    })
+
+    it('写盘后不残留临时文件', () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        const store = createConfigStore({ filePath })
+
+        store.set('appearance.theme', 'light')
+
+        expect(readdirNames(directory).filter((name) => name.endsWith('.tmp'))).toHaveLength(0)
+    })
+
+    it('每个扁平设置键都有唯一分组路径', () => {
+        const keys = Object.keys(settingsSchema.shape)
+        expect(Object.keys(configKeyToPath)).toHaveLength(keys.length)
+        for (const key of keys) {
+            expect(configKeyToPath[key as keyof typeof configKeyToPath]).toBeTruthy()
+        }
+    })
+})
+
+/**
+ * 列出目录下的文件名。
+ *
+ * @param directory 目录路径
+ * @returns 文件名列表
+ */
+function readdirNames(directory: string): string[] {
+    return readdirSync(directory)
+}

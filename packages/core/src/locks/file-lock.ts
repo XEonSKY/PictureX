@@ -1,0 +1,299 @@
+import {
+    closeSync,
+    existsSync,
+    mkdirSync,
+    openSync,
+    readFileSync,
+    unlinkSync,
+    writeFileSync,
+    writeSync,
+} from 'node:fs'
+import { hostname } from 'node:os'
+import { dirname, join } from 'node:path'
+
+/** 默认判定锁陈旧的毫秒阈值。 */
+export const DEFAULT_STALE_LOCK_MS = 10 * 60_000
+
+/** 文件锁持有者信息。 */
+export interface FileLockOwner {
+    /** 持有者进程 ID */
+    readonly pid: number
+    /** 持有者主机名 */
+    readonly hostname: string
+    /** 获取时间戳 */
+    readonly startedAt: number
+}
+
+/** 文件锁获取参数。 */
+export interface FileLockOptions {
+    /** 判定陈旧的毫秒阈值，默认 10 分钟 */
+    readonly staleMs?: number
+    /** 获取超时毫秒，默认 1000 */
+    readonly timeoutMs?: number
+    /** 重试间隔毫秒，默认 10 */
+    readonly retryMs?: number
+    /** 当前时间，便于测试 */
+    readonly now?: number
+    /** 持有者进程 ID，默认当前进程 */
+    readonly pid?: number
+    /** 持有者主机名，默认当前主机 */
+    readonly hostname?: string
+}
+
+/** 文件锁清理参数。 */
+export interface CleanupFileLocksOptions {
+    /** 判定陈旧的毫秒阈值，默认 10 分钟 */
+    readonly staleMs?: number
+    /** 当前时间，便于测试 */
+    readonly now?: number
+}
+
+/** 文件锁句柄。 */
+export interface FileLockHandle {
+    /** 锁文件路径 */
+    readonly path: string
+    /** 持有者信息 */
+    readonly owner: FileLockOwner
+    /** 刷新持有时间；长任务定期调用，避免被其它进程判定为陈旧锁 */
+    readonly heartbeat: () => void
+    /** 释放锁；锁已被替换时保留新持有者的文件 */
+    readonly release: () => void
+}
+
+/** 相册导入锁文件名。 */
+const IMPORT_LOCK_FILE = 'import.lock'
+
+/**
+ * 计算相册导入锁路径。
+ *
+ * 锁文件写在相册数据目录内（普通相册为 `<相册根>/.px`，关联相册为 link 目录），
+ * 不写入媒体根，避免只读源目录被污染。
+ *
+ * @param dataDir 相册数据目录
+ * @returns 导入锁文件的绝对路径
+ */
+export function importLockPath(dataDir: string): string {
+    return join(dataDir, 'metadata', IMPORT_LOCK_FILE)
+}
+
+/**
+ * 读取文件锁持有者。
+ *
+ * @param lockPath 锁文件路径
+ * @returns 持有者信息；文件缺失或内容损坏返回 null
+ */
+export function readFileLockOwner(lockPath: string): FileLockOwner | null {
+    if (!existsSync(lockPath)) {
+        return null
+    }
+    try {
+        const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<FileLockOwner>
+        if (
+            typeof raw.pid !== 'number' ||
+            !Number.isInteger(raw.pid) ||
+            raw.pid <= 0 ||
+            typeof raw.hostname !== 'string' ||
+            raw.hostname.length === 0 ||
+            typeof raw.startedAt !== 'number' ||
+            !Number.isFinite(raw.startedAt)
+        ) {
+            return null
+        }
+        return { pid: raw.pid, hostname: raw.hostname, startedAt: raw.startedAt }
+    } catch {
+        return null
+    }
+}
+
+/**
+ * 判断进程是否仍存活。
+ *
+ * 使用 `process.kill(pid, 0)` 语义探测；无权限说明进程存在，按存活处理。
+ *
+ * @param pid 进程 ID
+ * @returns 是否存活
+ */
+function isProcessAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) {
+        return false
+    }
+    try {
+        process.kill(pid, 0)
+        return true
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'EPERM'
+    }
+}
+
+/**
+ * 判断锁文件是否陈旧。
+ *
+ * 损坏或缺失的锁文件按陈旧处理；同主机持有进程不存在、或超过时间阈值时视为陈旧。
+ * 异主机且未超时的锁无法探测进程，按活跃处理。
+ *
+ * @param lockPath 锁文件路径
+ * @param options 清理参数
+ * @returns 是否陈旧
+ */
+export function isFileLockStale(lockPath: string, options: CleanupFileLocksOptions = {}): boolean {
+    if (!existsSync(lockPath)) {
+        return false
+    }
+    const staleMs = options.staleMs ?? DEFAULT_STALE_LOCK_MS
+    const now = options.now ?? Date.now()
+    const owner = readFileLockOwner(lockPath)
+    if (!owner) {
+        return true
+    }
+    if (owner.hostname === hostname() && !isProcessAlive(owner.pid)) {
+        return true
+    }
+    return now - owner.startedAt >= staleMs
+}
+
+/**
+ * 释放文件锁。
+ *
+ * 只有锁文件仍由当前持有者写入时才删除，避免误删接管者的锁。
+ *
+ * @param lockPath 锁文件路径
+ * @param owner 持有者信息
+ * @returns 是否删除
+ */
+function releaseFileLock(lockPath: string, owner: FileLockOwner): boolean {
+    const current = readFileLockOwner(lockPath)
+    if (
+        !current ||
+        current.pid !== owner.pid ||
+        current.hostname !== owner.hostname ||
+        current.startedAt !== owner.startedAt
+    ) {
+        return false
+    }
+    try {
+        unlinkSync(lockPath)
+        return true
+    } catch {
+        return false
+    }
+}
+
+/**
+ * 判断错误是否表示锁文件已存在。
+ *
+ * @param error 捕获的错误
+ * @returns 是否为 EEXIST
+ */
+function isAlreadyExists(error: unknown): boolean {
+    return (error as NodeJS.ErrnoException).code === 'EEXIST'
+}
+
+/**
+ * 获取文件锁；持有者进程不存在或超过阈值时接管陈旧锁。
+ *
+ * @param lockPath 锁文件路径
+ * @param options 获取参数
+ * @returns 文件锁句柄
+ * @throws {Error} 活跃锁在超时时间内未释放时抛出「获取导入锁超时」
+ */
+export async function acquireFileLock(
+    lockPath: string,
+    options: FileLockOptions = {},
+): Promise<FileLockHandle> {
+    const staleMs = options.staleMs ?? DEFAULT_STALE_LOCK_MS
+    const timeoutMs = options.timeoutMs ?? 1000
+    const retryMs = options.retryMs ?? 10
+    const baseNow = options.now ?? Date.now()
+    const startedAt = Date.now()
+    let currentStartedAt = baseNow
+    const owner: FileLockOwner = {
+        pid: options.pid ?? process.pid,
+        hostname: options.hostname ?? hostname(),
+        startedAt: baseNow,
+    }
+    /**
+     * 刷新锁的持有时间；仅当锁文件仍属于当前进程时写入。
+     *
+     * @returns 无
+     */
+    const heartbeat = (): void => {
+        const current = readFileLockOwner(lockPath)
+        if (!current || current.pid !== owner.pid || current.hostname !== owner.hostname) {
+            return
+        }
+        currentStartedAt = Date.now()
+        try {
+            writeFileSync(
+                lockPath,
+                `${JSON.stringify({ ...owner, startedAt: currentStartedAt })}\n`,
+            )
+        } catch {
+            // 心跳失败不抛出：下一轮仍会按原持有时间被判定，最坏情况退回 TTL 兜底。
+        }
+    }
+    mkdirSync(dirname(lockPath), { recursive: true })
+
+    for (;;) {
+        try {
+            const descriptor = openSync(lockPath, 'wx')
+            try {
+                writeSync(descriptor, `${JSON.stringify(owner)}\n`)
+            } finally {
+                closeSync(descriptor)
+            }
+            return {
+                path: lockPath,
+                owner,
+                heartbeat,
+                release: () => {
+                    releaseFileLock(lockPath, { ...owner, startedAt: currentStartedAt })
+                },
+            }
+        } catch (error) {
+            if (!isAlreadyExists(error)) {
+                throw error
+            }
+        }
+
+        const elapsed = Date.now() - startedAt
+        if (isFileLockStale(lockPath, { staleMs, now: baseNow + elapsed })) {
+            try {
+                unlinkSync(lockPath)
+            } catch {
+                // 竞争者已删除或替换锁文件，重试即可。
+            }
+            continue
+        }
+        if (elapsed >= timeoutMs) {
+            throw new Error('获取导入锁超时')
+        }
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, retryMs))
+    }
+}
+
+/**
+ * 清理相册数据目录下的陈旧导入锁。
+ *
+ * @param dataDirs 相册数据目录列表
+ * @param options 清理参数
+ * @returns 清理的锁文件数量
+ */
+export function cleanupStaleImportLocks(
+    dataDirs: readonly string[],
+    options: CleanupFileLocksOptions = {},
+): number {
+    let cleaned = 0
+    for (const root of dataDirs) {
+        const lockPath = importLockPath(root)
+        try {
+            if (!existsSync(lockPath) || !isFileLockStale(lockPath, options)) {
+                continue
+            }
+            unlinkSync(lockPath)
+            cleaned += 1
+        } catch {
+            // 锁文件无法读取或删除时跳过，交给获取锁时的陈旧接管兜底。
+        }
+    }
+    return cleaned
+}
