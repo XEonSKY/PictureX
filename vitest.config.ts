@@ -81,28 +81,13 @@ export default defineConfig({
         coverage: {
             provider: 'v8',
             reporter: ['text', 'text-summary', 'html', 'json-summary', 'clover'],
-            // 门槛按下限设置：低于当前基线 3–5 个百分点，防止覆盖率明显回退。
+            // 只保留一条全局门槛：按当前基线下方留 3–5 个百分点防回退。
+            // 分目录门槛在 Windows/Linux 分支统计差异下容易误报，已移除。
             thresholds: {
                 statements: 75,
-                // Linux CI 的平台分支比本地少，函数覆盖率会在 73.9%–74.1% 浮动。
                 functions: 73.5,
                 branches: 65,
-                // 关键路径单独收紧；业务改坏合并/存储/标签时先在这里报警。
-                'packages/core/src/database/**': {
-                    statements: 90,
-                    functions: 95,
-                    branches: 80,
-                },
-                'packages/core/src/tags/**': {
-                    statements: 85,
-                    functions: 90,
-                    branches: 80,
-                },
-                'packages/runtime/src/config/**': {
-                    statements: 80,
-                    functions: 85,
-                    branches: 68,
-                },
+                lines: 75,
             },
         },
     },

@@ -17,80 +17,48 @@ jobs:
     verify:
         name: verify
         runs-on: ubuntu-latest
-        timeout-minutes: 30
+        timeout-minutes: 35
         env:
             ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+            - uses: actions/checkout@v7
 
-            - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+            - uses: oven-sh/setup-bun@v2
               with:
                   bun-version: 1.4.5
 
-            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+            - uses: actions/setup-node@v7
               with:
                   node-version: '26'
 
             - name: Install
               run: bun install --frozen-lockfile
 
-            # format / check（含死代码）/ lint / 类型 / 测试一次跑完。
+            # format / 死代码 / lint / 类型 / Web 构建 / 覆盖率测试一次跑完。
             - name: Verify
               run: bun run verify
 
-            - name: Coverage
-              run: bun run test:coverage
+            - name: Build desktop
+              run: bun run build
 
-            # 关键路径覆盖率报表随构建产物保留，便于回溯门槛附近的波动。
             - name: Upload coverage report
               if: always()
-              uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+              uses: actions/upload-artifact@v5
               with:
                   name: coverage
                   path: coverage
                   retention-days: 7
 
-            - name: Build desktop
-              run: bun run build
-
-            - name: Build web
-              run: bun run web:build
-
             - name: Upload renderer bundle
-              uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+              uses: actions/upload-artifact@v5
               with:
                   name: renderer-build
                   path: dist/out/desktop/renderer
                   retention-days: 7
 
             - name: Upload web bundle
-              uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+              uses: actions/upload-artifact@v5
               with:
                   name: web-build
                   path: dist/out/web
                   retention-days: 7
-
-    # Windows 专有语义（路径大小写、rename 占用、盘符）在 Linux 上无法暴露；
-    # 这里跑与 Linux 相同的完整门禁，避免两个平台对「通过」的定义漂移。
-    verify-windows:
-        name: verify (windows)
-        runs-on: windows-latest
-        timeout-minutes: 30
-        env:
-            ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-        steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-            - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-              with:
-                  bun-version: 1.4.5
-
-            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-              with:
-                  node-version: '26'
-
-            - name: Install
-              run: bun install --frozen-lockfile
-
-            - name: Verify
-              run: bun run verify

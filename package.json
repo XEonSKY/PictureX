@@ -1,6 +1,6 @@
 {
     "name": "picturex",
-    "version": "0.2.0-beta.1",
+    "version": "0.2.0-beta.2",
     "private": true,
     "license": "Apache-2.0",
     "author": "XEonSKY",
@@ -58,7 +58,7 @@
         "check:docs": "node scripts/check-docs.ts",
         "docs:dev": "vitepress dev",
         "docs:build": "vitepress build",
-        "verify": "bun run format:check && bun run check && bun run lint && bun run lint:types && bun run typecheck && bun run web:build && bun run test",
+        "verify": "bun run format:check && bun run check && bun run lint && bun run lint:types && bun run typecheck && bun run web:build && bun run test:coverage",
         "desktop:dist:win": "bun run build && node scripts/desktop-builder.ts --win && node scripts/verify-package.ts",
         "desktop:dist:linux": "bun run build && node scripts/desktop-builder.ts --linux && node scripts/verify-package.ts",
         "desktop:dist:mac": "bun run build && node scripts/desktop-builder.ts --mac && node scripts/verify-package.ts",
