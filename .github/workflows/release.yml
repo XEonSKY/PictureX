@@ -93,7 +93,7 @@ jobs:
                       dist/desktop/*.dmg
                       dist/desktop/*.AppImage
                       dist/desktop/*.blockmap
-                      dist/desktop/latest*.yml
+                      dist/desktop/*.yml
                   if-no-files-found: error
                   retention-days: 3
 

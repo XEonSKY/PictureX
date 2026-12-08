@@ -33,7 +33,7 @@ vi.mock('electron', () => ({
 
 vi.mock('electron-updater', () => ({ autoUpdater: mocks.autoUpdater }))
 
-const { applyUpdatePolicy, setupAutoUpdates, stopAutoUpdates } =
+const { applyUpdatePolicy, effectiveChannelOf, setupAutoUpdates, stopAutoUpdates } =
     await import('../../src/main/updates.ts')
 
 describe('applyUpdatePolicy', () => {
@@ -69,6 +69,14 @@ describe('applyUpdatePolicy', () => {
         applyUpdatePolicy(probe)
         expect(probe.allowPrerelease).toBe(false)
         stopAutoUpdates()
+    })
+})
+
+describe('effectiveChannelOf', () => {
+    it('预发行版安装默认走预发行通道，正式版安装走正式通道', () => {
+        expect(effectiveChannelOf('0.2.0-beta.2', 'stable')).toBe('prerelease')
+        expect(effectiveChannelOf('0.2.0', 'stable')).toBe('stable')
+        expect(effectiveChannelOf('0.2.0', 'prerelease')).toBe('prerelease')
     })
 })
 

@@ -6,6 +6,8 @@ artifactName: PictureX-${version}-${os}-${arch}.${ext}
 # 安装包内的 app-update.yml 决定运行期检查地址。
 publish:
     provider: github
+# 预发行版同时生成 latest.yml 与 beta.yml，两个通道都能直接取到更新清单。
+generateUpdatesFilesForAllChannels: true
 directories:
     output: dist/desktop
     buildResources: apps/desktop/build

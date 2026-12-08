@@ -51,11 +51,38 @@ let manualCheck = false
 let promptedVersion: string | null = null
 
 /**
- * 把设置里的通道映射成状态里的通道。
+ * 计算实际生效的通道。
+ *
+ * 设置优先；但当前安装的本身就是预发行版时，即使设置还是默认的 stable，
+ * 也按预发行版处理——否则 beta 用户永远收不到下一个 beta。
+ *
+ * @returns 生效通道
+ */
+export function effectiveChannelOf(
+    version: string,
+    setting: UpdateChannelSetting,
+): UpdateChannelSetting {
+    if (setting === 'prerelease') {
+        return 'prerelease'
+    }
+    return version.includes('-') ? 'prerelease' : 'stable'
+}
+
+/**
+ * 读取当前安装版本实际生效的通道。
+ *
+ * @returns 生效通道
+ */
+function effectiveChannel(): UpdateChannelSetting {
+    return effectiveChannelOf(app.getVersion(), channelSetting())
+}
+
+/**
+ * 把生效通道映射成状态里的通道。
  * @returns 预发行版返回 pre，正式版返回 latest
  */
 function statusChannel(): 'latest' | 'pre' {
-    return channelSetting() === 'prerelease' ? 'pre' : 'latest'
+    return effectiveChannel() === 'prerelease' ? 'pre' : 'latest'
 }
 
 /**
