@@ -42,9 +42,9 @@ export function createViewerPlugin(options: ViewerPluginOptions): PluginDefiniti
                 registerViewerIpc(options)
                 if (enabled) {
                     applyStandaloneViewerAssociation(true)
-                    ctx.pxLogger.info('独立查看器已启用')
+                    ctx.pxLogger.info('Standalone viewer enabled')
                 } else {
-                    ctx.pxLogger.info('独立查看器未启用')
+                    ctx.pxLogger.info('Standalone viewer disabled')
                 }
                 ctx.effect(() => () => {
                     applyStandaloneViewerAssociation(false)

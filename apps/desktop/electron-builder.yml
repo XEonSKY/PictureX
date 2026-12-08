@@ -17,6 +17,13 @@ asar: true
 extraResources:
     - from: LICENSE
       to: LICENSE
+    # 托盘与窗口图标：build 目录不会打进 asar，主进程从 process.resourcesPath 读取。
+    - from: apps/desktop/build/icons
+      to: icons
+    - from: apps/desktop/build/icon.png
+      to: icon.png
+    - from: apps/desktop/build/icon.ico
+      to: icon.ico
 # 只解包原生模块：主进程 bundle 是纯 JS，解包反而会让 asar 里的副本变成 0 字节。
 asarUnpack:
     - '**/*.node'

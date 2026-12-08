@@ -19,6 +19,7 @@ import { fetchPageBytes } from './pages'
 import { adoptUnlinkedAssetByHash } from './local-cache'
 import { resolveDeviceId, upsertPixivWork } from './store'
 import { convertUgoira, extractZipEntries, getUgoiraMeta } from './ugoira'
+import { pixivTempDir } from './paths'
 
 /** 单个作品最多写入的 Pixiv 标签数。 */
 const MAX_TAGS_PER_ASSET = 20
@@ -409,7 +410,7 @@ export async function downloadPixivWorks(
     }
     const deviceId =
         albumId === null ? '' : resolveDeviceId(options.database, albumId, options.deviceId)
-    const tempDir = join(options.dataDir, 'cache', 'pixiv-download')
+    const tempDir = pixivTempDir(options.dataDir, 'download')
     const now = options.now ?? Date.now
     const failedIllustIds: string[] = []
     const partialIllustIds: string[] = []

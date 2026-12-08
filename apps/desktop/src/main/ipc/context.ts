@@ -30,6 +30,14 @@ export interface MainIpcContext {
      */
     isTrustedSender(event: IpcMainInvokeEvent): boolean
     /**
+     * 输出主进程日志。
+     *
+     * @param message 消息
+     * @param detail 附加信息
+     * @returns 无
+     */
+    log(message: string, detail?: unknown): void
+    /**
      * 获取发送方对应的窗口。
      *
      * @param event IPC 事件

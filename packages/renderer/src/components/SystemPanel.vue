@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import type { SystemInfo } from '@picturex/contracts'
-import { PxIcon, PxIconButton, PxStatePanel } from '@picturex/ui'
+import { PxIcon, PxIconButton, PxStatePanel } from '@xeonsky/app-ui'
 import { getSystemInfo } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'

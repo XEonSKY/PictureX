@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxIcon } from '@picturex/ui'
+import { PxIcon } from '@xeonsky/app-ui'
 
 /**
  * 查看器详情面板外壳。

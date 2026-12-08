@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PxButton, PxDialog, PxInput } from '@picturex/ui'
+import { PxButton, PxDialog, PxInput } from '@xeonsky/app-ui'
 import { purgeTrash } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'

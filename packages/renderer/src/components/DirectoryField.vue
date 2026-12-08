@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxInputSearch } from '@picturex/ui'
+import { PxInputSearch } from '@xeonsky/app-ui'
 import { t } from '../lib/i18n'
 
 /**

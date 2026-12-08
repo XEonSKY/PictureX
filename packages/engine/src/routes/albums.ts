@@ -1,5 +1,5 @@
 import { existsSync, rmSync, statSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import {
     AppError,
     createAlbumRoute,
@@ -25,7 +25,7 @@ import {
     looseRootPath,
     unbindLooseAssets,
 } from '@picturex/core/album/loose'
-import { type AppDatabase } from '@picturex/core/db'
+import { thumbsPrepare, type AppDatabase } from '@picturex/core/db'
 import { emit } from '@picturex/core/hooks'
 import { importVectorCache } from '../vector-cache'
 import { EMBEDDING_DIM, EMBEDDING_MODEL_ID, EMBEDDING_QUANT } from '../ai/embedding'
@@ -300,7 +300,8 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             return createLinkedAlbum(ctx.body)
         }
         const albumId = generateAlbumId()
-        const target = ctx.body.rootPath?.trim() ?? join(options.dataDir, 'albums', albumId)
+        // 空串按「未指定目录」处理：否则会把相册建到进程工作目录下的 `.px`。
+        const target = ctx.body.rootPath?.trim() || join(options.dataDir, 'albums', albumId)
         const registered = database
             .prepare('SELECT id FROM albums WHERE root_path = ?')
             .get(target) as { id: string } | undefined
@@ -328,7 +329,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             try {
                 const imported = await importVectorCache({
                     database,
-                    albumRootPath: album.root,
+                    dataDir: album.dataDir,
                     albumId: album.manifest.id,
                     expected: {
                         modelId: EMBEDDING_MODEL_ID,
@@ -338,16 +339,19 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
                 })
                 if (imported.imported > 0) {
                     invalidateAlbumVectorIndex(album.manifest.id)
-                    logger.info('向量索引缓存已导入', {
+                    logger.info('Vector cache imported', {
                         albumId: album.manifest.id,
                         imported: imported.imported,
                     })
                 }
             } catch (error) {
-                logger.warn('向量索引缓存导入失败', error instanceof Error ? error.message : error)
+                logger.warn(
+                    'Vector cache import failed',
+                    error instanceof Error ? error.message : error,
+                )
             }
         }
-        logger.info('相册已创建', { albumId: album.manifest.id })
+        logger.info('Album created', { albumId: album.manifest.id })
         return {
             id: album.manifest.id,
             name: album.manifest.name,
@@ -384,7 +388,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             .run(name, Date.now(), row.id)
         syncAlbumMeta(database, row.id)
         const updated = readAlbumSummary(row.id)
-        logger.info('相册已重命名', { albumId: row.id })
+        logger.info('Album renamed', { albumId: row.id })
         return updated
     })
 
@@ -398,7 +402,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         database
             .prepare('UPDATE albums SET pixiv_mode = ? WHERE id = ?')
             .run(ctx.body.enabled ? 1 : 0, row.id)
-        logger.info('Pixiv 模式已切换', { albumId: row.id, enabled: ctx.body.enabled })
+        logger.info('Pixiv mode toggled', { albumId: row.id, enabled: ctx.body.enabled })
         return readAlbumSummary(row.id)
     })
 
@@ -409,28 +413,26 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         if (!row) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }
+        thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ?').run(row.id)
         database.transaction(() => {
-            for (const table of [
-                'assets',
-                'tags',
-                'asset_tags',
-                'thumb_cache',
-                'asset_lqip',
-                'album_locks',
-            ]) {
+            for (const table of ['assets', 'tags', 'asset_tags', 'asset_lqip', 'album_locks']) {
                 database.prepare(`DELETE FROM ${table} WHERE album_id = ?`).run(row.id)
             }
             database.prepare('DELETE FROM albums WHERE id = ?').run(row.id)
         })
         // 关联相册的数据存放在数据根 link 下，移除记录时一并清理；用户文件夹保持原样。
         const linkRoot = join(options.dataDir, 'link')
-        if (row.kind === 'linked' && row.data_dir.startsWith(`${linkRoot}`)) {
+        // 必须按路径段比较：字符串前缀会把 link-evil 当成 link 目录。
+        if (
+            row.kind === 'linked' &&
+            (row.data_dir === linkRoot || row.data_dir.startsWith(`${linkRoot}${sep}`))
+        ) {
             closeAlbumDatabase(row.data_dir)
             rmSync(row.data_dir, { recursive: true, force: true })
         }
         // 插件自有表的清理由事件订阅方负责，引擎不感知具体插件。
         emit('album.deleted', { database, albumId: row.id })
-        logger.info('相册已移除', { albumId: row.id })
+        logger.info('Album removed', { albumId: row.id })
         return { id: row.id }
     })
 
@@ -481,7 +483,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             force: true,
         })
         if (result.removed > 0) {
-            logger.info('关联相册已解除失效文件', {
+            logger.info('Unlinked stale files from linked album', {
                 albumId: ctx.params.albumId,
                 removed: result.removed,
             })
@@ -520,7 +522,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         } else {
             unreadableLinkedAlbums.delete(ctx.params.albumId)
         }
-        logger.info('关联相册已重新扫描', {
+        logger.info('Linked album rescanned', {
             albumId: ctx.params.albumId,
             added: linked.added,
             removed: result.removed,

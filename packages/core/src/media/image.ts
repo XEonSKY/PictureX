@@ -167,15 +167,15 @@ async function convertHeicToJpeg(path: string): Promise<Buffer> {
 }
 
 /**
- * 从路径或内存字节渲染 JPEG 缩略图。
+ * 从路径或内存字节渲染 WebP 缩略图。
  *
- * 大于等于 1024 的档位关闭色度抽样（4:4:4）：大屏缩略图会被放大查看，
- * 彩色边缘与文字在 4:2:0 下会渗出杂色，4:4:4 只增加少量体积却明显更清晰。
+ * 统一 WebP 75：同画质下体积约为 JPEG 的六成，pack 内多档位合计更小，
+ * 协议与渲染层也只需处理一种图片格式。
  *
  * @param input 文件路径或图像字节
  * @param size 尺寸档位
- * @param quality JPEG 质量
- * @returns JPEG 字节
+ * @param quality WebP 质量
+ * @returns WebP 字节
  * @throws {Error} 渲染失败时抛出
  */
 function renderThumbnailFrom(
@@ -183,14 +183,11 @@ function renderThumbnailFrom(
     size: ThumbnailSize,
     quality: number,
 ): Promise<Buffer> {
-    const pipeline = sharp(input)
+    return sharp(input)
         .rotate()
         .resize(size, size, { fit: 'inside', withoutEnlargement: true })
-    return (
-        size >= 1024
-            ? pipeline.jpeg({ quality, chromaSubsampling: '4:4:4' })
-            : pipeline.jpeg({ quality })
-    ).toBuffer()
+        .webp({ quality })
+        .toBuffer()
 }
 
 /**
@@ -198,14 +195,14 @@ function renderThumbnailFrom(
  *
  * @param path 图像路径
  * @param size 尺寸档位，64、256、1024、2048 或 4096
- * @param quality JPEG 质量，默认 80
- * @returns JPEG 字节
+ * @param quality WebP 质量，默认 75
+ * @returns WebP 字节
  * @throws {Error} sharp 与 heic-convert 均失败时抛出
  */
 export async function renderThumbnail(
     source: string | Buffer,
     size: ThumbnailSize,
-    quality = 80,
+    quality = 75,
 ): Promise<Buffer> {
     if (typeof source === 'string' && statSync(source).size > maxDecodeBytes) {
         throw new Error('图像文件超过解码上限')

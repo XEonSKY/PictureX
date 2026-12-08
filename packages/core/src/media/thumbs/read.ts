@@ -1,10 +1,9 @@
 import type { AppDatabase } from '../../database'
-import { inspectLocalFile } from '../local-file'
-import { albumThumbPackPath, readAlbumThumb } from './album-pack'
+import { thumbsPrepare } from '../../database/thumbs'
 import type { ThumbSize } from './paths'
 import { ensureThumbPackIndex } from './integrity'
 import { isRecentThumbMiss, rememberThumbMiss } from './negative-cache'
-import { readThumb, thumbPackMagic } from './pack'
+import { readThumb } from './pack'
 
 /** 缩略图档位阶梯，与生成顺序一致。 */
 const thumbTiers: readonly ThumbSize[] = [64, 256, 1024, 2048, 4096]
@@ -63,13 +62,11 @@ function readThumbRow(
     assetSeq: number,
     size: ThumbSize,
 ): { offset: number; length: number; crc32: number } | null {
-    const row = database
-        .prepare(
-            `SELECT offset, length, crc32 FROM thumb_cache
-             WHERE album_id = ? AND asset_seq = ? AND size = ? AND state = 'ready'`,
-        )
-        .get(albumId, assetSeq, size) as
-        { offset: number; length: number; crc32: number } | undefined
+    const row = thumbsPrepare(
+        database,
+        `SELECT offset, length, crc32 FROM thumb_index
+         WHERE album_id = ? AND asset_seq = ? AND size = ? AND state = 'ready'`,
+    ).get(albumId, assetSeq, size) as { offset: number; length: number; crc32: number } | undefined
     return row ?? null
 }
 
@@ -145,41 +142,6 @@ export function readThumbAt(
         return { data: readThumb(health.path, row), revision: health.revision }
     } catch {
         return null
-    }
-}
-
-/**
- * 本地缓存完全未命中时，从相册根携带的 64 档缩略图兜底。
- *
- * 相册可能被拷到其它设备、位于只读介质或网络盘，任何读取异常都收敛为 null，
- * 由调用方返回 404。revision 使用 `album:<mtime>:<size>` 前缀，与本地产物的
- * `<size>-<mtime>` 区分，避免两类来源在渲染层缓存里互相覆盖。
- *
- * @param albumRoot 相册根目录
- * @param assetSeq 资产序号
- * @returns 缩略图、版本与回退标记；相册包中没有该条目时为 null
- */
-export function readAlbumThumbFallback(
-    albumRoot: string,
-    assetSeq: number,
-): ProtocolThumbResult | null {
-    const packPath = albumThumbPackPath(albumRoot)
-    // 相册包与本地 pack 同格式：先校验存在性与魔数，坏文件不进入逐条读取。
-    const inspection = inspectLocalFile(packPath, {
-        minBytes: thumbPackMagic.length + 1,
-        magic: thumbPackMagic,
-    })
-    if (inspection.state !== 'ready') {
-        return null
-    }
-    const data = readAlbumThumb(albumRoot, assetSeq)
-    if (!data) {
-        return null
-    }
-    return {
-        data,
-        revision: `album:${String(inspection.mtimeMs)}:${String(inspection.size)}`,
-        fallback: true,
     }
 }
 

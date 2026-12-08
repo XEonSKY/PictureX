@@ -1,4 +1,5 @@
 import { copyFile, mkdir, readdir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { readErrorCode } from '@picturex/core/utils/error-code'
 
@@ -30,6 +31,28 @@ const transientFilePrefixes: readonly string[] = ['singleton']
 
 /** 可以硬跳过的文件名后缀（小写），覆盖 SQLite 的 WAL/共享内存/回滚日志。 */
 const transientFileSuffixes: readonly string[] = ['-wal', '-shm', '-journal', '.lock']
+
+/** 数据库旁文件后缀：主库一起复制时才需要保留。 */
+const databaseSidecarSuffixes: readonly string[] = ['-wal', '-shm']
+
+/**
+ * 判断路径是否为 SQLite 主库的 WAL/共享内存旁文件。
+ *
+ * 旁文件只有在主库同时被复制时才有意义：只搬主库会丢掉尚未 checkpoint 的提交。
+ *
+ * @param relativePath 相对源目录的路径
+ * @returns 主库相对路径；不是旁文件时返回 null
+ */
+function databaseSidecarMain(relativePath: string): string | null {
+    const normalized = relativePath.replaceAll('\\', '/')
+    const lower = normalized.toLowerCase()
+    const suffix = databaseSidecarSuffixes.find((item) => lower.endsWith(item))
+    if (suffix === undefined) {
+        return null
+    }
+    const main = normalized.slice(0, normalized.length - suffix.length)
+    return main.toLowerCase().endsWith('.db') ? main : null
+}
 
 /** 单文件复制可以重试的错误码：文件被占用或暂时不可访问。 */
 const retriableErrorCodes: ReadonlySet<string> = new Set(['EBUSY', 'EPERM', 'EACCES'])
@@ -129,7 +152,11 @@ export async function copyDataTree(options: CopyDataTreeOptions): Promise<CopyDa
             const relativePath =
                 relativeDir.length > 0 ? `${relativeDir}/${entry.name}` : entry.name
             if (isTransientDataPath(relativePath)) {
-                continue
+                const main = databaseSidecarMain(relativePath)
+                // 数据库旁文件跟随主库一起复制，否则未 checkpoint 的提交会丢。
+                if (main === null || !existsSync(join(options.source, main))) {
+                    continue
+                }
             }
             if (entry.isDirectory()) {
                 await mkdir(join(options.target, relativePath), { recursive: true })

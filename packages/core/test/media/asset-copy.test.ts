@@ -306,7 +306,7 @@ describe('另存到其它相册', () => {
         expect(copied.analyzed).toBe(false)
         const thumbs = source.db
             .prepare(
-                'SELECT COUNT(*) AS total FROM thumb_cache WHERE album_id = ? AND asset_seq = ?',
+                'SELECT COUNT(*) AS total FROM thumbs.thumb_index WHERE album_id = ? AND asset_seq = ?',
             )
             .get(target.album.manifest.id, copied.seq) as { total: number }
         expect(thumbs.total).toBe(0)

@@ -8,8 +8,9 @@ import {
     writeFileSync,
     writeSync,
 } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 
 /** 默认判定锁陈旧的毫秒阈值。 */
 export const DEFAULT_STALE_LOCK_MS = 10 * 60_000
@@ -20,8 +21,10 @@ export interface FileLockOwner {
     readonly pid: number
     /** 持有者主机名 */
     readonly hostname: string
-    /** 获取时间戳 */
+    /** 获取时间戳；心跳会刷新 */
     readonly startedAt: number
+    /** 单调令牌，用于识别「拿到的仍是自己那一次获取」 */
+    readonly token?: string
 }
 
 /** 文件锁获取参数。 */
@@ -60,20 +63,21 @@ export interface FileLockHandle {
     readonly release: () => void
 }
 
-/** 相册导入锁文件名。 */
-const IMPORT_LOCK_FILE = 'import.lock'
+/** 相册写入锁文件名。 */
+const WRITE_LOCK_FILE = 'lock'
 
 /**
- * 计算相册导入锁路径。
+ * 计算相册写入锁路径。
  *
  * 锁文件写在相册数据目录内（普通相册为 `<相册根>/.px`，关联相册为 link 目录），
- * 不写入媒体根，避免只读源目录被污染。
+ * 不写入媒体根，避免只读源目录被污染。锁在该相册的导入、回收站、标签、
+ * 同步与压缩之间共享，同一时刻只有一个写入者。
  *
  * @param dataDir 相册数据目录
- * @returns 导入锁文件的绝对路径
+ * @returns 写入锁文件的绝对路径
  */
-export function importLockPath(dataDir: string): string {
-    return join(dataDir, 'metadata', IMPORT_LOCK_FILE)
+export function albumWriteLockPath(dataDir: string): string {
+    return join(dataDir, WRITE_LOCK_FILE)
 }
 
 /**
@@ -99,7 +103,12 @@ export function readFileLockOwner(lockPath: string): FileLockOwner | null {
         ) {
             return null
         }
-        return { pid: raw.pid, hostname: raw.hostname, startedAt: raw.startedAt }
+        return {
+            pid: raw.pid,
+            hostname: raw.hostname,
+            startedAt: raw.startedAt,
+            ...(typeof raw.token === 'string' && raw.token.length > 0 ? { token: raw.token } : {}),
+        }
     } catch {
         return null
     }
@@ -166,7 +175,8 @@ function releaseFileLock(lockPath: string, owner: FileLockOwner): boolean {
         !current ||
         current.pid !== owner.pid ||
         current.hostname !== owner.hostname ||
-        current.startedAt !== owner.startedAt
+        current.startedAt !== owner.startedAt ||
+        current.token !== owner.token
     ) {
         return false
     }
@@ -194,7 +204,7 @@ function isAlreadyExists(error: unknown): boolean {
  * @param lockPath 锁文件路径
  * @param options 获取参数
  * @returns 文件锁句柄
- * @throws {Error} 活跃锁在超时时间内未释放时抛出「获取导入锁超时」
+ * @throws {Error} 活跃锁在超时时间内未释放时抛出「获取相册写入锁超时」
  */
 export async function acquireFileLock(
     lockPath: string,
@@ -210,6 +220,8 @@ export async function acquireFileLock(
         pid: options.pid ?? process.pid,
         hostname: options.hostname ?? hostname(),
         startedAt: baseNow,
+        // 单调令牌：同一进程重复获取同一条目时，靠它识别「锁已换庄」。
+        token: randomUUID(),
     }
     /**
      * 刷新锁的持有时间；仅当锁文件仍属于当前进程时写入。
@@ -230,6 +242,10 @@ export async function acquireFileLock(
         } catch {
             // 心跳失败不抛出：下一轮仍会按原持有时间被判定，最坏情况退回 TTL 兜底。
         }
+    }
+    if (!isAbsolute(lockPath)) {
+        // 锁必须落在绝对路径下：相对路径会按进程工作目录解析，把锁写到仓库或安装目录里。
+        throw new Error(`相册写入锁路径必须是绝对路径：${lockPath}`)
     }
     mkdirSync(dirname(lockPath), { recursive: true })
 
@@ -265,26 +281,26 @@ export async function acquireFileLock(
             continue
         }
         if (elapsed >= timeoutMs) {
-            throw new Error('获取导入锁超时')
+            throw new Error('获取相册写入锁超时')
         }
         await new Promise((resolveDelay) => setTimeout(resolveDelay, retryMs))
     }
 }
 
 /**
- * 清理相册数据目录下的陈旧导入锁。
+ * 清理相册数据目录下的陈旧写入锁。
  *
  * @param dataDirs 相册数据目录列表
  * @param options 清理参数
  * @returns 清理的锁文件数量
  */
-export function cleanupStaleImportLocks(
+export function cleanupStaleWriteLocks(
     dataDirs: readonly string[],
     options: CleanupFileLocksOptions = {},
 ): number {
     let cleaned = 0
     for (const root of dataDirs) {
-        const lockPath = importLockPath(root)
+        const lockPath = albumWriteLockPath(root)
         try {
             if (!existsSync(lockPath) || !isFileLockStale(lockPath, options)) {
                 continue
@@ -296,4 +312,37 @@ export function cleanupStaleImportLocks(
         }
     }
     return cleaned
+}
+
+/** 相册写入锁心跳间隔；长任务期间定期刷新，避免被其它设备判定为陈旧。 */
+const writeLockHeartbeatMs = 30_000
+
+/**
+ * 在相册写入锁内执行一段写操作。
+ *
+ * 锁覆盖导入、回收站、标签收藏、同步 push 与压缩：同一相册同一时刻只有一个写入者，
+ * 因此各库可以安全地关闭 WAL。任务执行期间自动心跳，异常也会释放锁；
+ * 进程崩溃留下的锁由后续获取按过期规则接管。
+ *
+ * @typeParam T 任务返回值类型
+ * @param dataDir 相册数据目录
+ * @param task 写操作
+ * @param options 获取参数
+ * @returns 任务返回值
+ * @throws {Error} 获取锁超时或任务抛出时透传
+ */
+export async function withAlbumWriteLock<T>(
+    dataDir: string,
+    task: () => Promise<T>,
+    options: FileLockOptions = {},
+): Promise<T> {
+    const handle = await acquireFileLock(albumWriteLockPath(dataDir), options)
+    const timer = setInterval(() => handle.heartbeat(), writeLockHeartbeatMs)
+    timer.unref()
+    try {
+        return await task()
+    } finally {
+        clearInterval(timer)
+        handle.release()
+    }
 }

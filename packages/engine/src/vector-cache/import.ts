@@ -1,15 +1,8 @@
-import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import type { AppDatabase } from '@picturex/core/db'
-import {
-    decodeVectorChunk,
-    isVectorChunkFile,
-    VECTOR_CACHE_DIR,
-    VECTOR_CACHE_MANIFEST,
-    type VectorCacheManifest,
-    type VectorChunkEntry,
-} from './format'
+import { albumVectorsDatabasePath, openAlbumVectorsDatabase } from '@picturex/core/album'
+import { readVectorMeta } from './export'
+import type { VectorCacheMeta } from './format'
 
 /** 每批写入数据库的行数。 */
 const IMPORT_BATCH_SIZE = 500
@@ -32,8 +25,8 @@ interface VectorCacheExpected {
 export interface ImportVectorCacheOptions {
     /** 应用数据库 */
     readonly database: AppDatabase
-    /** 相册根目录 */
-    readonly albumRootPath: string
+    /** 相册数据目录（普通相册为 `.px`，关联相册为本地 link 目录） */
+    readonly dataDir: string
     /** 相册 ID */
     readonly albumId: string
     /** 期望的向量标识 */
@@ -46,263 +39,119 @@ export interface ImportVectorCacheOptions {
 export interface VectorCacheImportResult {
     /** 成功写入的向量条数 */
     readonly imported: number
-    /** 因校验失败跳过的块数 */
-    readonly skipped: number
-    /** 缺失的块数 */
-    readonly missing: number
 }
 
-/** 相册根向量缓存概况。 */
+/** 相册向量缓存概况。 */
 export interface VectorCacheStatus {
-    /** 可读取的块数 */
-    readonly blocks: number
-    /** 可读取块的总字节数 */
+    /** 可读取的向量条数 */
+    readonly vectors: number
+    /** 向量总字节数 */
     readonly bytes: number
     /** 导出时间，毫秒时间戳 */
     readonly exportedAt: number
 }
 
 /**
- * 判断值是否为普通对象。
+ * 读取相册向量库的元信息。
  *
- * @param value 待判断值
- * @returns 是普通对象返回 true
+ * @param dataDir 相册数据目录
+ * @returns 元信息；库不存在或字段不完整时为 null
  */
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
+export function readVectorCacheMeta(dataDir: string): VectorCacheMeta | null {
+    if (!existsSync(albumVectorsDatabasePath(dataDir))) {
+        return null
+    }
+    return readVectorMeta(openAlbumVectorsDatabase(dataDir))
 }
 
 /**
- * 校验并还原清单，字段不合法时返回 null。
+ * 从相册向量库导入向量到本地 `app.db`。
  *
- * @param value 原始 JSON 值
- * @returns 清单；不合法返回 null
- */
-function parseManifest(value: unknown): VectorCacheManifest | null {
-    if (!isRecord(value) || value.version !== 1) {
-        return null
-    }
-    const { modelId, dim, quant, preprocess, labelSetVersion, chunkSize, updatedAt, blocks } = value
-    if (typeof modelId !== 'string' || modelId.length === 0) {
-        return null
-    }
-    if (typeof dim !== 'number' || !Number.isInteger(dim) || dim <= 0) {
-        return null
-    }
-    if (typeof quant !== 'string' || quant.length === 0) {
-        return null
-    }
-    if (typeof preprocess !== 'string') {
-        return null
-    }
-    if (typeof labelSetVersion !== 'number' || !Number.isInteger(labelSetVersion)) {
-        return null
-    }
-    if (typeof chunkSize !== 'number' || !Number.isInteger(chunkSize) || chunkSize <= 0) {
-        return null
-    }
-    if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) {
-        return null
-    }
-    if (!Array.isArray(blocks)) {
-        return null
-    }
-
-    const parsed: VectorCacheManifest['blocks'] = []
-    for (const item of blocks) {
-        if (!isRecord(item)) {
-            return null
-        }
-        const { file, sha256, firstSeq, count } = item
-        if (typeof file !== 'string' || !isVectorChunkFile(file)) {
-            return null
-        }
-        if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
-            return null
-        }
-        if (typeof firstSeq !== 'number' || !Number.isInteger(firstSeq) || firstSeq < 0) {
-            return null
-        }
-        if (typeof count !== 'number' || !Number.isInteger(count) || count <= 0) {
-            return null
-        }
-        parsed.push({ file, sha256, firstSeq, count })
-    }
-
-    return {
-        version: 1,
-        modelId,
-        dim,
-        quant,
-        preprocess,
-        labelSetVersion,
-        chunkSize,
-        updatedAt,
-        blocks: parsed,
-    }
-}
-
-/**
- * 读取相册根中的向量缓存清单。
- *
- * @param albumRootPath 相册根目录
- * @returns 清单；缺失、JSON 损坏或字段非法返回 null
- */
-export function readVectorCacheManifest(albumRootPath: string): VectorCacheManifest | null {
-    const path = join(albumRootPath, VECTOR_CACHE_DIR, VECTOR_CACHE_MANIFEST)
-    if (!existsSync(path)) {
-        return null
-    }
-    let raw: unknown
-    try {
-        raw = JSON.parse(readFileSync(path, 'utf8'))
-    } catch {
-        return null
-    }
-    return parseManifest(raw)
-}
-
-/**
- * 从相册根导入向量缓存到本地数据库。
- *
- * 模型标识、维度或量化方式不一致时直接放弃导入；块 SHA-256 校验失败计为跳过，
- * 块文件缺失计为缺失。写入按每 500 行一个事务批量执行。
+ * 模型标识、维度或量化方式不一致时直接放弃导入；写入按每 500 行一个事务批量执行。
  *
  * @param options 导入参数
- * @returns 导入条数、跳过块数与缺失块数
+ * @returns 导入条数
  */
 export async function importVectorCache(
     options: ImportVectorCacheOptions,
 ): Promise<VectorCacheImportResult> {
-    const { database, albumRootPath, albumId, expected } = options
-    const manifest = readVectorCacheManifest(albumRootPath)
-    if (!manifest) {
-        return { imported: 0, skipped: 0, missing: 0 }
+    const { database, dataDir, albumId, expected } = options
+    const meta = readVectorCacheMeta(dataDir)
+    if (!meta) {
+        return { imported: 0 }
     }
     if (
-        manifest.modelId !== expected.modelId ||
-        manifest.dim !== expected.dim ||
-        manifest.quant !== expected.quant
+        meta.modelId !== expected.modelId ||
+        meta.dim !== expected.dim ||
+        meta.quant !== expected.quant
     ) {
-        return { imported: 0, skipped: 0, missing: 0 }
+        return { imported: 0 }
     }
-    if (expected.preprocess !== undefined && manifest.preprocess !== expected.preprocess) {
-        return { imported: 0, skipped: 0, missing: 0 }
+    if (expected.preprocess !== undefined && meta.preprocess !== expected.preprocess) {
+        return { imported: 0 }
     }
     if (
         expected.labelSetVersion !== undefined &&
-        manifest.labelSetVersion !== expected.labelSetVersion
+        meta.labelSetVersion !== expected.labelSetVersion
     ) {
-        return { imported: 0, skipped: 0, missing: 0 }
+        return { imported: 0 }
     }
 
-    const directory = join(albumRootPath, VECTOR_CACHE_DIR)
+    const db = openAlbumVectorsDatabase(dataDir)
+    const rows = db
+        .prepare(
+            'SELECT seq, vec FROM vectors WHERE model_id = ? AND dim = ? AND quant = ? ORDER BY seq ASC',
+        )
+        .all(meta.modelId, meta.dim, meta.quant) as unknown as {
+        seq: number
+        vec: Uint8Array
+    }[]
+    if (rows.length === 0) {
+        return { imported: 0 }
+    }
+
     const now = options.now ?? Date.now()
     const insert = database.prepare(
         `INSERT OR REPLACE INTO asset_vectors
             (album_id, asset_seq, model_id, dim, quant, vec, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-
     let imported = 0
-    let skipped = 0
-    let missing = 0
-    let batch: VectorChunkEntry[] = []
-    const flush = (): void => {
-        if (batch.length === 0) {
-            return
-        }
-        const rows = batch
-        batch = []
+    for (let start = 0; start < rows.length; start += IMPORT_BATCH_SIZE) {
+        const chunk = rows.slice(start, start + IMPORT_BATCH_SIZE)
         database.transaction(() => {
-            for (const entry of rows) {
+            for (const row of chunk) {
                 insert.run(
                     albumId,
-                    entry.seq,
-                    manifest.modelId,
-                    manifest.dim,
-                    manifest.quant,
-                    Buffer.from(entry.vec),
+                    row.seq,
+                    meta.modelId,
+                    meta.dim,
+                    meta.quant,
+                    Buffer.from(row.vec),
                     now,
                 )
             }
         })
-        imported += rows.length
+        imported += chunk.length
     }
 
-    for (const block of manifest.blocks) {
-        const path = join(directory, block.file)
-        if (!existsSync(path)) {
-            missing += 1
-            continue
-        }
-        let data: Buffer
-        try {
-            data = readFileSync(path)
-        } catch {
-            missing += 1
-            continue
-        }
-        const sha256 = createHash('sha256').update(data).digest('hex')
-        if (sha256 !== block.sha256) {
-            skipped += 1
-            continue
-        }
-        let chunk: ReturnType<typeof decodeVectorChunk>
-        try {
-            chunk = decodeVectorChunk(data)
-        } catch {
-            skipped += 1
-            continue
-        }
-        if (
-            chunk.dim !== manifest.dim ||
-            chunk.quant !== manifest.quant ||
-            chunk.entries.length !== block.count ||
-            chunk.entries[0]?.seq !== block.firstSeq
-        ) {
-            skipped += 1
-            continue
-        }
-        for (const entry of chunk.entries) {
-            batch.push(entry)
-            if (batch.length >= IMPORT_BATCH_SIZE) {
-                flush()
-            }
-        }
-    }
-    flush()
-
-    return { imported, skipped, missing }
+    return { imported }
 }
 
 /**
- * 读取相册根向量缓存概况。
+ * 读取相册向量缓存概况。
  *
- * 只统计清单中仍可读取的块文件；清单缺失或损坏返回 null。
- *
- * @param albumRootPath 相册根目录
- * @returns 块数、字节数与导出时间
+ * @param dataDir 相册数据目录
+ * @returns 向量条数、字节数与导出时间；库不存在或元信息不完整时为 null
  */
-export function vectorCacheStatus(albumRootPath: string): VectorCacheStatus | null {
-    const manifest = readVectorCacheManifest(albumRootPath)
-    if (!manifest) {
+export function vectorCacheStatus(dataDir: string): VectorCacheStatus | null {
+    const meta = readVectorCacheMeta(dataDir)
+    if (!meta) {
         return null
     }
-    const directory = join(albumRootPath, VECTOR_CACHE_DIR)
-    let blocks = 0
-    let bytes = 0
-    for (const block of manifest.blocks) {
-        try {
-            const stat = statSync(join(directory, block.file))
-            if (!stat.isFile()) {
-                continue
-            }
-            blocks += 1
-            bytes += stat.size
-        } catch {
-            // 缺失块不计入概况，由导入流程单独计数。
-        }
-    }
-    return { blocks, bytes, exportedAt: manifest.updatedAt }
+    const db = openAlbumVectorsDatabase(dataDir)
+    const stats = db
+        .prepare('SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(vec)), 0) AS bytes FROM vectors')
+        .get() as { count: number; bytes: number }
+    return { vectors: stats.count, bytes: stats.bytes, exportedAt: meta.updatedAt }
 }

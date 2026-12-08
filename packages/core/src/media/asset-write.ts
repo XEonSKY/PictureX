@@ -6,14 +6,14 @@ import { AppError } from '@picturex/contracts'
 import sharp from 'sharp'
 import { syncAlbumAsset, syncAlbumTags } from '../album/album-db'
 import type { AppDatabase } from '../database'
+import { thumbsPrepare } from '../database/thumbs'
 import { emit } from '../hooks'
 import { formatSeq } from '../id'
 import { hashFile } from '../import/hash'
 import { writeAsset } from '../import/writer'
 import { attachTag } from '../tags'
 import { analyzeAssetFile } from './analyze'
-import { persistAssetAnalysis, resolveAlbumThumbRoot } from './analyze-task'
-import { flushAlbumThumbIndex } from './thumbs/album-pack'
+import { persistAssetAnalysis } from './analyze-task'
 import {
     hardwareVideoArgSets,
     transcodeAudioArgs,
@@ -440,9 +440,10 @@ export async function rewriteAsset(options: RewriteAssetOptions): Promise<Rewrit
                 row.seq,
             )
         // 缩略图索引与 LQIP 都对应旧图内容，必须先失效再等分析链路重建。
-        database
-            .prepare('DELETE FROM thumb_cache WHERE album_id = ? AND asset_seq = ?')
-            .run(options.albumId, row.seq)
+        thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?').run(
+            options.albumId,
+            row.seq,
+        )
         database
             .prepare('DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?')
             .run(options.albumId, row.seq)
@@ -455,8 +456,6 @@ export async function rewriteAsset(options: RewriteAssetOptions): Promise<Rewrit
         await unlink(oldPath).catch(() => undefined)
     }
     syncAlbumAsset(database, options.albumId, row.seq)
-
-    const albumRoot = resolveAlbumThumbRoot(database, options.albumId)
     const result = await analyzeAssetFile({ path: targetPath, kind: 'image', width, height })
     await persistAssetAnalysis({
         database,
@@ -465,11 +464,7 @@ export async function rewriteAsset(options: RewriteAssetOptions): Promise<Rewrit
         seq: row.seq,
         path: targetPath,
         result,
-        albumRoot,
     })
-    if (albumRoot) {
-        flushAlbumThumbIndex(albumRoot)
-    }
     return {
         seqHex,
         storageKey,
@@ -628,7 +623,6 @@ export async function copyAssetToAlbum(options: CopyAssetToAlbumOptions): Promis
         let analyzed = false
         if (row.kind === 'image') {
             const cacheRoot = join(options.dataDir, 'cache')
-            const albumRoot = resolveAlbumThumbRoot(database, options.targetAlbumId)
             const result = await analyzeAssetFile({
                 path: written.targetPath,
                 kind: 'image',
@@ -642,11 +636,7 @@ export async function copyAssetToAlbum(options: CopyAssetToAlbumOptions): Promis
                 seq: written.seq,
                 path: written.targetPath,
                 result,
-                albumRoot,
             })
-            if (albumRoot) {
-                flushAlbumThumbIndex(albumRoot)
-            }
             analyzed = true
         }
 
@@ -734,7 +724,6 @@ export async function importMediaFileToAlbum(
 
     if (options.kind === 'image') {
         const cacheRoot = join(options.dataDir, 'cache')
-        const albumRoot = resolveAlbumThumbRoot(options.database, options.albumId)
         const result = await analyzeAssetFile({
             path: written.targetPath,
             kind: 'image',
@@ -746,11 +735,7 @@ export async function importMediaFileToAlbum(
             seq: written.seq,
             path: written.targetPath,
             result,
-            albumRoot,
         })
-        if (albumRoot) {
-            flushAlbumThumbIndex(albumRoot)
-        }
     }
     return { seq: written.seq, storageKey: written.storageKey }
 }

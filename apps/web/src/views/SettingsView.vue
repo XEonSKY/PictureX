@@ -11,7 +11,7 @@ import {
 } from 'vue'
 import type { Settings } from '@picturex/contracts'
 import { defaultSettings } from '@picturex/contracts'
-import { PxIcon, PxIconButton, PxPageHeader, PxStatePanel } from '@picturex/ui'
+import { PxIcon, PxIconButton, PxPageHeader, PxStatePanel } from '@xeonsky/app-ui'
 import InferenceEnginePanel from '@picturex/renderer/components/InferenceEnginePanel.vue'
 import ModelManager from '@picturex/renderer/components/ModelManager.vue'
 import SystemPanel from '@picturex/renderer/components/SystemPanel.vue'
@@ -22,7 +22,6 @@ import SettingsBrowsingPanel from '@picturex/renderer/components/settings/Settin
 import SettingsCategoryNav from '@picturex/renderer/components/settings/SettingsCategoryNav.vue'
 import SettingsDeveloperPanel from '@picturex/renderer/components/settings/SettingsDeveloperPanel.vue'
 import SettingsDiagnosticsPanel from '@picturex/renderer/components/settings/SettingsDiagnosticsPanel.vue'
-import SettingsExtensionsPanel from '@picturex/renderer/components/settings/SettingsExtensionsPanel.vue'
 import SettingsIndexPanel from '@picturex/renderer/components/settings/SettingsIndexPanel.vue'
 import SettingsKeybindingsPanel from '@picturex/renderer/components/settings/SettingsKeybindingsPanel.vue'
 import SettingsNetworkPanel from '@picturex/renderer/components/settings/SettingsNetworkPanel.vue'
@@ -34,10 +33,30 @@ import { getSettings, getSystemInfo, saveSettings } from '@picturex/renderer/lib
 import { APP_EVENTS, appEventDetail } from '@picturex/renderer/lib/app-events'
 import { setLocale, t } from '@picturex/renderer/lib/i18n'
 import { consumePendingSettingsCategory } from '@picturex/renderer/lib/navigation'
-import { pluginSettingsPanels } from '@picturex/renderer/lib/plugin-registry'
+import { appRegistry } from '../lib/app-registry'
 import { registerKeymapScope } from '@picturex/renderer/lib/keymap-scope'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { createSerialTask } from '@picturex/renderer/lib/serial-task'
+
+/**
+ * 插件设置面板。
+ *
+ * 外置插件的设置面板先进入通用外壳注册表，设置页再从注册表读取；
+ * 内置设置分区仍由本页维护，但插件与内置能力共享同一套贡献模型。
+ */
+const pluginSettingsPanels = computed(() =>
+    appRegistry.settingsPanels.value.map((panel) => ({
+        key: panel.key,
+        labelKey: panel.labelKey ?? '',
+        group: panel.group,
+        category: panel.category,
+        component: panel.component,
+        order: panel.order,
+        enabled: panel.enabled
+            ? (settings: Settings) => panel.enabled?.(settings) ?? true
+            : undefined,
+    })),
+)
 
 /** 内置设置分区标识。 */
 type BuiltinSettingsCategory =
@@ -49,7 +68,6 @@ type BuiltinSettingsCategory =
     | 'storage'
     | 'window'
     | 'keybindings'
-    | 'extensions'
     | 'plugins'
     | 'viewer'
     | 'developer'
@@ -68,7 +86,6 @@ const builtinCategories: readonly BuiltinSettingsCategory[] = [
     'storage',
     'window',
     'keybindings',
-    'extensions',
     'plugins',
     'viewer',
     'developer',
@@ -105,7 +122,7 @@ const categoryItems = computed<readonly { id: string; label: string }[]>(() =>
  */
 function categoryLabelKey(id: string): string {
     return (
-        pluginSettingsPanels.value.find((panel) => panel.category === id)?.labelKey ??
+        pluginSettingsPanels.value.find((panel) => panel.category === id)?.labelKey ||
         `settings.category.${id}`
     )
 }
@@ -127,7 +144,7 @@ interface SettingsNavItem {
     readonly items?: readonly SettingsNavItem[]
 }
 
-/** 桌面侧边栏条目：扩展分组收纳内置扩展页、插件面板与独立查看器。 */
+/** 桌面侧边栏条目：「插件」分组收纳插件页、插件设置面板与独立查看器。 */
 const navItems = computed<readonly SettingsNavItem[]>(() => {
     const item = (id: SettingsCategory): SettingsNavItem => ({
         id,
@@ -142,12 +159,12 @@ const navItems = computed<readonly SettingsNavItem[]>(() => {
         'storage',
         'window',
         'keybindings',
-        'plugins',
     ]
+    // 兼容旧插件仍在用的 'extensions' 分组标记，统一收进「插件」分组。
     const pluginGroupIds = [
         ...new Set(
             pluginSettingsPanels.value
-                .filter((panel) => panel.group === 'extensions')
+                .filter((panel) => panel.group === 'plugins' || panel.group === 'extensions')
                 .filter((panel) => panel.enabled?.(draft) ?? true)
                 .map((panel) => panel.category),
         ),
@@ -155,8 +172,8 @@ const navItems = computed<readonly SettingsNavItem[]>(() => {
     return [
         ...main.map(item),
         {
-            id: 'extensions',
-            label: t('settings.category.extensions'),
+            id: 'plugins',
+            label: t(categoryLabelKey('plugins')),
             kind: 'group',
             items: [
                 ...pluginGroupIds.map(item),
@@ -178,7 +195,6 @@ const sectionIcons = {
     storage: 'storage',
     window: 'window',
     keybindings: 'key',
-    extensions: 'extension',
     plugins: 'extension',
     viewer: 'viewer',
     developer: 'developer',
@@ -216,16 +232,13 @@ const draft = reactive<Settings>(structuredClone(defaultSettings))
 /** 当前选中的设置分区。 */
 const category = ref<SettingsCategory>('appearance')
 
-// 模块被关闭时，若正停留在对应分区就退回避扩展页，避免出现无法返回的空面板。
-watch(
-    () => [draft.standaloneViewerEnabled, pluginSettingsPanels.value.length] as const,
-    () => {
-        if (!visibleCategories.value.includes(category.value)) {
-            category.value = 'extensions'
-            mobileList.value = false
-        }
-    },
-)
+// 模块被关闭或插件被禁用时，若正停留在对应分区就退回插件页，避免出现无法返回的空面板。
+watch(visibleCategories, (categories) => {
+    if (!categories.includes(category.value)) {
+        category.value = 'plugins'
+        mobileList.value = false
+    }
+})
 
 /** 整页滚动容器，切换分区时回到顶部。 */
 const scroller = ref<HTMLElement | null>(null)
@@ -343,7 +356,9 @@ function previewKeyOf(value: Settings): string {
         launchAtLogin: value.launchAtLogin,
         startMinimized: value.startMinimized,
         proxyMode: value.proxyMode,
-        proxyUrl: value.proxyUrl,
+        proxyProtocol: value.proxyProtocol,
+        proxyHost: value.proxyHost,
+        proxyPort: value.proxyPort,
         proxyScope: value.proxyScope,
         proxyModules: value.proxyModules,
     })
@@ -393,6 +408,17 @@ function applyPreview(): void {
  */
 function patchDraft(patch: Partial<Settings>): void {
     Object.assign(draft, patch)
+}
+
+/**
+ * 应用子面板请求的分区跳转；窄屏下直接进入详情，不停在分区列表。
+ *
+ * @param id 目标分区标识
+ * @returns 无
+ */
+function navigateFromPanel(id: string): void {
+    mobileList.value = false
+    selectCategory(id)
 }
 
 /**
@@ -818,15 +844,12 @@ onBeforeUnmount(() => {
                                     />
                                 </template>
 
-                                <template v-else-if="category === 'extensions'">
-                                    <SettingsExtensionsPanel
+                                <template v-else-if="category === 'plugins'">
+                                    <SettingsPluginsPanel
                                         :settings="draft"
                                         @change="patchDraft"
+                                        @navigate="navigateFromPanel"
                                     />
-                                </template>
-
-                                <template v-else-if="category === 'plugins'">
-                                    <SettingsPluginsPanel />
                                 </template>
 
                                 <template v-else-if="activePluginPanel">
@@ -838,7 +861,11 @@ onBeforeUnmount(() => {
                                 </template>
 
                                 <template v-else-if="category === 'viewer'">
-                                    <SettingsViewerPanel :settings="draft" @change="patchDraft" />
+                                    <SettingsViewerPanel
+                                        :settings="draft"
+                                        @change="patchDraft"
+                                        @navigate="navigateFromPanel"
+                                    />
                                 </template>
 
                                 <template v-else-if="category === 'developer'">
@@ -881,7 +908,7 @@ onBeforeUnmount(() => {
  * 两栏之间只用一根发丝分隔，不再把导航包成卡片。
  */
 /*
- * 用元素 + 类名提高特异性：页面根节点同时带 `.shell__page`（App 的 flex column），
+ * 用元素 + 类名提高特异性：页面根节点同时带 `.app-shell__page`（AppShell 的 flex column），
  * 只写 `.settings` 会与它打平，样式表顺序靠后的一方反而把方向改回纵向。
  */
 section.settings {
@@ -1026,13 +1053,13 @@ section.settings {
 
 /* 返回键：无边框透明按钮，只用符号表示层级。 */
 .settings__back {
-    padding: 0 var(--px-space-4) !important;
-    border: 0 !important;
-    background: transparent !important;
+    padding: 0 var(--px-space-4);
+    border: 0;
+    background: transparent;
 }
 
 .settings__back:hover {
-    background: color-mix(in srgb, var(--px-color-text-1) 8%, transparent) !important;
+    background: color-mix(in srgb, var(--px-color-text-1) 8%, transparent);
 }
 
 /* 分区列表：与设置卡片同一套语言——14 号字、52 行高、发丝分隔。 */

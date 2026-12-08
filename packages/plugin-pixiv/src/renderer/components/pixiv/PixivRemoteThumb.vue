@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PxIcon } from '@picturex/ui'
+import { PxIcon } from '@xeonsky/app-ui'
 import PixivThumbRing from './PixivThumbRing.vue'
 import { usePixivThumb } from './use-pixiv-thumb'
 import { usePixivOfflineMode } from '../../lib/pixiv-offline'

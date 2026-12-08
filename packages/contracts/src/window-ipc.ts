@@ -35,6 +35,7 @@ export const windowIpcChannels = {
     dataMigrate: 'data:migrate',
     dialogPickDirectory: 'dialog:pick-directory',
     dialogPickFile: 'dialog:pick-file',
+    dialogPickFiles: 'dialog:pick-files',
     pixivAuthorize: 'pixiv:authorize',
     pixivAuthorizeCancel: 'pixiv:authorize-cancel',
     viewerGetState: 'viewer:get-state',
@@ -54,8 +55,12 @@ const appearancePayloadSchema = z.object({
 const networkPayloadSchema = z.object({
     /** 代理模式 */
     proxyMode: z.enum(['system', 'global', 'none']),
+    /** 代理协议（三段式） */
+    proxyProtocol: z.enum(['http', 'https', 'socks5']).default('http'),
     /** 代理地址 */
-    proxyUrl: z.string().default(''),
+    proxyHost: z.string().default('127.0.0.1'),
+    /** 代理端口 */
+    proxyPort: z.number().int().min(1).max(65535).default(10808),
     /** 代理范围 */
     proxyScope: z.enum(['all', 'modules']),
     /** 按模块启用 */
@@ -105,8 +110,8 @@ const pathsPayloadSchema = z.array(z.string().min(1)).max(200)
 
 /** 选择文件对话框载荷：只允许扩展名过滤。 */
 const pickFilePayloadSchema = z.object({
-    /** 允许的扩展名，最多 8 个 */
-    extensions: z.array(z.string().max(16)).max(8).optional(),
+    /** 允许的扩展名，最多 32 个；导入媒体需要覆盖图片与视频两类 */
+    extensions: z.array(z.string().max(16)).max(32).optional(),
 })
 
 /** 另存为媒体载荷。 */
@@ -151,6 +156,7 @@ export const windowIpcPayloads = {
     [windowIpcChannels.viewerOpenPaths]: pathsPayloadSchema,
     [windowIpcChannels.viewerStep]: viewerStepPayloadSchema,
     [windowIpcChannels.dialogPickFile]: pickFilePayloadSchema,
+    [windowIpcChannels.dialogPickFiles]: pickFilePayloadSchema,
     [windowIpcChannels.appSaveMediaAs]: saveMediaPayloadSchema,
     [windowIpcChannels.appSaveBytes]: saveBytesPayloadSchema,
 } as const

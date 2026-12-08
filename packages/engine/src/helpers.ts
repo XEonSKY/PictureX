@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import type { AppDatabase } from '@picturex/core/db'
 
 /** 示例数据的机器 ID 前缀。 */
@@ -93,6 +94,43 @@ export function albumRootPathOf(database: AppDatabase, albumId: string): string 
     const row = database.prepare('SELECT root_path FROM albums WHERE id = ?').get(albumId) as
         { root_path: string } | undefined
     return row?.root_path && row.root_path.length > 0 ? row.root_path : null
+}
+
+/**
+ * 读取相册数据目录绝对路径。
+ *
+ * `data_dir` 为空时回退到相册根下的 `.px`；两者都缺失时返回 null。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @returns 数据目录，解析失败时返回 null
+ */
+export function albumDataDirOf(database: AppDatabase, albumId: string): string | null {
+    const row = database
+        .prepare('SELECT root_path, data_dir FROM albums WHERE id = ?')
+        .get(albumId) as { root_path: string; data_dir: string } | undefined
+    if (!row) {
+        return null
+    }
+    if (row.data_dir.length > 0) {
+        return row.data_dir
+    }
+    return row.root_path.length > 0 ? join(row.root_path, '.px') : null
+}
+
+/** 导入重复策略。 */
+export type DuplicateMode = 'auto' | 'overwrite' | 'skip' | 'coexist'
+
+/**
+ * 校验并归一化导入重复策略。
+ *
+ * 旧任务负载或外部调用可能带未知取值，一律回落到默认的「自动」。
+ *
+ * @param value 原始取值
+ * @returns 合法的重复策略
+ */
+export function readDuplicateMode(value: unknown): DuplicateMode {
+    return value === 'overwrite' || value === 'skip' || value === 'coexist' ? value : 'auto'
 }
 
 /**

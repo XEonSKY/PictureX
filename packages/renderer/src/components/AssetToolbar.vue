@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { GlobalTag } from '@picturex/contracts'
-import { PxButton, PxIcon, PxIconButton, PxPopover, PxSelect, PxToolbar } from '@picturex/ui'
+import { PxButton, PxIcon, PxIconButton, PxPopover, PxSelect, PxToolbar } from '@xeonsky/app-ui'
 import AssetFilterCard from './AssetFilterCard.vue'
 import type { AssetLayout } from '../lib/asset-layout'
 import { useAssetSort } from '../lib/asset-sort'
@@ -357,21 +357,21 @@ defineExpose({
 .filter-card__order-item {
     min-width: 0;
     flex: 1 1 0;
-    border: 1px solid var(--px-color-border-subtle) !important;
-    border-radius: var(--px-radius-8) !important;
-    background: transparent !important;
-    box-shadow: none !important;
-    color: var(--px-color-text-2) !important;
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-8);
+    background: transparent;
+    box-shadow: none;
+    color: var(--px-color-text-2);
 }
 
 .filter-card__order-item:hover {
-    background: var(--px-color-bg-2) !important;
-    color: var(--px-color-text-1) !important;
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-1);
 }
 
 .filter-card__order-item--active,
 .filter-card__order-item--active:hover {
-    background: var(--px-color-bg-2) !important;
-    color: var(--px-color-brand) !important;
+    background: var(--px-color-bg-2);
+    color: var(--px-color-brand);
 }
 </style>

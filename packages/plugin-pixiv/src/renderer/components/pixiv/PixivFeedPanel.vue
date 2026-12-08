@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import type { PixivFeedKind } from '@picturex/contracts'
-import { PxButton, PxEmpty, PxSegmented, PxToolbar } from '@picturex/ui'
-import type { PxSegmentedItem } from '@picturex/ui'
+import { computed, ref, watch } from 'vue'
+import type { PixivFeedKind, PixivRankingMode } from '@picturex/contracts'
+import { PxButton, PxEmpty, PxInput, PxSegmented, PxSelect, PxToolbar } from '@xeonsky/app-ui'
+import type { PxSegmentedItem } from '@xeonsky/app-ui'
 import AssetViewSwitch from '@picturex/renderer/components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import PixivBulkBar from './PixivBulkBar.vue'
@@ -29,6 +29,10 @@ const props = defineProps<{
     configured: boolean
     /** 是否处于可见象限；不可见时不请求上游 */
     active: boolean
+    /** 宿主指定的初始页签：首页「发现」入口用它决定落在哪个流 */
+    feedKind?: PixivFeedKind
+    /** 入口点击序号：递增即按 feedKind 再切一次页签 */
+    feedNonce?: number
 }>()
 
 /** 组件事件。 */
@@ -50,8 +54,75 @@ const emit = defineEmits<{
 /** 滚动容器。 */
 /** 自增即让列表回到顶部。 */
 const resetToken = ref(0)
-/** 当前页签：默认「推荐」，与 Pixiv 首页一致。 */
-const kind = ref<PixivFeedKind>('recommend')
+/** 当前页签：默认「推荐」，与 Pixiv 首页一致；首页入口可指定落点。 */
+const kind = ref<PixivFeedKind>(props.feedKind ?? 'recommend')
+/** 排行榜模式：默认日榜。 */
+const rankingMode = ref<PixivRankingMode>('day')
+/** 生效的排行榜日期；空串表示当日。 */
+const rankingDate = ref('')
+/** 日期输入框草稿：回车或失焦时才生效。 */
+const rankingDateDraft = ref('')
+
+/** 全部排行榜模式，顺序与上游 mode 列表一致。 */
+const rankingModeValues: PixivRankingMode[] = [
+    'day',
+    'day_male',
+    'day_female',
+    'week',
+    'week_original',
+    'week_rookie',
+    'month',
+    'day_ai',
+    'day_r18_ai',
+    'day_r18',
+    'week_r18',
+    'week_r18g',
+]
+
+/** 排行榜模式选项。 */
+const rankingModes = computed<{ label: string; value: string }[]>(() =>
+    rankingModeValues.map((value) => ({ value, label: t(`pixiv.ranking.mode.${value}`) })),
+)
+
+/**
+ * 切换排行榜模式。
+ *
+ * @param value 上游模式值
+ * @returns 无
+ */
+function onRankingMode(value: string): void {
+    rankingMode.value = rankingModeValues.includes(value as PixivRankingMode)
+        ? (value as PixivRankingMode)
+        : 'day'
+}
+
+/**
+ * 应用日期草稿：空串表示当日；格式不符时回退到已生效值。
+ *
+ * @returns 无
+ */
+function applyRankingDate(): void {
+    const text = rankingDateDraft.value.trim()
+    if (text === '') {
+        rankingDate.value = ''
+        return
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+        rankingDateDraft.value = rankingDate.value
+        return
+    }
+    rankingDate.value = text
+}
+
+/**
+ * 回到当日榜。
+ *
+ * @returns 无
+ */
+function clearRankingDate(): void {
+    rankingDateDraft.value = ''
+    rankingDate.value = ''
+}
 /** 已选中的作品号：多选只服务批量收藏与下载。 */
 /** 收藏写入中。 */
 const bookmarking = ref(false)
@@ -71,6 +142,8 @@ const {
     bookmark,
 } = usePixivFeedData({
     kind: () => kind.value,
+    mode: () => rankingMode.value,
+    date: () => rankingDate.value,
     revision: () => props.revision,
     configured: () => props.configured,
     active: () => props.active,
@@ -122,6 +195,16 @@ function selectKind(next: PixivFeedKind): void {
     }
     kind.value = next
 }
+
+// 首页「发现」入口改写页签：序号递增即视为一次新的进入请求，重复点同一入口也生效。
+watch(
+    () => [props.feedKind, props.feedNonce] as const,
+    ([next]) => {
+        if (next && next !== kind.value) {
+            kind.value = next
+        }
+    },
+)
 
 /**
  * 快捷收藏/取消收藏单件作品。
@@ -252,6 +335,34 @@ function onSelectCard(item: PixivCardItem): void {
             </template>
         </PxToolbar>
 
+        <!-- 排行榜：模式与日期都直接对应上游参数，切换即重新读第一页。 -->
+        <PxToolbar
+            v-if="kind === 'ranking'"
+            class="feed__rank"
+            align="between"
+            :wrap="true"
+            :aria-label="t('pixiv.ranking.title')"
+        >
+            <template #left>
+                <PxSelect
+                    class="feed__rank-mode"
+                    :model-value="rankingMode"
+                    :options="rankingModes"
+                    @update:model-value="onRankingMode"
+                />
+                <PxInput
+                    v-model="rankingDateDraft"
+                    class="feed__rank-date"
+                    :placeholder="t('pixiv.ranking.datePlaceholder')"
+                    @keydown.enter="applyRankingDate"
+                    @blur="applyRankingDate"
+                />
+                <PxButton size="small" type="text" @click="clearRankingDate">
+                    {{ t('pixiv.ranking.today') }}
+                </PxButton>
+            </template>
+        </PxToolbar>
+
         <!-- 选中后浮现的批量工具条：收藏与下载共用同一条选择集。 -->
         <PixivBulkBar
             :selectable-count="items.length"
@@ -357,6 +468,21 @@ function onSelectCard(item: PixivCardItem): void {
     border-radius: var(--px-radius-4);
     outline: 2px solid var(--px-color-brand);
     outline-offset: 2px;
+}
+
+.feed__rank {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--px-space-8);
+}
+
+.feed__rank-mode {
+    min-width: 132px;
+}
+
+.feed__rank-date {
+    width: 132px;
 }
 
 .feed__login {

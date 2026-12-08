@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { PixivDownloadResult, Settings } from '@picturex/contracts'
-import { PxButton, PxDialog, PxSelect, PxSwitch } from '@picturex/ui'
+import type { Settings } from '@picturex/contracts'
+import { PxButton, PxDialog, PxSelect, PxSwitch } from '@xeonsky/app-ui'
 import DirectoryField from '@picturex/renderer/components/DirectoryField.vue'
 import { downloadPixivWorks } from '../../api/pixiv'
 import { getSettings, listAlbums, saveSettings } from '@picturex/renderer/lib/engine'
@@ -26,7 +26,7 @@ const emit = defineEmits<{
     /** 打开状态变化 */
     'update:open': [open: boolean]
     /** 下载完成 */
-    done: [result: PixivDownloadResult]
+    done: [result: { taskId: string }]
 }>()
 
 /** 相册列表最多翻的页数，每页 60 个。 */

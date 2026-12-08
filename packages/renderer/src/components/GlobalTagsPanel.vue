@@ -11,7 +11,7 @@ import {
     PxInput,
     PxSelect,
     PxStatePanel,
-} from '@picturex/ui'
+} from '@xeonsky/app-ui'
 import {
     createTag,
     deleteTag,

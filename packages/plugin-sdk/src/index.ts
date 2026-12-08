@@ -10,7 +10,7 @@ import type {
 import type { RendererPluginContribution } from '@picturex/plugin-api'
 
 export * from 'vue'
-export * from '@picturex/ui'
+export * from '@xeonsky/app-ui'
 
 export type {
     EnginePluginContext,
@@ -394,4 +394,5 @@ export const HOST_EXTERNAL_MODULES = [
     '@picturex/plugin-sdk',
     '@picturex/plugin-api',
     '@picturex/contracts',
+    '@xeonsky/app-ui',
 ] as const

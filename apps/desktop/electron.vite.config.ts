@@ -82,11 +82,13 @@ const workspaceAlias = [
         replacement: resolve(packagesDir, 'renderer/src/index.ts'),
     },
     {
-        find: /^@picturex\/ui\/tokens\.css$/,
-        replacement: resolve(packagesDir, 'ui/src/tokens.css'),
+        find: /^@xeonsky\/app-ui\/tokens\.css$/,
+        replacement: resolve(packagesDir, 'app-ui/src/tokens.css'),
     },
-    { find: /^@picturex\/ui\/(.*)$/, replacement: resolve(packagesDir, 'ui/src/$1') },
-    { find: /^@picturex\/ui$/, replacement: resolve(packagesDir, 'ui/src/index.ts') },
+    { find: /^@xeonsky\/app-ui\/(.*)$/, replacement: resolve(packagesDir, 'app-ui/src/$1') },
+    { find: /^@xeonsky\/app-ui$/, replacement: resolve(packagesDir, 'app-ui/src/index.ts') },
+    { find: /^@xeonsky\/app-shell\/(.*)$/, replacement: resolve(packagesDir, 'app-shell/src/$1') },
+    { find: /^@xeonsky\/app-shell$/, replacement: resolve(packagesDir, 'app-shell/src/index.ts') },
 ]
 
 export default defineConfig({

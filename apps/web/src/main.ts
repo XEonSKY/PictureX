@@ -1,6 +1,6 @@
 import { createApp } from 'vue'
-import { vPxScrollbar } from '@picturex/ui'
-import '@picturex/ui/tokens.css'
+import { vPxScrollbar } from '@xeonsky/app-ui'
+import '@xeonsky/app-ui/tokens.css'
 import './styles/base.css'
 import App from './App.vue'
 import { installRuntimeErrorReporting, reportError } from '@picturex/renderer/lib/errors'

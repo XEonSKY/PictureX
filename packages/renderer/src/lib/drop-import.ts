@@ -31,6 +31,26 @@ export function carriesFiles(dataTransfer: DroppedTypes | null | undefined): boo
 }
 
 /**
+ * 标记「导入拖放区」的 DOM 属性名。
+ *
+ * 相册卡片、导入向导等自带文件投放的区域都打上该属性；查看器的整窗拖入层据此让位，
+ * 避免两套拖放在同一区域互相抢占（同时弹提示层并另开查看器窗口）。
+ */
+export const DROP_IMPORT_MARKER = 'data-px-drop-import'
+
+/**
+ * 判断拖拽事件的目标是否落在某个导入拖放区内。
+ *
+ * 导入拖放区自己接管文件投放，查看器的全局拖入层必须在这些区域内让位。
+ *
+ * @param target 拖拽事件的 `event.target`
+ * @returns 目标位于带导入标记的元素内时返回 true
+ */
+export function isOverDropImportZone(target: EventTarget | null | undefined): boolean {
+    return target instanceof Element && target.closest(`[${DROP_IMPORT_MARKER}]`) !== null
+}
+
+/**
  * 解析拖入文件的真实路径。
  *
  * 非本地文件（例如浏览器拖出的临时文件）或 preload 不可用时返回 undefined，

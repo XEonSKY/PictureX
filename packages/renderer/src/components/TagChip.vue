@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { GlobalTag } from '@picturex/contracts'
-import { PxIcon, PxIconButton } from '@picturex/ui'
+import { PxIcon, PxIconButton } from '@xeonsky/app-ui'
 import { t } from '../lib/i18n'
 
 /** 组件属性。 */

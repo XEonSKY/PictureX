@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxBulkBar, PxButton, PxSpin } from '@picturex/ui'
+import { PxBulkBar, PxButton, PxSpin } from '@xeonsky/app-ui'
 import { t } from '@picturex/renderer/lib/i18n'
 
 /**

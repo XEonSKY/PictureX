@@ -11,6 +11,7 @@ import type { PixivIllustDetail, PixivIllustListPage } from '../../src/backend/c
 import {
     listAuthorWorksOnline,
     listFeedOnline,
+    listRelatedWorksOnline,
     listTagWorksOnline,
     searchWorksOnline,
 } from '../../src/backend/online.ts'
@@ -104,6 +105,43 @@ describe('Pixiv 在线作品', () => {
         expect(all.items.map((item) => item.xRestrict)).toEqual([0, 1, 2])
     })
 
+    it('相关作品按 offset 分页并沿用分级过滤', async () => {
+        const db = createFixture()
+        const calls: [string, number, number][] = []
+        const client = {
+            async relatedIllusts(
+                illustId: string,
+                offset = 0,
+                limit = 30,
+            ): Promise<PixivIllustListPage> {
+                calls.push([illustId, offset, limit])
+                return {
+                    illusts: [makeIllust('801'), makeIllust('802', false, 1)],
+                    nextOffset: 12,
+                }
+            },
+        }
+
+        const all = await listRelatedWorksOnline({
+            database: db,
+            client,
+            illustId: '801',
+            limit: 2,
+            allowR18: true,
+        })
+        expect(calls).toEqual([['801', 0, 2]])
+        expect(all.items.map((item) => item.illustId)).toEqual(['801', '802'])
+        expect(all.nextCursor).toBe('12')
+
+        const safe = await listRelatedWorksOnline({
+            database: db,
+            client,
+            illustId: '801',
+            limit: 2,
+        })
+        expect(safe.items.map((item) => item.illustId)).toEqual(['801'])
+    })
+
     it('搜索按排序映射上游参数，并标记资料库已有作品', async () => {
         const db = createFixture()
         db.prepare(
@@ -131,7 +169,13 @@ describe('Pixiv 在线作品', () => {
             sort: 'new',
             limit: 2,
         })
-        expect(calls[0]).toEqual({ word: '風景', offset: 0, limit: 2, order: 'date_desc' })
+        expect(calls[0]).toEqual({
+            word: '風景',
+            offset: 0,
+            limit: 2,
+            order: 'date_desc',
+            searchTarget: 'partial_match_for_tags',
+        })
         expect(byNew.nextCursor).toBe('30')
         expect(byNew.items.map((item) => item.bookmarked)).toEqual([false, true])
 
@@ -324,6 +368,50 @@ describe('Pixiv 在线作品', () => {
         expect(calls).toEqual([[0, 10, 'day']])
         expect(page.items.map((item) => item.illustId)).toEqual(['501'])
         expect(page.nextCursor).toBeNull()
+    })
+
+    it('排行榜模式与日期透传上游，搜索对象映射为 search_target', async () => {
+        const db = createFixture()
+        const rankingCalls: { mode: string; date?: string }[] = []
+        const searchCalls: { order?: string; target?: string }[] = []
+        const client = {
+            async illustRanking(
+                _offset = 0,
+                _limit = 30,
+                mode = 'day',
+                date?: string,
+            ): Promise<PixivIllustListPage> {
+                rankingCalls.push({ mode, ...(date === undefined ? {} : { date }) })
+                return { illusts: [makeIllust('901')], nextOffset: null }
+            },
+            async searchIllust(options: {
+                order?: string
+                searchTarget?: string
+            }): Promise<PixivIllustListPage> {
+                searchCalls.push({ order: options.order, target: options.searchTarget })
+                return { illusts: [makeIllust('902')], nextOffset: null }
+            },
+        }
+
+        await listFeedOnline({
+            database: db,
+            client,
+            kind: 'ranking',
+            limit: 30,
+            mode: 'week_rookie',
+            date: '2026-12-01',
+        })
+        expect(rankingCalls[0]).toEqual({ mode: 'week_rookie', date: '2026-12-01' })
+
+        await searchWorksOnline({
+            database: db,
+            client,
+            word: '目标映射',
+            sort: 'popular_male',
+            target: 'title_and_caption',
+            limit: 10,
+        })
+        expect(searchCalls[0]).toEqual({ order: 'popular_male_desc', target: 'title_and_caption' })
     })
 
     it('最新流走最新接口，首屏不带游标', async () => {

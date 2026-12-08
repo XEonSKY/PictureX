@@ -1,6 +1,6 @@
 {
     "name": "picturex",
-    "version": "0.1.0",
+    "version": "0.2.0-beta.1",
     "private": true,
     "license": "Apache-2.0",
     "author": "XEonSKY",
@@ -45,7 +45,7 @@
         "lint:types": "oxlint --type-aware -c .oxlintrc.types.json --ignore-pattern \"**/*.vue\" --ignore-pattern \"**/*.config.ts\" .",
         "format": "prettier --write .",
         "format:check": "prettier --check .",
-        "typecheck": "tsc -b && tsc --noEmit -p tsconfig.scripts.json && tsc --noEmit -p .vitepress/tsconfig.json && bunx --cwd packages/ui vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd packages/renderer vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd apps/web vue-tsc --noEmit -p tsconfig.json",
+        "typecheck": "tsc -b && tsc --noEmit -p tsconfig.scripts.json && tsc --noEmit -p .vitepress/tsconfig.json && bunx --cwd packages/app-ui vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd packages/app-shell vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd packages/renderer vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd apps/web vue-tsc --noEmit -p tsconfig.json",
         "test": "vitest run",
         "test:watch": "vitest",
         "test:coverage": "vitest run --coverage",
@@ -58,7 +58,7 @@
         "check:docs": "node scripts/check-docs.ts",
         "docs:dev": "vitepress dev",
         "docs:build": "vitepress build",
-        "verify": "bun run format:check && bun run check && bun run lint && bun run lint:types && bun run typecheck && bun run test",
+        "verify": "bun run format:check && bun run check && bun run lint && bun run lint:types && bun run typecheck && bun run web:build && bun run test",
         "desktop:dist:win": "bun run build && node scripts/desktop-builder.ts --win && node scripts/verify-package.ts",
         "desktop:dist:linux": "bun run build && node scripts/desktop-builder.ts --linux && node scripts/verify-package.ts",
         "desktop:dist:mac": "bun run build && node scripts/desktop-builder.ts --mac && node scripts/verify-package.ts",
@@ -79,8 +79,8 @@
         "electron": "^45.6.1",
         "electron-builder": "^26.18.0",
         "happy-dom": "^21.0.4",
-        "knip": "^6.52.0",
-        "oxlint": "^1.96.0",
+        "knip": "^6.53.0",
+        "oxlint": "^1.97.0",
         "prettier": "^3.10.2",
         "syncpack": "^15.4.0",
         "tsrs": "^7.1.0-rc.1",
@@ -134,7 +134,15 @@
                     "src/**/*.ts"
                 ]
             },
-            "packages/ui": {
+            "packages/app-ui": {
+                "entry": [
+                    "src/index.ts"
+                ],
+                "project": [
+                    "src/**/*.{ts,vue}"
+                ]
+            },
+            "packages/app-shell": {
                 "entry": [
                     "src/index.ts"
                 ],
@@ -145,7 +153,7 @@
             "packages/plugin-viewer": {
                 "ignoreDependencies": [
                     "@picturex/renderer",
-                    "@picturex/ui"
+                    "@xeonsky/app-ui"
                 ]
             },
             "apps/web": {

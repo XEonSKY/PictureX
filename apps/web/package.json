@@ -1,6 +1,6 @@
 {
     "name": "@picturex/web",
-    "version": "0.1.0",
+    "version": "0.2.0-beta.1",
     "private": true,
     "type": "module",
     "scripts": {
@@ -11,11 +11,13 @@
     },
     "dependencies": {
         "@picturex/contracts": "workspace:*",
+        "@picturex/core": "workspace:*",
         "@picturex/plugin-pixiv": "workspace:*",
         "@picturex/plugin-sdk": "workspace:*",
         "@picturex/plugin-viewer": "workspace:*",
         "@picturex/renderer": "workspace:*",
-        "@picturex/ui": "workspace:*",
+        "@xeonsky/app-shell": "workspace:*",
+        "@xeonsky/app-ui": "workspace:*",
         "vue": "^3.5.47",
         "@picturex/engine": "workspace:*"
     },

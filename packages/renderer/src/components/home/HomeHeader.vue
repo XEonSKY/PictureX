@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { AlbumSummary } from '@picturex/contracts'
-import { PxButton, PxDropdown, PxIcon, PxIconButton, PxInput } from '@picturex/ui'
+import { PxDropdown, PxIcon, PxIconButton, PxInput } from '@xeonsky/app-ui'
 import type { AlbumListDirection, AlbumListSort } from '../../lib/api/albums'
 import { t } from '../../lib/i18n'
 import { matchedAlbumBadges } from '../../lib/plugin-registry'
@@ -38,8 +38,8 @@ const emit = defineEmits<{
     create: [mode: 'owned' | 'linked']
     /** 打开导出对话框。 */
     export: []
-    /** 打开导入向导。 */
-    import: []
+    /** 选择导入来源：文件夹或单个文件。 */
+    import: [mode: 'files' | 'folder']
     /** 对当前相册执行 AI 索引。 */
     tag: []
     /** 关键词防抖结束、回车或清空后请求重新检索。 */
@@ -60,7 +60,7 @@ const moreItems = computed(() => [
         key: 'export',
         label: t('export.title'),
         disabled: exportingDisabled.value,
-        icon: 'download',
+        icon: 'upload',
     },
     {
         key: 'tag',
@@ -69,6 +69,22 @@ const moreItems = computed(() => [
         icon: 'sparkle',
     },
 ])
+
+/** 导入入口菜单：选文件夹整目录导入，或选一个/多个文件。 */
+const importItems = computed(() => [
+    { key: 'folder', label: t('import.folder'), icon: 'folder' as const },
+    { key: 'files', label: t('import.files'), icon: 'picture' as const },
+])
+
+/**
+ * 处理导入来源选择。
+ *
+ * @param key 菜单项键名
+ * @returns 无
+ */
+function onImportSelect(key: string): void {
+    emit('import', key === 'folder' ? 'folder' : 'files')
+}
 
 /** 新建入口菜单：分开「新建相册」与「关联文件夹」两条路径。 */
 const createItems = computed(() => [
@@ -334,23 +350,24 @@ defineExpose({
         </div>
         <div class="px-page-actions">
             <PxDropdown v-if="!activeAlbum" :items="createItems" @select="onCreateSelect">
-                <PxIconButton :label="t('album.createOrLink')">
+                <PxIconButton :label="t('album.createOrLink')" :tooltip="false">
                     <PxIcon name="plus" :size="16" />
                 </PxIconButton>
             </PxDropdown>
-            <!-- 导入提升为页头主操作；窄屏只留图标。 -->
-            <PxButton
+            <!-- 导入：纯图标按钮，点击后选择「文件夹」或「文件」。 -->
+            <PxDropdown
                 v-if="activeAlbum"
-                type="primary"
-                :aria-label="t('import.title')"
-                @click="emit('import')"
+                :items="importItems"
+                placement="bottomRight"
+                @select="onImportSelect"
             >
-                <PxIcon name="upload" :size="16" />
-                <span class="home__import-label">{{ t('import.title') }}</span>
-            </PxButton>
+                <PxIconButton :label="t('import.title')" :tooltip="false">
+                    <PxIcon name="download" :size="16" />
+                </PxIconButton>
+            </PxDropdown>
             <slot name="album-switch" />
             <PxDropdown v-if="activeAlbum" :items="moreItems" @select="onMoreSelect">
-                <PxIconButton :label="t('common.more')">
+                <PxIconButton :label="t('common.more')" :tooltip="false">
                     <PxIcon name="more" :size="16" />
                 </PxIconButton>
             </PxDropdown>
@@ -385,7 +402,7 @@ defineExpose({
             </div>
             <div class="home__sort-entry">
                 <PxDropdown :items="sortItems" placement="bottomRight" @select="onSortSelect">
-                    <PxIconButton type="text" :label="t('albums.sort')">
+                    <PxIconButton type="text" :label="t('albums.sort')" :tooltip="false">
                         <PxIcon name="sort" :size="16" />
                     </PxIconButton>
                 </PxDropdown>
@@ -417,8 +434,8 @@ defineExpose({
     flex: 0 0 auto;
     margin-inline-start: calc(var(--px-space-8) * -1);
     /* 返回键只保留符号：透明底、无边框，与设置返回一致。 */
-    border: 0 !important;
-    background: transparent !important;
+    border: 0;
+    background: transparent;
 }
 
 /* 相册页头封面：与标题同高，圆角与卡片一致。 */
@@ -475,11 +492,6 @@ defineExpose({
         width: 36px;
         height: 36px;
         border-radius: var(--px-radius-8);
-    }
-
-    /* 窄屏主操作只留图标，把宽度让给标题。 */
-    .home__import-label {
-        display: none;
     }
 }
 

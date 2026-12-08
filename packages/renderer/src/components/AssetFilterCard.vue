@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { PxButton, PxInput, PxSwitch } from '@picturex/ui'
+import { PxButton, PxInput, PxSwitch } from '@xeonsky/app-ui'
 import TagMultiSelect from './TagMultiSelect.vue'
 
 /**

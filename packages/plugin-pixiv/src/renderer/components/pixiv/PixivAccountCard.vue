@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { PixivMe } from '@picturex/contracts'
-import { PxButton, PxPixivLogo, PxPopover, PxSpin } from '@picturex/ui'
+import { PxButton, PxIcon, PxPixivLogo, PxPopover, PxSpin } from '@xeonsky/app-ui'
 import PixivAvatar from './PixivAvatar.vue'
+import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { getPixivMe } from '../../api/pixiv'
 import { t } from '@picturex/renderer/lib/i18n'
+import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { usePixivProfile } from '../../lib/pixiv-profile'
 import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 
 /**
- * Pixiv 页右上角的账号信息卡。
+ * Pixiv 账号资料卡（页头右上角）。
  *
- * 头像即入口：点开后显示昵称、账号、公开作品数，并提供「我的主页 / 同步收藏 / 设置」。
- * 资料只在登录态变化时重读一次，避免每次切页都请求上游。
+ * 参考 Pixiv 官方个人资料弹层：顶部封面横幅、叠压的圆形头像、昵称与 @账号、
+ * 关注 / 粉丝 / 作品统计，随后是四个主页入口与「切换账号 / 退出登录」。
+ * 头像与封面都经图片代理取本地缓存优先；资料只在登录态变化时重读一次，
+ * 读取中给转圈，失败给可读原因与重试。切换与退出属破坏性操作，交宿主确认后执行。
  */
 const props = withDefaults(
     defineProps<{
@@ -32,14 +36,14 @@ const props = withDefaults(
 const emit = defineEmits<{
     /** 打开自己的主页，可指定初始页签 */
     me: [tab: 'bookmarks' | 'following' | 'followers' | 'history']
-    /** 同步收藏资料库 */
-    sync: []
-    /** 打开设置页登录 */
-    settings: []
     /** 打开系统浏览器完成 Pixiv 授权 */
     signin: []
     /** 取消等待中的浏览器授权 */
     cancel: []
+    /** 切换账号：宿主退出当前登录后拉起新账号授权 */
+    switch: []
+    /** 退出登录：宿主确认后清除本地凭据 */
+    logout: []
 }>()
 
 /** 卡片是否展开。 */
@@ -48,35 +52,68 @@ const open = ref(false)
 /** 本地模式：不请求上游账号资料，只显示宿主缓存的昵称。 */
 const offline = usePixivOfflineMode()
 
-/** 账号资料：未登录或本地模式时清空，失败静默（信息卡不是页面主内容）。 */
+/**
+ * 账号资料：未登录时清空；失败收敛成可读文案并提供重试。
+ *
+ * 头像与封面属于账号身份，不受「本地 / 在线」库浏览开关影响，因此本地模式同样拉取；
+ * getPixivMe 会把头像/封面落进 pack 并返回本地签名地址，之后离线也能直接显示。
+ */
 const {
     profile: me,
     loading,
+    error,
     reload,
 } = usePixivProfile<PixivMe>({
-    enabled: () => props.configured && !offline.value,
+    enabled: () => props.configured,
     load: () => getPixivMe(),
+    describeError: (caught) => describeIpcError(caught, t('pixiv.account.loadFailed')),
 })
 
-/** 展示用昵称：账号资料优先，其次宿主的登录态缓存。 */
-const displayName = computed<string>(() => me.value?.userName || props.fallbackName || '')
+/** 展示用昵称：账号资料优先，其次宿主的登录态缓存，最后占位。 */
+const displayName = computed<string>(
+    () => me.value?.userName || props.fallbackName || t('pixiv.account.unnamed'),
+)
+
+/** 上游账号（@handle）；未返回时为空串。 */
+const account = computed<string>(() => me.value?.account ?? '')
 
 /** 头像地址；没有资料时为 null。 */
 const avatarUrl = computed<string | null>(() => me.value?.avatarUrl ?? null)
+/** 已落盘的头像签名地址；离线与网络失败时优先使用。 */
+const avatarLocalUrl = computed<string | null>(() => me.value?.avatarLocalUrl ?? null)
+/** 封面原始地址；经图片代理展示。 */
+const coverUrl = computed<string | null>(() => me.value?.coverUrl ?? null)
+/** 已落盘的封面签名地址。 */
+const coverLocalUrl = computed<string | null>(() => me.value?.coverLocalUrl ?? null)
 
 /**
- * 从账号卡打开我的主页指定页签。
+ * 统计条目：关注、粉丝与作品数；上游未返回的项自动省略。
+ */
+const stats = computed<{ value: number; label: string }[]>(() => {
+    const source = me.value
+    if (!source) {
+        return []
+    }
+    const items: { value: number; label: string }[] = []
+    if (source.followingCount !== null) {
+        items.push({ value: source.followingCount, label: t('pixiv.account.followingLabel') })
+    }
+    if (source.followerCount !== null) {
+        items.push({ value: source.followerCount, label: t('pixiv.account.followerLabel') })
+    }
+    if (source.totalWorks > 0) {
+        items.push({ value: source.totalWorks, label: t('pixiv.account.worksLabel') })
+    }
+    return items
+})
+
+/**
+ * 打开我的主页指定页签，并收起浮层。
  *
  * @param tab 页签
  * @returns 无
  */
 function openTab(tab: 'bookmarks' | 'following' | 'followers' | 'history'): void {
-    // 资料还没回来时先引导去设置登录，避免打开一个必然报错的空主页。
-    if (!me.value?.userId) {
-        open.value = false
-        emit('settings')
-        return
-    }
     open.value = false
     emit('me', tab)
 }
@@ -94,16 +131,12 @@ onMounted(() => {
 </script>
 
 <template>
-    <PxPopover
-        v-if="props.configured"
-        v-model:open="open"
-        :title="t('pixiv.account.title')"
-        placement="bottomRight"
-    >
+    <PxPopover v-if="props.configured" v-model:open="open" placement="bottomRight">
         <template #trigger>
             <button type="button" class="account__trigger" :aria-label="t('pixiv.account.title')">
                 <PixivAvatar
                     :url="avatarUrl"
+                    :local-url="avatarLocalUrl"
                     :name="displayName"
                     placeholder="P"
                     fallback-class="account__initial"
@@ -112,31 +145,51 @@ onMounted(() => {
             </button>
         </template>
         <div class="account">
-            <div class="account__banner" aria-hidden="true" />
+            <!-- 封面横幅：官方资料卡顶图，经代理取本地缓存优先，缺图给占位图标。 -->
+            <div class="account__cover">
+                <PixivRemoteThumb
+                    :local-url="coverLocalUrl"
+                    :remote-url="coverUrl"
+                    usage="cover"
+                    :show-ring="false"
+                >
+                    <template #fallback>
+                        <PxIcon name="picture" :size="24" />
+                    </template>
+                </PixivRemoteThumb>
+            </div>
+
+            <!-- 身份：头像叠压封面下沿，右侧昵称与 @账号。 -->
             <div class="account__head">
                 <span class="account__avatar">
                     <PixivAvatar
                         :url="avatarUrl"
+                        :local-url="avatarLocalUrl"
                         :name="displayName"
                         placeholder="P"
                         fallback-class="account__initial"
                         :retry-label="t('pixiv.thumb.retry')"
                     />
                 </span>
-                <span class="account__identity">
-                    <span class="account__name">{{
-                        displayName || t('pixiv.account.unnamed')
-                    }}</span>
-                    <span v-if="me?.account" class="account__handle">@{{ me.account }}</span>
-                    <PxSpin v-if="loading" size="small" />
+                <span class="account__meta">
+                    <span class="account__name">{{ displayName }}</span>
+                    <span v-if="account" class="account__handle">@{{ account }}</span>
+                    <PxSpin v-else-if="loading" size="small" />
+                    <span v-else-if="error" class="account__status account__status--error">
+                        {{ error }}
+                    </span>
                 </span>
             </div>
-            <div v-if="me && me.totalWorks > 0" class="account__stats">
-                <span class="account__stat">
-                    <span class="account__stat-value">{{ me.totalWorks }}</span>
-                    <span class="account__stat-label">{{ t('pixiv.account.works') }}</span>
+
+            <!-- 关注 / 粉丝 / 作品统计。 -->
+            <div v-if="stats.length > 0" class="account__stats">
+                <span v-for="item in stats" :key="item.label" class="account__stat">
+                    <span class="account__stat-value">{{ item.value }}</span>
+                    <span class="account__stat-label">{{ item.label }}</span>
                 </span>
             </div>
+
+            <!-- 四个主页入口：2×2 网格，扁平描边。 -->
             <div class="account__links">
                 <button type="button" class="account__link" @click="openTab('bookmarks')">
                     {{ t('pixiv.me.bookmarks') }}
@@ -151,12 +204,17 @@ onMounted(() => {
                     {{ t('pixiv.me.history') }}
                 </button>
             </div>
+
+            <!-- 操作：读取失败先给重试；切换与退出均为破坏性，交宿主确认。 -->
             <div class="account__actions">
-                <PxButton size="small" block @click="emit('sync')">
-                    {{ t('pixiv.account.sync') }}
+                <PxButton v-if="error && !loading" type="text" size="small" @click="reload">
+                    {{ t('common.retry') }}
                 </PxButton>
-                <PxButton size="small" block @click="emit('settings')">
-                    {{ t('pixiv.account.settings') }}
+                <PxButton type="text" size="small" @click="emit('switch')">
+                    {{ t('pixiv.account.switch') }}
+                </PxButton>
+                <PxButton type="text" size="small" danger @click="emit('logout')">
+                    {{ t('pixiv.logout') }}
                 </PxButton>
             </div>
         </div>
@@ -192,14 +250,11 @@ onMounted(() => {
     background: var(--px-color-bg-3);
     cursor: pointer;
     aspect-ratio: 1;
-    transition:
-        border-color var(--px-motion-fast) var(--px-ease-standard),
-        background var(--px-motion-fast) var(--px-ease-standard);
+    transition: border-color var(--px-motion-fast) var(--px-ease-standard);
 }
 
 .account__trigger:hover {
     border-color: var(--px-color-border);
-    background: var(--px-color-bg-3);
 }
 
 /* 客人态与登录后共用同一个 40×40 圆角头像位，切换登录状态不挤动页头。 */
@@ -219,34 +274,29 @@ onMounted(() => {
 
 .account {
     display: flex;
-    min-width: 260px;
+    width: 280px;
     flex-direction: column;
     gap: var(--px-space-12);
 }
 
-/* 顶部品牌色横幅，头像与资料向上叠压，避免卡片像一张纯列表。 */
-.account__banner {
-    height: 64px;
-    margin: calc(var(--px-space-8) * -1) calc(var(--px-space-8) * -1) 0;
+/* 封面横幅：16:6 比例，圆角与卡片一致；缩略图组件绝对定位铺满。 */
+.account__cover {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 6;
+    overflow: hidden;
     border-radius: var(--px-radius-12);
-    background:
-        radial-gradient(
-            circle at 18% 0%,
-            color-mix(in srgb, var(--px-color-brand) 55%, transparent),
-            transparent 62%
-        ),
-        linear-gradient(
-            135deg,
-            color-mix(in srgb, var(--px-color-brand) 22%, var(--px-color-bg-2)),
-            var(--px-color-bg-2)
-        );
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-3);
 }
 
+/* 头像叠压封面下沿：负上边距把头像提到横幅与身份行交界处。 */
 .account__head {
     display: flex;
     align-items: flex-end;
     gap: var(--px-space-12);
-    margin-block-start: calc(var(--px-space-24) * -1);
+    margin-block-start: calc(var(--px-space-12) * -1);
     padding-inline: var(--px-space-4);
 }
 
@@ -260,21 +310,22 @@ onMounted(() => {
     border: 2px solid var(--px-color-bg-1);
     border-radius: var(--px-radius-12);
     background: var(--px-color-bg-3);
-    box-shadow: var(--px-shadow-2);
 }
 
-.account__identity {
+.account__meta {
     display: flex;
     min-width: 0;
+    flex: 1 1 auto;
     flex-direction: column;
     gap: var(--px-space-2);
+    padding-block-end: var(--px-space-2);
 }
 
 .account__name {
     overflow: hidden;
     color: var(--px-color-text-1);
-    font-size: var(--px-font-size-14);
-    font-weight: var(--px-font-weight-medium);
+    font-size: var(--px-font-size-16);
+    font-weight: var(--px-font-weight-bold);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -287,10 +338,20 @@ onMounted(() => {
     white-space: nowrap;
 }
 
+.account__status {
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-12);
+}
+
+.account__status--error {
+    color: var(--px-color-danger-fg);
+}
+
+/* 统计行：关注 / 粉丝 / 作品，数值加粗、标签弱化。 */
 .account__stats {
     display: flex;
-    gap: var(--px-space-16);
-    padding-block: var(--px-space-8);
+    gap: var(--px-space-24);
+    padding-block: var(--px-space-4);
     border-block: 1px solid var(--px-color-border-subtle);
 }
 
@@ -304,7 +365,8 @@ onMounted(() => {
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-16);
     font-variant-numeric: tabular-nums;
-    font-weight: var(--px-font-weight-medium);
+    font-weight: var(--px-font-weight-bold);
+    line-height: var(--px-line-height-tight);
 }
 
 .account__stat-label {
@@ -315,34 +377,51 @@ onMounted(() => {
 .account__links {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--px-space-4);
-}
-
-.account__link {
-    min-height: 30px;
-    padding: 0 var(--px-space-8);
-    border: 1px solid var(--px-color-border-subtle);
-    border-radius: var(--px-radius-8);
-    background: var(--px-color-bg-2);
-    color: var(--px-color-text-2);
-    cursor: pointer;
-    font-family: inherit;
-    font-size: var(--px-font-size-12);
-}
-
-.account__link:hover {
-    border-color: var(--px-color-brand);
-    color: var(--px-color-text-1);
-}
-
-.account__actions {
-    display: flex;
-    flex-direction: column;
     gap: var(--px-space-8);
 }
 
+/* 主页入口做成轻量 chip：无重描边，靠底色与悬停反馈，视觉更干净。 */
+.account__link {
+    display: inline-flex;
+    min-height: 38px;
+    align-items: center;
+    justify-content: center;
+    padding: 0 var(--px-space-12);
+    border: 0;
+    border-radius: var(--px-radius-12);
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-1);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: var(--px-font-size-14);
+    transition:
+        background var(--px-motion-fast) var(--px-ease-standard),
+        color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.account__link:hover {
+    background: var(--px-color-bg-3);
+    color: var(--px-color-brand);
+}
+
+.account__link:focus-visible {
+    outline: 2px solid var(--px-color-brand);
+    outline-offset: 1px;
+}
+
+/* 操作页脚：顶部分隔线，右对齐的文字按钮，弱化存在感。 */
+.account__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--px-space-4);
+    padding-block-start: var(--px-space-4);
+    border-block-start: 1px solid var(--px-color-border-subtle);
+}
+
 @media (prefers-reduced-motion: reduce) {
-    .account__trigger {
+    .account__trigger,
+    .account__link {
         transition: none;
     }
 }

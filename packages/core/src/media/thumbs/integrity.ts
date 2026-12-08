@@ -1,7 +1,7 @@
 /**
  * 缩略图 pack 的存在性与完整性校验。
  *
- * 缩略图索引（app.db.thumb_cache）与 pack 字节是两套存储：数据根被清理、磁盘写满
+ * 缩略图索引（全局 thumbs.db.thumb_index）与 pack 字节是两套存储：数据根被清理、磁盘写满
  * 或进程被强杀时，索引行仍标着 ready，pack 却可能缺失、为空或只剩半截。此时若只
  * 依赖索引状态，分析/预热会认为「已生成」而永远不再重建，表现为封面和缩略图长期
  * 空白。本模块把「pack 是否真的可读」判断与「把失效索引打回待生成」收敛到一处，
@@ -9,6 +9,7 @@
  */
 import { unlinkSync } from 'node:fs'
 import type { AppDatabase } from '../../database'
+import { thumbsPrepare } from '../../database/thumbs'
 import { inspectLocalFile, logLocalFileIssueOnce, type LocalFileState } from '../local-file'
 import { thumbPackMagic } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
@@ -74,9 +75,10 @@ function inspectThumbPack(cacheRoot: string, size: ThumbSize): ThumbPackHealth {
  * @returns 被重置的行数
  */
 function markThumbRowsPending(database: AppDatabase, size: ThumbSize): number {
-    const result = database
-        .prepare("UPDATE thumb_cache SET state = 'pending' WHERE size = ? AND state = 'ready'")
-        .run(size)
+    const result = thumbsPrepare(
+        database,
+        "UPDATE thumb_index SET state = 'pending' WHERE size = ? AND state = 'ready'",
+    ).run(size)
     return Number(result.changes)
 }
 

@@ -10,12 +10,28 @@ import {
 } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pixivCacheDir } from './paths'
 import type { PixivImageEvent, PixivImagePhase } from '@picturex/contracts'
 import type { AppDatabase } from '@picturex/core/db'
 import { mimeToExtension } from '@picturex/core/media/mime'
 import { pixivFetch } from './pixiv-connection'
 import { pixivAppHeaders } from './headers'
 import { pixivImageCandidates } from './mirrors'
+import { pixivOriginalPackDir, pixivThumbPackDir } from './paths'
+import {
+    clearProfilePack,
+    encodeProfileImage,
+    enforceProfileQuota,
+    probeProfileImage,
+    profileImageDir,
+    type ProfileImageKind,
+    profilePackPath,
+    profilePackStats,
+    putProfileImage,
+    readProfileImage,
+    removeProfileImages,
+    touchProfileImage,
+} from './profile-pack'
 
 /**
  * Pixiv 图片缓存分区。
@@ -23,11 +39,12 @@ import { pixivImageCandidates } from './mirrors'
  * 四个分区各自独立计配额，互不挤占：缩略图被淘汰不应连带清掉原图。
  * 这是**分区类型**；创建参数里的 `partitionQuotaBytes` 是按分区覆盖配额，两者别混用。
  */
-export type PixivImagePartition = 'thumb' | 'avatar' | 'cover' | 'original'
+export type PixivImagePartition = 'thumb' | 'large' | 'avatar' | 'cover' | 'original'
 
 /** 全部分区，顺序固定，用于遍历与统计。 */
 export const PIXIV_IMAGE_PARTITIONS: readonly PixivImagePartition[] = [
     'thumb',
+    'large',
     'avatar',
     'cover',
     'original',
@@ -40,9 +57,10 @@ export const PIXIV_IMAGE_PARTITIONS: readonly PixivImagePartition[] = [
  */
 export const PIXIV_IMAGE_PARTITION_QUOTA_BYTES: Readonly<Record<PixivImagePartition, number>> = {
     thumb: 512 * 1024 * 1024,
+    large: 1024 * 1024 * 1024,
     avatar: 64 * 1024 * 1024,
     cover: 128 * 1024 * 1024,
-    original: 1024 * 1024 * 1024,
+    original: 2 * 1024 * 1024 * 1024,
 }
 
 /**
@@ -55,16 +73,128 @@ const PIXIV_IMAGE_PARTITION_EXTENSIONS: Readonly<Record<PixivImagePartition, rea
     // 头像与封面在上游确实存在 gif（用户上传的动图头像），webp 同理；一并放行，
     // 否则这些作者的头像会一直下载失败。
     thumb: ['jpg', 'png', 'webp'],
+    large: ['jpg', 'png', 'webp'],
     avatar: ['jpg', 'png', 'webp', 'gif'],
     cover: ['jpg', 'png', 'webp', 'gif'],
-    original: ['jpg', 'png', 'webp', 'gif', 'bin'],
+    original: ['jpg', 'png', 'webp', 'gif', 'bin', 'mp4'],
 }
 
 /** 缓存键哈希长度，与既有图片缓存保持一致。 */
 const CACHE_KEY_HASH_LENGTH = 32
 
-/** 单张图片默认体积上限：32 MB。 */
+/**
+ * 资料图片（头像/封面）分区：落 pack 而不是单文件。
+ *
+ * 头像与封面在页面里通常成百上千张，单文件会产生大量小文件并拖慢目录扫描；
+ * 统一进 pack 后仍按分区计配额并做 LRU 重写。
+ */
+
+/**
+ * 生成同路径的替代扩展名地址。
+ *
+ * Pixiv 原图保留上传格式，`_master1200.jpg` 推导或旧缓存可能给出 jpg；
+ * 非 JPEG 作品在 `img-original` 下只有 png/webp，按常见扩展名补试一次。
+ *
+ * @param url 已失败的图片地址
+ * @returns 替代地址列表；无法解析时为空
+ */
+function alternativeExtensions(url: string): string[] {
+    let parsed: URL
+    try {
+        parsed = new URL(url)
+    } catch {
+        return []
+    }
+    const match = /^(.*)\.([A-Za-z0-9]+)$/.exec(parsed.pathname)
+    if (!match?.[1]) {
+        return []
+    }
+    const base = match[1]
+    const current = (match[2] ?? '').toLowerCase()
+    return ['png']
+        .filter((ext) => ext !== current)
+        .map((ext) => {
+            const next = new URL(parsed.toString())
+            next.pathname = base + '.' + ext
+            return next.toString()
+        })
+}
+
+/** 列表图（缩略图/头像/封面）下载超时：上游卡住时尽快失败，避免占住下载槽位。 */
+const LIST_IMAGE_FETCH_TIMEOUT_MS = 10_000
+
+/** 原图下载超时：数千像素的 JPEG/PNG 经代理常要十几秒，超时由查看器提示重试。 */
+const ORIGINAL_FETCH_TIMEOUT_MS = 120_000
+
+/**
+ * 按分区取单张下载超时。
+ *
+ * @param partition 缓存分区
+ * @returns 超时毫秒
+ */
+function fetchTimeoutMs(partition: PixivImagePartition): number {
+    if (partition === 'original') {
+        return ORIGINAL_FETCH_TIMEOUT_MS
+    }
+    return partition === 'large' ? 60_000 : LIST_IMAGE_FETCH_TIMEOUT_MS
+}
+
+/** 同时进行的图片下载上限：整屏缩略图并发会打满代理并让列表长时间空白。 */
+const MAX_CONCURRENT_FETCHES = 4
+
+/** 当前正在进行的图片下载数。 */
+let activeFetches = 0
+
+/** 等待中的下载请求。 */
+const fetchWaiters: (() => void)[] = []
+
+/**
+ * 申请一个下载名额，超过上限时排队。
+ *
+ * @returns 释放函数
+ */
+async function acquireFetchSlot(): Promise<() => void> {
+    if (activeFetches < MAX_CONCURRENT_FETCHES) {
+        activeFetches += 1
+        return releaseFetchSlot
+    }
+    await new Promise<void>((resolve) => {
+        fetchWaiters.push(() => {
+            resolve()
+        })
+    })
+    activeFetches += 1
+    return releaseFetchSlot
+}
+
+/**
+ * 释放下载名额并唤醒下一个等待者。
+ *
+ * @returns 无
+ */
+function releaseFetchSlot(): void {
+    activeFetches = Math.max(0, activeFetches - 1)
+    const next = fetchWaiters.shift()
+    next?.()
+}
+/** 列表图（缩略图/头像/封面）单张体积上限：32 MB。 */
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+
+/** 原图单张体积上限：数千万像素的 PNG 常见 20–60 MB，按分区放宽到 128 MB。 */
+const ORIGINAL_MAX_BYTES = 128 * 1024 * 1024
+
+/**
+ * 按分区取单张体积上限。
+ *
+ * @param partition 缓存分区
+ * @returns 字节数
+ */
+function maxBytesOf(partition: PixivImagePartition): number {
+    if (partition === 'original') {
+        return ORIGINAL_MAX_BYTES
+    }
+    return partition === 'large' ? 64 * 1024 * 1024 : DEFAULT_MAX_BYTES
+}
 
 /** 默认允许的图床域名后缀。 */
 const DEFAULT_HOST_SUFFIXES: readonly string[] = ['pximg.net', 'pixiv.net']
@@ -112,16 +242,26 @@ interface EnsurePixivImageOptions {
 interface PixivImageCacheEntry {
     /** 缓存键（不含扩展名的 32 位摘要），可直接用于 `signCacheUrl` 的键部分 */
     readonly cacheKey: string
-    /** 绝对路径 */
+    /** 绝对路径；资料图片分区为对应 pack 文件 */
     readonly path: string
     /** 分区 */
     readonly partition: PixivImagePartition
-    /** 扩展名 */
+    /** 扩展名；资料图片统一为 webp */
     readonly ext: string
     /** 字节数 */
     readonly bytes: number
     /** 是否命中本地文件（未回源） */
     readonly hit: boolean
+    /**
+     * 可直接交给 pxcache 协议的相对键。
+     *
+     * 单文件分区是 `<分区>/<文件名>`；资料图片 pack 是 `profile/<分区>/<缓存键>`。
+     */
+    readonly urlKey: string
+    /** 资料图片编码后的像素宽度；单文件分区为 null */
+    readonly width: number | null
+    /** 资料图片编码后的像素高度；单文件分区为 null */
+    readonly height: number | null
 }
 
 /** 单分区统计。 */
@@ -221,16 +361,24 @@ function keyOfFileName(fileName: string): string {
  *
  * @param response 响应
  * @param maxBytes 字节上限
+ * @param onProgress 每读到一块字节时的回调；总长度未知时为 null
  * @returns 完整字节
  * @throws {Error} 超过上限或响应不可读时抛出
  */
-async function readLimited(response: Response, maxBytes: number): Promise<Buffer> {
+async function readLimited(
+    response: Response,
+    maxBytes: number,
+    onProgress?: (received: number, total: number | null) => void,
+): Promise<Buffer> {
     const declared = Number(response.headers.get('content-length') ?? 0)
     if (Number.isFinite(declared) && declared > maxBytes) {
         throw new Error(`远程图片超过 ${String(maxBytes)} 字节上限`)
     }
+    const totalBytes = Number.isFinite(declared) && declared > 0 ? declared : null
     if (!response.body) {
-        return Buffer.from(await response.arrayBuffer())
+        const buffer = Buffer.from(await response.arrayBuffer())
+        onProgress?.(buffer.byteLength, totalBytes)
+        return buffer
     }
     const reader = response.body.getReader()
     const chunks: Buffer[] = []
@@ -246,6 +394,7 @@ async function readLimited(response: Response, maxBytes: number): Promise<Buffer
             throw new Error(`远程图片超过 ${String(maxBytes)} 字节上限`)
         }
         chunks.push(Buffer.from(value))
+        onProgress?.(total, totalBytes)
     }
     return Buffer.concat(chunks)
 }
@@ -340,7 +489,7 @@ export interface PixivImageCache {
  */
 export function createPixivImageCache(options: PixivImageCacheOptions): PixivImageCache {
     const dataDir = options.dataDir
-    const rootDir = join(dataDir, 'cache', 'pixiv')
+    const rootDir = pixivCacheDir(dataDir)
     const now = options.now ?? Date.now
     const suffixes = options.allowedHostSuffixes ?? DEFAULT_HOST_SUFFIXES
     /** 顺序事件序号，供 pixiv.image 事件使用 */
@@ -370,6 +519,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @param phase 阶段
      * @param progress 0..1 进度，未知时 null
      * @param error 失败原因
+     * @param bytesReceived 已接收字节数
+     * @param bytesTotal 总字节数；未知时 null
      * @returns 无
      */
     function emit(
@@ -378,6 +529,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         phase: PixivImagePhase,
         progress: number | null,
         error?: string,
+        bytesReceived?: number,
+        bytesTotal?: number | null,
     ): void {
         const listener = options.events
         if (!listener) {
@@ -392,6 +545,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             phase,
             progress,
             ...(error === undefined ? {} : { error }),
+            ...(bytesReceived === undefined ? {} : { bytesReceived }),
+            ...(bytesTotal === undefined ? {} : { bytesTotal }),
             at: now(),
         })
     }
@@ -404,6 +559,35 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      */
     function partitionDir(partition: PixivImagePartition): string {
         return join(rootDir, partition)
+    }
+
+    /**
+     * 判断分区是否用 pack + SQLite 索引存储。
+     *
+     * 头像、封面与作品缩略图都走 pack；original 仍按单文件保存。
+     *
+     * @param partition 分区
+     * @returns 使用 pack 时返回 true
+     */
+    function isPackPartition(_partition: PixivImagePartition): _partition is ProfileImageKind {
+        // 现在所有分区都落 pack：头像/封面、中图/大图、原图各一个目录。
+        return true
+    }
+
+    /**
+     * 返回 pack 所在目录。
+     *
+     * @param partition 分区
+     * @returns 目录绝对路径
+     */
+    function packDirOf(partition: PixivImagePartition): string {
+        if (partition === 'avatar' || partition === 'cover') {
+            return profileImageDir(dataDir)
+        }
+        if (partition === 'original') {
+            return pixivOriginalPackDir(dataDir)
+        }
+        return pixivThumbPackDir(dataDir)
     }
 
     /**
@@ -478,20 +662,32 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @returns 命中的条目，未命中为 null
      */
     function locate(partition: PixivImagePartition, cacheKey: string): PixivImageCacheEntry | null {
-        for (const ext of PIXIV_IMAGE_PARTITION_EXTENSIONS[partition]) {
-            const name = `${cacheKey}.${ext}`
-            const path = join(partitionDir(partition), name)
-            try {
-                const info = statSync(path)
-                if (!info.isFile() || info.size <= 0) {
-                    continue
-                }
-                return { cacheKey, path, partition, ext, bytes: info.size, hit: true }
-            } catch {
-                // 该扩展名没有文件，继续试下一个
-            }
+        const item = probeProfileImage(packDirOf(partition), partition, cacheKey)
+        if (!item) {
+            return null
         }
-        return null
+        // 索引还在但 pack 被删/截断时不能报命中，否则响应会 404 而不是回源。
+        const packPath = profilePackPath(packDirOf(partition), partition)
+        try {
+            const packSize = statSync(packPath).size
+            if (item.offset + item.length > packSize) {
+                return null
+            }
+        } catch {
+            return null
+        }
+        return {
+            cacheKey,
+            path: packPath,
+            partition,
+            // 原图保留上游格式，扩展名只作展示；其余分区统一编码成 WebP。
+            ext: partition === 'original' ? 'bin' : 'webp',
+            bytes: item.bytes,
+            hit: true,
+            urlKey: partition + '/' + cacheKey,
+            width: item.width > 0 ? item.width : null,
+            height: item.height > 0 ? item.height : null,
+        }
     }
 
     /**
@@ -530,6 +726,9 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             ext: fileName.slice(fileName.lastIndexOf('.') + 1),
             bytes: data.length,
             hit: false,
+            urlKey: partition + '/' + fileName,
+            width: null,
+            height: null,
         }
     }
 
@@ -541,23 +740,43 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @param hit 是否命中已有文件
      * @returns 无
      */
-    function indexEntry(entry: PixivImageCacheEntry, url: string, hit: boolean): void {
+    function indexEntry(
+        entry: PixivImageCacheEntry,
+        url: string,
+        hit: boolean,
+        source: 'proxy' | 'profile' = isPackPartition(entry.partition) ? 'profile' : 'proxy',
+    ): void {
         const db = options.database
         if (!db) {
             return
         }
-        const now = Date.now()
+        const now = options.now ? options.now() : Date.now()
         db.prepare(
             `INSERT INTO pixiv_image_cache
-                (cache_key, url, partition, ext, bytes, fetched_at, last_access, source)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'proxy')
+                (cache_key, url, partition, ext, bytes, width, height, fetched_at,
+                 last_access, source)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(cache_key) DO UPDATE SET
                 url = excluded.url,
                 partition = excluded.partition,
                 ext = excluded.ext,
                 bytes = excluded.bytes,
-                last_access = excluded.last_access`,
-        ).run(entry.cacheKey, url, entry.partition, entry.ext, entry.bytes, now, now)
+                width = excluded.width,
+                height = excluded.height,
+                last_access = excluded.last_access,
+                source = excluded.source`,
+        ).run(
+            entry.cacheKey,
+            url,
+            entry.partition,
+            entry.ext,
+            entry.bytes,
+            entry.width,
+            entry.height,
+            now,
+            now,
+            source,
+        )
         if (hit) {
             db.prepare('UPDATE pixiv_image_cache SET last_access = ? WHERE cache_key = ?').run(
                 now,
@@ -574,6 +793,40 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      */
     function redactError(message: string): string {
         return message.replace(/[?&][^\s?&]+=[^\s&]*/g, '').slice(0, 200)
+    }
+
+    /**
+     * 判断异常是否来自下载超时。
+     *
+     * @param error 捕获到的异常
+     * @returns 超时为 true
+     */
+    function isTimeoutError(error: unknown): boolean {
+        if (!(error instanceof Error)) {
+            return false
+        }
+        return (
+            error.name === 'TimeoutError' ||
+            error.name === 'AbortError' ||
+            /aborted due to timeout|timed? ?out/i.test(error.message)
+        )
+    }
+
+    /**
+     * 把取图异常压成一行可展示的原因。
+     *
+     * 超时不把底层英文原样抛给界面：用户需要知道的是「等了多久」，而不是 undici 的
+     * 内部描述；其余失败仍然保留脱敏后的上游原因。
+     *
+     * @param error 捕获到的异常
+     * @param timeoutMs 本次下载的超时毫秒
+     * @returns 单行原因
+     */
+    function describeFetchFailure(error: unknown, timeoutMs: number): string {
+        if (isTimeoutError(error)) {
+            return `下载超时（${String(Math.round(timeoutMs / 1000))} 秒）`
+        }
+        return redactError(error instanceof Error ? error.message : '图片缓存失败')
     }
 
     /**
@@ -600,10 +853,14 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
     async function ensure(request: EnsurePixivImageOptions): Promise<PixivImageCacheEntry> {
         const url = normalizeUrl(request.url, suffixes)
         const partition = request.partition
+        const timeoutMs = fetchTimeoutMs(partition)
         const cacheKey = pixivImageCacheKey(url)
         const scope = request.scope ?? 'pixiv-image-cache'
         const probed = locate(partition, cacheKey)
         if (probed) {
+            if (isPackPartition(partition)) {
+                touchProfileImage(packDirOf(partition), partition, cacheKey)
+            }
             indexEntry(probed, url, true)
             return probed
         }
@@ -612,7 +869,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         }
         const quota = quotaOf(partition)
         // 单张上限不超过分区配额：配额更小时以配额为准，超限的图下来也要立刻被淘汰，白费流量。
-        const maxBytes = Math.min(request.maxBytes ?? DEFAULT_MAX_BYTES, quota)
+        const maxBytes = Math.min(request.maxBytes ?? maxBytesOf(partition), quota)
         if (request.maxBytes !== undefined && request.maxBytes >= quota) {
             // 单张就装不下时直接拒绝，不发请求。
             emit(scope, cacheKey, 'failed', null, '单张体积超过缓存配额')
@@ -622,49 +879,156 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         const fetcher = options.fetchImpl ?? pixivFetch()
         emit(scope, cacheKey, 'queued', null)
         emit(scope, cacheKey, 'resolving', null)
+        // 整屏缩略图同时回源会打满代理；排队后失败与成功都能尽快返回。
+        const releaseSlot = await acquireFetchSlot()
         try {
             emit(scope, cacheKey, 'fetching', null)
             // 用户配置的图床优先；未配置时只走官方 i.pximg.net。
             const headers = { ...pixivAppHeaders(), Referer: PIXIV_REFERER, ...request.headers }
             let response: Response | null = null
             let lastError: unknown = null
+            let lastUrl = url
             for (const candidate of pixivImageCandidates(url, options.imageHost?.() ?? '')) {
+                lastUrl = candidate
                 try {
-                    const attempt = await fetcher(candidate, { headers })
+                    const attempt = await fetcher(candidate, {
+                        headers,
+                        signal: AbortSignal.timeout(timeoutMs),
+                    })
                     if (attempt.ok) {
                         response = attempt
                         break
                     }
-                    lastError = new Error(`图片下载失败：HTTP ${String(attempt.status)}`)
+                    lastError = new Error(
+                        `图片下载失败：HTTP ${String(attempt.status)}（${partition} ${candidate}）`,
+                    )
                     await attempt.body?.cancel().catch(() => {})
+                    // 原图文件名可能不是 jpg：详情偶尔给出旧地址，按常见扩展名再试一次。
+                    if (attempt.status === 404 && partition === 'original') {
+                        for (const alternative of alternativeExtensions(candidate)) {
+                            lastUrl = alternative
+                            const retry = await fetcher(alternative, {
+                                headers,
+                                signal: AbortSignal.timeout(timeoutMs),
+                            })
+                            if (retry.ok) {
+                                response = retry
+                                break
+                            }
+                            lastError = new Error(
+                                `图片下载失败：HTTP ${String(retry.status)}（original ${alternative}）`,
+                            )
+                            await retry.body?.cancel().catch(() => {})
+                        }
+                        if (response) {
+                            break
+                        }
+                    }
                 } catch (error) {
                     lastError = error
                 }
             }
+            void lastUrl
             if (!response) {
                 throw lastError instanceof Error ? lastError : new Error('图片下载失败')
             }
-            const buffer = await readLimited(response, maxBytes)
+            let receivedBytes = 0
+            let totalBytes: number | null = null
+            let lastProgressAt = 0
+            let lastProgressValue = -1
+            const buffer = await readLimited(response, maxBytes, (received, total) => {
+                receivedBytes = received
+                totalBytes = total
+                const progress = total === null ? null : Math.min(1, received / total)
+                const at = now()
+                // 字节事件按时间与进度双阈值节流，避免大图每块都推一次事件。
+                if (
+                    at - lastProgressAt < 120 &&
+                    progress !== null &&
+                    Math.abs(progress - lastProgressValue) < 0.01
+                ) {
+                    return
+                }
+                lastProgressAt = at
+                if (progress !== null) {
+                    lastProgressValue = progress
+                }
+                emit(scope, cacheKey, 'fetching', progress, undefined, received, total)
+            })
             if (buffer.length === 0) {
                 throw new Error('图片响应为空')
             }
-            const ext = resolveExtension(response.headers.get('content-type') ?? '', partition)
-            const fileName = `${cacheKey}.${ext}`
+            // 先按响应类型做分区白名单校验：头像/封面也只接受真实图片类型。
+            resolveExtension(response.headers.get('content-type') ?? '', partition)
+            if (isPackPartition(partition)) {
+                // 头像/封面/缩略图统一进 pack：头像 128×128 居中裁剪，封面最大边 512，
+                // 缩略图按原始尺寸转 WebP 70；无法解码的上游字节按原样入库，保证可读。
+                let encoded: { data: Buffer; width: number; height: number }
+                let encodedExt = 'webp'
+                if (partition === 'original') {
+                    // 原图按上游字节原样入库，保留 PNG/JPEG 的完整质量。
+                    encoded = { data: buffer, width: 0, height: 0 }
+                    encodedExt = resolveExtension(
+                        response.headers.get('content-type') ?? '',
+                        partition,
+                    )
+                } else {
+                    try {
+                        encoded = await encodeProfileImage(partition, buffer)
+                    } catch {
+                        encoded = { data: buffer, width: 0, height: 0 }
+                        encodedExt = resolveExtension(
+                            response.headers.get('content-type') ?? '',
+                            partition,
+                        )
+                    }
+                }
+                if (encoded.data.length > quota) {
+                    throw new Error('资料图片编码后超过该分区缓存配额')
+                }
+                const profileDir = packDirOf(partition)
+                const item = putProfileImage({
+                    profileDir,
+                    kind: partition,
+                    key: cacheKey,
+                    data: encoded.data,
+                    width: encoded.width,
+                    height: encoded.height,
+                    fetchedAt: options.now ? options.now() : Date.now(),
+                })
+                const entry: PixivImageCacheEntry = {
+                    cacheKey,
+                    path: profilePackPath(profileDir, partition),
+                    partition,
+                    ext: encodedExt,
+                    bytes: item.bytes,
+                    hit: false,
+                    urlKey: partition + '/' + cacheKey,
+                    width: encoded.width,
+                    height: encoded.height,
+                }
+                indexEntry(entry, url, false, 'profile')
+                emit(scope, cacheKey, 'decoding', 1, undefined, receivedBytes, totalBytes)
+                enforceProfileQuota(profileDir, partition, quota)
+                emit(scope, cacheKey, 'done', 1, undefined, receivedBytes, totalBytes)
+                return entry
+            }
+            const fileName =
+                cacheKey +
+                '.' +
+                resolveExtension(response.headers.get('content-type') ?? '', partition)
             const entry = await writeAtomic(partition, fileName, buffer)
             indexEntry(entry, url, false)
-            emit(scope, cacheKey, 'decoding', 1)
+            emit(scope, cacheKey, 'decoding', 1, undefined, receivedBytes, totalBytes)
             evictPartition(partition, fileName)
-            emit(scope, cacheKey, 'done', 1)
+            emit(scope, cacheKey, 'done', 1, undefined, receivedBytes, totalBytes)
             return entry
         } catch (error) {
-            emit(
-                scope,
-                cacheKey,
-                'failed',
-                null,
-                redactError(error instanceof Error ? error.message : '图片缓存失败'),
-            )
-            throw error
+            const reason = describeFetchFailure(error, timeoutMs)
+            emit(scope, cacheKey, 'failed', null, reason)
+            throw new Error(reason)
+        } finally {
+            releaseSlot()
         }
     }
 
@@ -676,6 +1040,17 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @throws {Error} 文件已被淘汰或读取失败时抛出
      */
     async function read(entry: PixivImageCacheEntry): Promise<Buffer> {
+        if (isPackPartition(entry.partition)) {
+            const bytes = readProfileImage(
+                packDirOf(entry.partition),
+                entry.partition,
+                entry.cacheKey,
+            )
+            if (!bytes) {
+                throw new Error('头像/封面缓存不可读')
+            }
+            return bytes
+        }
         return readFile(entry.path)
     }
 
@@ -687,6 +1062,10 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
     function enforceQuota(): number {
         let removed = 0
         for (const partition of PIXIV_IMAGE_PARTITIONS) {
+            if (isPackPartition(partition)) {
+                removed += enforceProfileQuota(packDirOf(partition), partition, quotaOf(partition))
+                continue
+            }
             removed += evictPartition(partition)
         }
         return removed
@@ -700,6 +1079,22 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
     function stats(): PixivImagePartitionStats[] {
         const result: PixivImagePartitionStats[] = []
         for (const partition of PIXIV_IMAGE_PARTITIONS) {
+            if (isPackPartition(partition)) {
+                const profileStats = profilePackStats(packDirOf(partition), partition)
+                // 旧版本落成单文件的头像/封面可能还留在这两个目录，统计一并算进去。
+                const legacyFiles = listFiles(partition)
+                let legacyBytes = 0
+                for (const file of legacyFiles) {
+                    legacyBytes += file.bytes
+                }
+                result.push({
+                    partition,
+                    entries: profileStats.entries + legacyFiles.length,
+                    bytes: profileStats.bytes + legacyBytes,
+                    quotaBytes: quotaOf(partition),
+                })
+                continue
+            }
             const files = listFiles(partition)
             let bytes = 0
             for (const file of files) {
@@ -730,7 +1125,11 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             return 0
         }
         try {
-            unlinkSync(entry.path)
+            if (isPackPartition(partition)) {
+                removeProfileImages(packDirOf(partition), partition, [entry.cacheKey])
+            } else {
+                unlinkSync(entry.path)
+            }
             options.database
                 ?.prepare('DELETE FROM pixiv_image_cache WHERE cache_key = ?')
                 .run(entry.cacheKey)
@@ -749,10 +1148,21 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
     function clear(partitions: readonly PixivImagePartition[] = PIXIV_IMAGE_PARTITIONS): number {
         let removed = 0
         for (const partition of partitions) {
-            for (const file of listFiles(partition)) {
-                removed += file.bytes
+            if (isPackPartition(partition)) {
+                // 旧版本可能把头像/封面落成单文件，清理时一并删除目录。
+                for (const file of listFiles(partition)) {
+                    removed += file.bytes
+                }
+                rmSync(partitionDir(partition), { recursive: true, force: true })
+                const profileStats = profilePackStats(packDirOf(partition), partition)
+                removed += profileStats.bytes
+                clearProfilePack(packDirOf(partition), partition)
+            } else {
+                for (const file of listFiles(partition)) {
+                    removed += file.bytes
+                }
+                rmSync(partitionDir(partition), { recursive: true, force: true })
             }
-            rmSync(partitionDir(partition), { recursive: true, force: true })
             options.database
                 ?.prepare('DELETE FROM pixiv_image_cache WHERE partition = ?')
                 .run(partition)

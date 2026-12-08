@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import { extname, join, relative, resolve } from 'node:path'
 
 const repoRoot = resolve(import.meta.dirname, '..')
 const allowedTopLevelDirs = new Set([
@@ -9,6 +9,7 @@ const allowedTopLevelDirs = new Set([
     '.workbuddy',
     '.screenshots',
     '.trae',
+    '.qoder-input-images',
     '.git',
     '.github',
     '.vitepress',
@@ -21,6 +22,8 @@ const allowedTopLevelDirs = new Set([
     'scripts',
 ])
 const allowedTopLevelFiles = new Set([
+    // git worktree 的 .git 是指向主仓库的文本文件，克隆里则是目录。
+    '.git',
     '.editorconfig',
     '.gitattributes',
     '.gitignore',
@@ -51,6 +54,7 @@ const ignoredDirs = new Set([
     '.vitepress',
     '.workbuddy',
     '.screenshots',
+    '.qoder-input-images',
     'dist',
     'node_modules',
 ])
@@ -85,7 +89,7 @@ function scanTempFiles(directory: string): void {
             continue
         }
         if (statSync(fullPath).isFile() && tempExtensions.has(extname(fullPath).toLowerCase())) {
-            problems.push(`发现未清理的临时文件：${fullPath.replace(`${repoRoot}\\`, '')}`)
+            problems.push(`发现未清理的临时文件：${relative(repoRoot, fullPath)}`)
         }
     }
 }
@@ -112,9 +116,7 @@ function scanRuntimeArtifacts(directory: string): void {
             }
             const fullPath = join(directory, entry.name)
             if (entry.name === '.dev') {
-                problems.push(
-                    `源码目录内出现运行时数据目录：${fullPath.replace(`${repoRoot}\\`, '')}`,
-                )
+                problems.push(`源码目录内出现运行时数据目录：${relative(repoRoot, fullPath)}`)
                 continue
             }
             if (!generatedDirs.has(entry.name)) {
@@ -189,7 +191,7 @@ function checkWorkspaceLinks(): void {
             const right = treeSignature(copy).join('|')
             if (left !== right) {
                 warnings.push(
-                    `${linked.replace(`${repoRoot}\\`, '')} 是副本且已与 packages/${entry.name}/src 漂移`,
+                    `${relative(repoRoot, linked)} 是副本且已与 packages/${entry.name}/src 漂移`,
                 )
             }
         }

@@ -73,4 +73,29 @@ export function registerDialogIpc(context: MainIpcContext): void {
             : await dialog.showOpenDialog(options)
         return result.canceled ? null : (result.filePaths[0] ?? null)
     })
+
+    /** 选择多个文件：导入向导一次挑多个文件，去重后返回。 */
+    ipcMain.handle(windowIpcChannels.dialogPickFiles, async (event, payload: unknown) => {
+        if (!context.isTrustedSender(event)) {
+            throw new Error('Untrusted sender')
+        }
+        const parsed = windowIpcPayloads[windowIpcChannels.dialogPickFiles].safeParse(payload ?? {})
+        if (!parsed.success) {
+            throw new Error('文件过滤条件非法')
+        }
+        const extensions = sanitizeFileExtensions(parsed.data)
+        const window = context.windowFrom(event)
+        const options: Electron.OpenDialogOptions = {
+            title: 'Select files',
+            properties: ['openFile', 'multiSelections'],
+            ...(extensions.length > 0 ? { filters: [{ name: 'Files', extensions }] } : {}),
+        }
+        const result = window
+            ? await dialog.showOpenDialog(window, options)
+            : await dialog.showOpenDialog(options)
+        if (result.canceled) {
+            return []
+        }
+        return [...new Set(result.filePaths)]
+    })
 }

@@ -7,7 +7,7 @@ import type {
     PixivStatus,
     Settings,
 } from '@picturex/contracts'
-import { PxButton, PxDialog, PxInput, PxSelect, PxStatePanel, PxSwitch } from '@picturex/ui'
+import { PxButton, PxDialog, PxInput, PxSelect, PxStatePanel, PxSwitch } from '@xeonsky/app-ui'
 import { listAlbums } from '@picturex/renderer/lib/api/albums'
 import {
     getPixivStatus,
@@ -127,6 +127,9 @@ type PixivDownloadSettings = Pick<
     | 'pixivAutoDownloadBookmarked'
     | 'pixivShowR18'
     | 'pixivBlurSensitive'
+    | 'pixivHiddenTags'
+    | 'pixivHiddenAuthors'
+    | 'pixivHideAiWorks'
     | 'pixivImageHost'
 >
 
@@ -162,6 +165,9 @@ function pickDownload(settings: Settings): PixivDownloadSettings {
         pixivAutoDownloadBookmarked: settings.pixivAutoDownloadBookmarked,
         pixivShowR18: settings.pixivShowR18,
         pixivBlurSensitive: settings.pixivBlurSensitive,
+        pixivHiddenTags: settings.pixivHiddenTags,
+        pixivHiddenAuthors: settings.pixivHiddenAuthors,
+        pixivHideAiWorks: settings.pixivHideAiWorks,
         pixivImageHost: settings.pixivImageHost,
     }
 }
@@ -245,6 +251,51 @@ const blurSensitive = computed<boolean>({
     get: () => download.value?.pixivBlurSensitive ?? true,
     set: (value: boolean) => {
         applyDownloadPatch({ pixivBlurSensitive: value })
+    },
+})
+
+/**
+ * 把逗号/换行分隔的输入拆成去空、去重的列表。
+ *
+ * @param value 输入文本
+ * @returns 列表
+ */
+function splitList(value: string): string[] {
+    const seen = new Set<string>()
+    const items: string[] = []
+    for (const part of value.split(/[,，\n]/)) {
+        const text = part.trim()
+        const key = text.toLowerCase()
+        if (text.length === 0 || seen.has(key)) {
+            continue
+        }
+        seen.add(key)
+        items.push(text)
+    }
+    return items
+}
+
+/** 「屏蔽标签」输入：逗号分隔。 */
+const hiddenTagsText = computed<string>({
+    get: () => (download.value?.pixivHiddenTags ?? []).join(', '),
+    set: (value: string) => {
+        applyDownloadPatch({ pixivHiddenTags: splitList(value) })
+    },
+})
+
+/** 「屏蔽作者」输入：逗号分隔的上游作者 ID。 */
+const hiddenAuthorsText = computed<string>({
+    get: () => (download.value?.pixivHiddenAuthors ?? []).join(', '),
+    set: (value: string) => {
+        applyDownloadPatch({ pixivHiddenAuthors: splitList(value) })
+    },
+})
+
+/** 「隐藏 AI 作品」开关。 */
+const hideAiWorks = computed<boolean>({
+    get: () => download.value?.pixivHideAiWorks ?? false,
+    set: (value: boolean) => {
+        applyDownloadPatch({ pixivHideAiWorks: value })
     },
 })
 
@@ -686,12 +737,7 @@ watch(
         </PxDialog>
     </SettingsSection>
 
-    <SettingsSection
-        v-if="download"
-        :title="t('settings.pixivDownload')"
-        :hint="t('settings.pixivDownloadHint')"
-        wide
-    >
+    <SettingsSection v-if="download" :title="t('settings.pixivDownload')" wide>
         <p v-if="downloadError" class="pixiv__message pixiv__error" role="alert">
             {{ downloadError }}
         </p>
@@ -767,6 +813,41 @@ watch(
                 v-model="blurSensitive"
                 :disabled="downloadSaving"
                 :aria-label="t('settings.pixivBlurSensitive')"
+            />
+        </SettingsRow>
+
+        <SettingsRow
+            :label="t('settings.pixivHiddenTags')"
+            :hint="t('settings.pixivHiddenTagsHint')"
+        >
+            <SettingsTextField
+                v-model="hiddenTagsText"
+                :placeholder="t('settings.pixivHiddenTagsPlaceholder')"
+                :disabled="downloadSaving"
+                :max-width="360"
+            />
+        </SettingsRow>
+
+        <SettingsRow
+            :label="t('settings.pixivHiddenAuthors')"
+            :hint="t('settings.pixivHiddenAuthorsHint')"
+        >
+            <SettingsTextField
+                v-model="hiddenAuthorsText"
+                :placeholder="t('settings.pixivHiddenAuthorsPlaceholder')"
+                :disabled="downloadSaving"
+                :max-width="360"
+            />
+        </SettingsRow>
+
+        <SettingsRow
+            :label="t('settings.pixivHideAiWorks')"
+            :hint="t('settings.pixivHideAiWorksHint')"
+        >
+            <PxSwitch
+                v-model="hideAiWorks"
+                :disabled="downloadSaving"
+                :aria-label="t('settings.pixivHideAiWorks')"
             />
         </SettingsRow>
 

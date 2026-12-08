@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { buildPath, getAssetThumbnailRoute } from '@picturex/contracts'
-import type { PixivIllustDetail, PixivWorkDetail } from '@picturex/contracts'
+import type {
+    PixivComment,
+    PixivIllustDetail,
+    PixivOnlineWork,
+    PixivWorkDetail,
+} from '@picturex/contracts'
 import type { PixivImageUsage } from '@picturex/contracts'
 import type { PixivViewerQueueItem } from '../../lib/pixiv-viewer'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
-import { PxButton, PxIcon } from '@picturex/ui'
+import { PxButton, PxIcon, PxInput } from '@xeonsky/app-ui'
 import UgoiraPlayer from '../UgoiraPlayer.vue'
 import PixivAuthorCard from './PixivAuthorCard.vue'
 import { originalFromPixivThumbUrl, upgradePixivThumbUrl } from './pixiv-card'
@@ -18,14 +23,24 @@ import {
     cachedPixivImageUrl,
     forgetPixivImageFailure,
     loadPixivImageUrl,
+    pixivImageSpeed,
     subscribePixivImagePhase,
 } from './pixiv-images'
 import { usePixivThumb } from './use-pixiv-thumb'
 import { getAssetInfo } from '@picturex/renderer/lib/api/assets'
 import { createRequest, requestData } from '@picturex/renderer/lib/api/core'
-import { getPixivIllust, getPixivWork, setPixivBookmark } from '../../api/pixiv'
+import {
+    addPixivComment,
+    getPixivIllust,
+    getPixivWork,
+    listPixivComments,
+    listPixivRelated,
+    setPixivBookmark,
+} from '../../api/pixiv'
+import PixivAvatar from './PixivAvatar.vue'
+import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { t } from '@picturex/renderer/lib/i18n'
-import { formatDateTime } from '@picturex/renderer/lib/format'
+import { formatBytes, formatDateTime } from '@picturex/renderer/lib/format'
 import { clampKeybindingStepPx } from '@picturex/renderer/lib/keybinding-step'
 import { requestOpenAsset } from '@picturex/renderer/lib/navigation'
 import { requestOpenPixivAuthor } from '../../lib/pixiv-navigation'
@@ -99,6 +114,8 @@ const emit = defineEmits<{
     tag: [tag: string]
     /** 点击系列：请求打开系列页 */
     'open-series': [target: { id: string; title: string; authorId: string; authorName: string }]
+    /** 点击相关作品：请求在同一查看器里切换到该作品 */
+    'open-related': [work: PixivOnlineWork]
 }>()
 
 /** 本地页缩略图档位：2048 足够放大查看，又不至于像原图那样吃内存。 */
@@ -256,6 +273,144 @@ const seed = computed<{
 })
 /** 当前作品号：队列模式下取游标指向的那一件。 */
 const activeIllustId = computed<string>(() => activeItem.value?.illustId ?? props.illustId)
+
+/** 右侧抽屉里的相关作品；上游推荐失败时保持为空，不打扰浏览。 */
+const related = ref<PixivOnlineWork[]>([])
+/** 相关作品正在读取。 */
+const relatedLoading = ref(false)
+/** 已经请求过相关作品的作品号：抽屉反复开关不重复联网。 */
+let relatedLoadedFor = ''
+
+/** 当前作品的评论（第一页与已加载的后续页）。 */
+const comments = ref<PixivComment[]>([])
+/** 评论下一页游标；null 表示没有更多。 */
+const commentCursor = ref<string | null>(null)
+/** 评论首屏加载中。 */
+const commentLoading = ref(false)
+/** 评论翻页加载中。 */
+const commentMore = ref(false)
+/** 评论加载失败原因。 */
+const commentError = ref<string | null>(null)
+/** 评论输入框内容。 */
+const commentDraft = ref('')
+/** 评论发送中。 */
+const commentPosting = ref(false)
+/** 已经请求过评论的作品号。 */
+let commentsLoadedFor = ''
+
+/**
+ * 读取评论：首屏与翻页共用，失败只提示本区块。
+ *
+ * @param illustId 作品号
+ * @param more 是否追加下一页
+ * @returns 无
+ */
+async function loadComments(illustId: string, more = false): Promise<void> {
+    if (illustId === '') {
+        return
+    }
+    if (more) {
+        if (commentCursor.value === null || commentMore.value) {
+            return
+        }
+        commentMore.value = true
+    } else {
+        if (commentsLoadedFor === illustId) {
+            return
+        }
+        commentsLoadedFor = illustId
+        comments.value = []
+        commentCursor.value = null
+        commentLoading.value = true
+    }
+    commentError.value = null
+    try {
+        const page = await listPixivComments(illustId, {
+            limit: 20,
+            ...(more && commentCursor.value !== null ? { cursor: commentCursor.value } : {}),
+        })
+        if (activeIllustId.value !== illustId) {
+            return
+        }
+        comments.value = more ? [...comments.value, ...page.items] : page.items
+        commentCursor.value = page.nextCursor
+    } catch (caught) {
+        if (activeIllustId.value === illustId) {
+            commentError.value = describeIpcError(caught, t('pixiv.comments.failed'))
+        }
+    } finally {
+        if (activeIllustId.value === illustId) {
+            commentLoading.value = false
+            commentMore.value = false
+        }
+    }
+}
+
+/**
+ * 把评论时间格式化成可读文本；无法解析时原样返回。
+ *
+ * @param created ISO 时间串
+ * @returns 展示文本
+ */
+function commentTime(created: string): string {
+    const time = Date.parse(created)
+    return Number.isFinite(time) ? formatDateTime(time) : created
+}
+
+/**
+ * 发送评论：成功后清空输入框并重读第一页。
+ *
+ * @returns 无
+ */
+async function postComment(): Promise<void> {
+    const text = commentDraft.value.trim()
+    const illustId = activeIllustId.value
+    if (text === '' || illustId === '' || commentPosting.value) {
+        return
+    }
+    commentPosting.value = true
+    commentError.value = null
+    try {
+        await addPixivComment(illustId, text)
+        commentDraft.value = ''
+        commentsLoadedFor = ''
+        await loadComments(illustId)
+    } catch (caught) {
+        commentError.value = describeIpcError(caught, t('pixiv.comments.postFailed'))
+    } finally {
+        commentPosting.value = false
+    }
+}
+
+/**
+ * 读取当前作品的相关作品。
+ *
+ * 只在抽屉打开时请求；失败按「没有推荐」处理，界面不出现错误块。
+ *
+ * @param illustId 作品号
+ * @returns 无
+ */
+async function loadRelated(illustId: string): Promise<void> {
+    if (illustId === '' || relatedLoadedFor === illustId) {
+        return
+    }
+    relatedLoadedFor = illustId
+    relatedLoading.value = true
+    related.value = []
+    try {
+        const page = await listPixivRelated(illustId, { limit: 12 })
+        if (activeIllustId.value !== illustId) {
+            return
+        }
+        related.value = page.items
+    } catch {
+        // 未登录、限流或上游没有推荐：保持空列表即可。
+    } finally {
+        if (activeIllustId.value === illustId) {
+            relatedLoading.value = false
+        }
+    }
+}
 /** 作品标题。 */
 const title = computed<string>(
     () => detail.value?.title ?? online.value?.title ?? seed.value?.title ?? '',
@@ -504,7 +659,26 @@ function largeImageUrl(thumbUrl: string | null): string | null {
  * @param usage 缓存分区
  * @returns 已代理地址；失败时为 null
  */
+/** 当前正在下载的上游地址：进度环与速度跟随它，而不是网格缩略图。 */
+const activeLoadUrl = ref<string | null>(null)
+/** 当前下载速度（字节/秒）；只在实际收到字节后更新。 */
+const loadSpeed = ref<number | null>(null)
+/** 当前原图下载的真实进度（0..1）；长度未知时 null。 */
+const loadProgress = ref<number | null>(null)
+/** 速度轮询定时器：字节事件稀疏时也能平滑回落。 */
+let speedTimer: ReturnType<typeof setInterval> | undefined
+
+/**
+ * 刷新下载速度读数。
+ *
+ * @returns 无
+ */
+function updateLoadSpeed(): void {
+    loadSpeed.value = pixivImageSpeed(activeLoadUrl.value)
+}
+
 async function signedOrNull(raw: string, usage: PixivImageUsage): Promise<string | null> {
+    activeLoadUrl.value = raw
     const cached = cachedPixivImageUrl(raw)
     if (cached) {
         return cached
@@ -513,6 +687,8 @@ async function signedOrNull(raw: string, usage: PixivImageUsage): Promise<string
         if (event.phase === 'failed' && event.error) {
             imageError.value = event.error
         }
+        loadProgress.value = event.progress
+        updateLoadSpeed()
     })
     try {
         return await loadPixivImageUrl(raw, { usage })
@@ -558,10 +734,19 @@ const ringVisible = computed<boolean>(
 )
 /** 环的状态。 */
 const ringStatus = computed(() => pageThumb.status.value)
-/** 环的进度。 */
-const ringProgress = computed<number | null>(() =>
-    ringStatus.value === 'error' ? null : pageThumb.progress.value,
-)
+/** 环的进度：原图请求有真实字节进度时优先用它，其次才是缩略图阶段。 */
+const ringProgress = computed<number | null>(() => {
+    if (ringStatus.value === 'error') {
+        return null
+    }
+    return loadProgress.value ?? pageThumb.progress.value
+})
+/** 下载速度文案：优先跟当前原图请求，退回缩略图请求；缓存命中时不显示。 */
+const speedText = computed<string>(() => {
+    const speed = loadSpeed.value ?? pageThumb.speed.value
+    return speed === null || speed <= 0 ? '' : `${formatBytes(speed)}/s`
+})
+
 /** 完成淡出标记。 */
 const ringFading = computed<boolean>(() => ringStatus.value === 'success' && pageUrl.value !== null)
 
@@ -750,36 +935,34 @@ async function readOnlinePage(page: number): Promise<string | null> {
     if (cached) {
         return cached
     }
-    // 详情接口可能被限流或超时，但列表已经给了缩略图地址：先按 CDN 规则推导同页原图，
-    // 不必等详情返回。推导失败时再走详情，避免在线模式长期停在缩略图。
-    const derived = originalFromPixivThumbUrl(thumbSourceUrl(page))
-    if (derived) {
-        const direct = await signedOrNull(derived, 'original')
-        if (direct) {
-            remotePages.set(page, direct)
-            return direct
+    // 先走详情：详情里的原图地址带真实扩展名（png/webp 很常见），
+    // 按缩略图路径推导只会得到 jpg，遇到非 JPEG 作品必然 404 并拖慢首图。
+    const info = await ensureOnline(false, missingLocal)
+    const raw = info?.urls[page - 1] ?? null
+    if (raw) {
+        // 原图分区失败时再按缩略图分区取一次同一地址：分区配额或类型判定把它挡下来时，
+        // 至少还能拿到同样像素级的字节，而不是把画面留在网格缩略图上。
+        let signed = await signedOrNull(raw, 'original')
+        if (!signed) {
+            forgetPixivImageFailure(raw)
+            signed = await signedOrNull(raw, 'thumb')
+        }
+        if (signed) {
+            remotePages.set(page, signed)
+            return signed
         }
     }
-    const info = await ensureOnline(false, missingLocal)
-    const raw = info?.urls[page - 1]
-    if (!raw) {
+    // 详情不可用时才按 CDN 规则从缩略图推导，作为最后的兜底。
+    const derived = originalFromPixivThumbUrl(thumbSourceUrl(page))
+    if (!derived || derived === raw) {
         return null
     }
-    // 原图分区失败时再按缩略图分区取一次同一地址：分区配额或类型判定把它挡下来时，
-    // 至少还能拿到同样像素级的字节，而不是把画面留在网格缩略图上。
-    if (derived === raw) {
-        forgetPixivImageFailure(raw)
-    }
-    let signed = await signedOrNull(raw, 'original')
-    if (!signed) {
-        forgetPixivImageFailure(raw)
-        signed = await signedOrNull(raw, 'thumb')
-    }
-    if (!signed) {
+    const direct = await signedOrNull(derived, 'original')
+    if (!direct) {
         return null
     }
-    remotePages.set(page, signed)
-    return signed
+    remotePages.set(page, direct)
+    return direct
 }
 
 /**
@@ -823,7 +1006,7 @@ async function readLargePage(page: number): Promise<string | null> {
     if (!raw) {
         return null
     }
-    const signed = await signedOrNull(raw, 'cover')
+    const signed = await signedOrNull(raw, 'large')
     if (!signed) {
         return null
     }
@@ -894,6 +1077,9 @@ async function showPage(page: number): Promise<void> {
     imageLoaded.value = false
     failure.value = null
     imageError.value = null
+    loadProgress.value = null
+    loadSpeed.value = null
+    activeLoadUrl.value = null
     clearPageFailures(page)
     pageLoading.value = true
     try {
@@ -1532,12 +1718,35 @@ watch(
     },
 )
 
+// 抽屉打开或切到另一件作品时补一次相关作品；同一件作品只请求一次。
+watch(
+    () => [drawerOpen.value, activeIllustId.value] as const,
+    ([open, illustId]) => {
+        if (!open || illustId === '') {
+            return
+        }
+        void loadRelated(illustId)
+        void loadComments(illustId)
+    },
+    { immediate: true },
+)
+
 onMounted(() => {
     window.addEventListener('keydown', onKeydown)
+    // 下载速度只在真正下载时每 300ms 读一次采样，其余时间保持上一次读数。
+    speedTimer = setInterval(() => {
+        if (pageLoading.value) {
+            updateLoadSpeed()
+        }
+    }, 300)
 })
 
 onBeforeUnmount(() => {
     window.removeEventListener('keydown', onKeydown)
+    if (speedTimer !== undefined) {
+        clearInterval(speedTimer)
+        speedTimer = undefined
+    }
     disposeSurface()
     if (noticeTimer !== undefined) {
         window.clearTimeout(noticeTimer)
@@ -1659,18 +1868,21 @@ onBeforeUnmount(() => {
                 <!-- 等待期占位：可代理时画环形进度，否则显示文字。 -->
                 <span
                     v-else-if="pageLoading && ringVisible"
-                    class="pixiv-viewer__ring"
+                    class="pixiv-viewer__meter"
                     role="status"
                     :aria-label="t('common.loading')"
                 >
-                    <PixivThumbRing
-                        :status="ringStatus"
-                        :progress="ringProgress"
-                        :size="64"
-                        :fading="ringFading"
-                        :retry-label="t('pixiv.thumb.retry')"
-                        @retry="retry"
-                    />
+                    <span class="pixiv-viewer__ring">
+                        <PixivThumbRing
+                            :status="ringStatus"
+                            :progress="ringProgress"
+                            :size="64"
+                            :fading="ringFading"
+                            :retry-label="t('pixiv.thumb.retry')"
+                            @retry="retry"
+                        />
+                    </span>
+                    <span v-if="speedText" class="pixiv-viewer__speed">{{ speedText }}</span>
                 </span>
                 <span v-else-if="pageLoading" class="pixiv-viewer__status" role="status">
                     {{ queueLoading ? t('pixiv.viewer.queueLoading') : t('common.loading') }}
@@ -1874,6 +2086,95 @@ onBeforeUnmount(() => {
                     <p v-if="thumbOnly" class="pixiv-drawer__hint">
                         {{ t('pixiv.viewer.thumbOnly') }}
                     </p>
+                </ViewerDetailSection>
+
+                <!-- 相关作品：上游按标签与系列推荐，点击直接在同一查看器里切换。 -->
+                <ViewerDetailSection
+                    v-if="relatedLoading || related.length > 0"
+                    media
+                    :title="t('pixiv.related.title')"
+                >
+                    <p v-if="relatedLoading" class="pixiv-drawer__hint">
+                        {{ t('common.loading') }}
+                    </p>
+                    <div v-else class="pixiv-drawer__related">
+                        <button
+                            v-for="item in related"
+                            :key="item.illustId"
+                            type="button"
+                            class="pixiv-drawer__related-item"
+                            :title="item.title"
+                            @click="emit('open-related', item)"
+                        >
+                            <span class="pixiv-drawer__related-thumb">
+                                <PixivRemoteThumb
+                                    :remote-url="item.thumbUrl"
+                                    usage="thumb"
+                                    eager
+                                    :show-ring="false"
+                                />
+                            </span>
+                            <span class="pixiv-drawer__related-name">{{ item.title }}</span>
+                        </button>
+                    </div>
+                </ViewerDetailSection>
+
+                <!-- 评论：首屏 20 条，可继续翻页；输入框直接发送顶层评论。 -->
+                <ViewerDetailSection media :title="t('pixiv.comments.title')">
+                    <p v-if="commentLoading" class="pixiv-drawer__hint">
+                        {{ t('common.loading') }}
+                    </p>
+                    <p v-else-if="commentError" class="pixiv-drawer__hint" role="alert">
+                        {{ commentError }}
+                    </p>
+                    <ul v-else-if="comments.length > 0" class="pixiv-drawer__comments">
+                        <li v-for="item in comments" :key="item.id" class="pixiv-drawer__comment">
+                            <span class="pixiv-drawer__comment-avatar">
+                                <PixivAvatar
+                                    :url="item.avatarUrl"
+                                    :name="item.userName"
+                                    fallback-class="pixiv-drawer__comment-initial"
+                                />
+                            </span>
+                            <div class="pixiv-drawer__comment-body">
+                                <span class="pixiv-drawer__comment-head">
+                                    <span class="pixiv-drawer__comment-name">{{
+                                        item.userName
+                                    }}</span>
+                                    <time v-if="item.created" class="pixiv-drawer__comment-time">
+                                        {{ commentTime(item.created) }}
+                                    </time>
+                                </span>
+                                <p class="pixiv-drawer__comment-text">{{ item.content }}</p>
+                            </div>
+                        </li>
+                    </ul>
+                    <p v-else class="pixiv-drawer__hint">{{ t('pixiv.comments.empty') }}</p>
+                    <div v-if="commentCursor !== null" class="pixiv-drawer__actions">
+                        <PxButton
+                            size="small"
+                            type="text"
+                            :loading="commentMore"
+                            @click="loadComments(activeIllustId, true)"
+                        >
+                            {{ t('pixiv.comments.more') }}
+                        </PxButton>
+                    </div>
+                    <div class="pixiv-drawer__composer">
+                        <PxInput
+                            v-model="commentDraft"
+                            :placeholder="t('pixiv.comments.placeholder')"
+                            @keydown.enter="postComment"
+                        />
+                        <PxButton
+                            size="small"
+                            :loading="commentPosting"
+                            :disabled="commentDraft.trim() === ''"
+                            @click="postComment"
+                        >
+                            {{ t('pixiv.comments.send') }}
+                        </PxButton>
+                    </div>
                 </ViewerDetailSection>
 
                 <div class="pixiv-drawer__section">
@@ -2094,6 +2395,20 @@ onBeforeUnmount(() => {
     display: block;
     width: 64px;
     height: 64px;
+}
+
+/* 等待期进度：环与实时下载速度纵向排列。 */
+.pixiv-viewer__meter {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--px-space-4);
+}
+
+.pixiv-viewer__speed {
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+    font-variant-numeric: tabular-nums;
 }
 
 /* 换作品时的占位：一块极轻的呼吸骨架，避免整屏黑一下。 */
@@ -2400,6 +2715,131 @@ html[data-visuals='performance']
     border-color: var(--px-color-media-line);
     color: var(--px-color-media-ink-1);
     font-variant-numeric: tabular-nums;
+}
+
+/* 相关作品：三列小卡，封面固定 3:4，标题两行截断。 */
+.pixiv-drawer__related {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--px-space-8);
+}
+
+.pixiv-drawer__related-item {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-space-4);
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+}
+
+.pixiv-drawer__related-thumb {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    overflow: hidden;
+    border-radius: var(--px-radius-8);
+    background: var(--px-color-media-fill);
+}
+
+.pixiv-drawer__related-item:hover .pixiv-drawer__related-thumb {
+    outline: 1px solid var(--px-color-brand);
+}
+
+.pixiv-drawer__related-name {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-tight);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+/* 评论：头像 28px 固定，正文可换行。 */
+.pixiv-drawer__comments {
+    display: flex;
+    margin: 0;
+    padding: 0;
+    flex-direction: column;
+    gap: var(--px-space-12);
+    list-style: none;
+}
+
+.pixiv-drawer__comment {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--px-space-8);
+}
+
+.pixiv-drawer__comment-avatar {
+    position: relative;
+    display: block;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+    overflow: hidden;
+    border-radius: var(--px-radius-full);
+    background: var(--px-color-media-fill);
+}
+
+.pixiv-drawer__comment-initial {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+}
+
+.pixiv-drawer__comment-body {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: var(--px-space-2);
+}
+
+.pixiv-drawer__comment-head {
+    display: flex;
+    align-items: baseline;
+    gap: var(--px-space-8);
+}
+
+.pixiv-drawer__comment-name {
+    overflow: hidden;
+    color: var(--px-color-media-ink-1);
+    font-size: var(--px-font-size-12);
+    font-weight: var(--px-font-weight-medium);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pixiv-drawer__comment-time {
+    flex: 0 0 auto;
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-11);
+}
+
+.pixiv-drawer__comment-text {
+    margin: 0;
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+    overflow-wrap: anywhere;
+}
+
+.pixiv-drawer__composer {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    margin-top: var(--px-space-8);
 }
 
 .pixiv-drawer__tags {

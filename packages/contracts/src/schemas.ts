@@ -177,6 +177,9 @@ export const inferenceEngineSchema = z.enum(['auto', 'cpu', 'dml'])
 /** 代理模式。 */
 export const proxyModeSchema = z.enum(['system', 'global', 'none'])
 
+/** 代理协议：三段式配置的协议段，支持 HTTP、HTTPS 与 SOCKS5。 */
+export const proxyProtocolSchema = z.enum(['http', 'https', 'socks5'])
+
 /** 代理作用范围。 */
 export const proxyScopeSchema = z.enum(['all', 'modules'])
 
@@ -431,7 +434,12 @@ export const settingsSchema = z.object({
     inferenceDevice: z.string().min(1).default('auto'),
     hfMirrorMode: hfMirrorModeSchema.default('mirror'),
     proxyMode: proxyModeSchema.default('system'),
-    proxyUrl: z.string().default(''),
+    /** 代理协议（三段式：协议 + 地址 + 端口）。 */
+    proxyProtocol: proxyProtocolSchema.default('http'),
+    /** 代理地址；为空表示未配置。 */
+    proxyHost: z.string().default('127.0.0.1'),
+    /** 代理端口。 */
+    proxyPort: z.number().int().min(1).max(65535).default(10808),
     proxyScope: proxyScopeSchema.default('all'),
     proxyModules: proxyModulesSchema.default({
         models: true,
@@ -469,12 +477,27 @@ export const settingsSchema = z.object({
      */
     pixivEnabled: z.boolean().default(false),
     /**
+     * 是否允许安装第三方插件。
+     *
+     * 外部插件与宿主同进程运行，权限声明只是能力清单而非沙箱；
+     * 默认关闭，需要用户在设置里显式开启后才能安装。
+     */
+    externalPluginsEnabled: z.boolean().default(false),
+    /**
      * 独立查看器：开启后注册图片/视频的文件关联（非默认打开方式）。
      */
     standaloneViewerEnabled: z.boolean().default(false),
     /** 是否在本地作品列表里显示 R-18 / R-18G 作品（默认显示，可在设置里关闭） */
+    /** 更新通道：stable 只看正式版，prerelease 同时接受 rc/beta */
+    updateChannel: z.enum(['stable', 'prerelease']).default('stable'),
     pixivShowR18: z.boolean().default(true),
     pixivBlurSensitive: z.boolean().default(true),
+    /** 屏蔽标签：在线列表里命中任一标签的作品直接不显示（大小写不敏感） */
+    pixivHiddenTags: z.array(z.string().trim().min(1)).default([]),
+    /** 屏蔽作者：按上游作者 ID 屏蔽 */
+    pixivHiddenAuthors: z.array(z.string().trim().min(1)).default([]),
+    /** 是否隐藏 AI 生成作品（上游 illust_ai_type = 2） */
+    pixivHideAiWorks: z.boolean().default(false),
     /** AI 索引方式：零样本 CLIP 或生成式 ViT-GPT2 */
     taggingMode: z.enum(['zero-shot', 'generative']).default('zero-shot'),
     /** 导入完成后自动排队建立索引（标签与向量） */
@@ -917,10 +940,10 @@ export const vectorIndexStatusSchema = z.object({
     total: z.number().int().nonnegative(),
     /** 模型升级导致的过期向量数量 */
     stale: z.number().int().nonnegative(),
-    /** 相册根缓存概况，未导出时为 null */
+    /** 相册向量库缓存概况，未导出时为 null */
     cache: z
         .object({
-            blocks: z.number().int().nonnegative(),
+            vectors: z.number().int().nonnegative(),
             bytes: z.number().int().nonnegative(),
             exportedAt: z.number().int().nonnegative(),
         })
@@ -1091,7 +1114,7 @@ export const pixivLibrarySyncSchema = z.object({
 })
 
 /** Pixiv 图片用途：决定缓存分区、体积上限与是否允许落「原图」分区。 */
-export const pixivImageUsageSchema = z.enum(['thumb', 'avatar', 'cover', 'original'])
+export const pixivImageUsageSchema = z.enum(['thumb', 'large', 'avatar', 'cover', 'original'])
 
 /** Pixiv 图片代理请求。 */
 export const pixivImageBodySchema = z.object({
@@ -1101,6 +1124,8 @@ export const pixivImageBodySchema = z.object({
     usage: pixivImageUsageSchema.default('thumb'),
     /** 跳过全部缓存强制重取，仅调试与「重新加载」使用 */
     refresh: z.boolean().default(false),
+    /** 请求方生成的单图作用域；用于把进度事件精确关联到某次加载 */
+    scope: z.string().min(1).max(128).optional(),
 })
 
 /** Pixiv 图片代理结果。 */
@@ -1222,8 +1247,18 @@ export const pixivMeSchema = z.object({
     account: z.string().default(''),
     /** 头像原始地址；渲染层必须经 /pixiv/image 代理，未返回时为 null */
     avatarUrl: z.string().nullable().default(null),
+    /** 已落盘头像的 pxcache 签名地址（profile/avatar pack）；没有缓存时 null */
+    avatarLocalUrl: z.string().nullable().default(null),
+    /** 个人主页封面原始地址；渲染层须经代理，未返回时为 null */
+    coverUrl: z.string().nullable().default(null),
+    /** 已落盘封面的 pxcache 签名地址；没有缓存时 null */
+    coverLocalUrl: z.string().nullable().default(null),
     /** 上游公开作品总数 */
     totalWorks: z.number().int().nonnegative().default(0),
+    /** 关注的人数；上游未返回时为 null */
+    followingCount: z.number().int().nonnegative().nullable().default(null),
+    /** 粉丝数；上游未返回时为 null */
+    followerCount: z.number().int().nonnegative().nullable().default(null),
 })
 
 /** Ugoira 元数据。 */
@@ -1375,6 +1410,7 @@ export const modelSourceTestSchema = z.object({
     current: z.string().min(1),
 })
 
+/** 模型清单响应。 */
 export const modelListSchema = z.object({
     root: z.string(),
     items: z.array(modelStatusSchema),
@@ -1524,6 +1560,8 @@ export const setPixivWorkTagsBodySchema = z.object({
 export const pixivCachePartitionSchema = z.enum([
     /** 列表与查看器使用的方形、中图缩略图 */
     'thumb',
+    /** 查看器 1200px 大图 */
+    'large',
     /** 作者头像 */
     'avatar',
     /** 作者封面与标签推荐图 */
@@ -1675,8 +1713,15 @@ export const pixivWorkPageEntrySchema = z.object({
     albumId: albumIdSchema.nullable(),
     /** 该页关联资产的全局资产 ID；未关联时为 null */
     assetId: assetIdSchema.nullable(),
-    /** 该页可用的缩略图地址（优先分页原图地址，回退作品方形缩略图），未联网 */
+    /** 该页可用的缩略图地址（优先分页原图地址，回退该页方形缩略图），未联网 */
     thumbUrl: z.string().nullable(),
+    /**
+     * 该页对应的上游方形/中等缩略图地址。
+     *
+     * 分页原图缺失时按作品封面里的 `_p0_` 改写成 `_p{i}_` 得到，
+     * 供本地图片 404 或未下载时回退远程代理；没有可用地址时为 null。
+     */
+    remoteThumbUrl: z.string().nullable().default(null),
 })
 
 /** Pixiv 作品详情：列表项字段 + 每页本地映射。 */
@@ -1708,8 +1753,15 @@ export const pixivAuthorSummarySchema = z.object({
     localPages: z.number().int().nonnegative(),
     /** 该作者作品在本机关联的资产数量 */
     assetCount: z.number().int().nonnegative(),
-    /** 作者封面：最近抓取作品的方形缩略图地址，没有可用地址时为 null */
+    /** 作者封面：最近抓取作品的方形缩略图地址（本地签名或上游地址），没有可用地址时为 null */
     coverThumbUrl: z.string().nullable(),
+    /**
+     * 作者封面的上游地址。
+     *
+     * 与 coverThumbUrl 成对返回：本地封面 404 或缓存被回收时可直接代理这张，
+     * 避免作者页背景图没有兜底而空白。
+     */
+    coverRemoteUrl: z.string().nullable().default(null),
     /** 资料是否已从上游补全：有作者 ID、译名或头像任一即 true，前端不必逐条推断 */
     complete: z.boolean().default(false),
 })
@@ -1849,6 +1901,8 @@ export const pixivAuthorDetailSchema = pixivAuthorProfileSchema.extend({
     assetCount: z.number().int().nonnegative(),
     /** 作者封面：最近抓取作品的方形缩略图签名地址；没有本地资产时为 null */
     coverThumbUrl: z.string().nullable(),
+    /** 作者封面的上游地址，用于本地封面失效时回退 */
+    coverRemoteUrl: z.string().nullable().default(null),
     /** 资料是否已补全（fetchedAt > 0 即视为可展示） */
     complete: z.boolean(),
 })
@@ -1875,10 +1929,102 @@ export const pixivUserPageSchema = z.object({
     nextCursor: z.string().nullable(),
 })
 
+/** Pixiv 评论。 */
+export const pixivCommentSchema = z.object({
+    /** 评论 ID */
+    id: z.string(),
+    /** 评论正文（纯文本，已解码 HTML 实体） */
+    content: z.string(),
+    /** 评论者 ID */
+    userId: z.string(),
+    /** 评论者昵称 */
+    userName: z.string(),
+    /** 评论者头像地址；上游未返回时 null */
+    avatarUrl: z.string().nullable().default(null),
+    /** 父评论 ID；顶层评论为 null */
+    parentCommentId: z.string().nullable().default(null),
+    /** 发表时间（ISO 8601） */
+    created: z.string().default(''),
+    /** 是否有回复 */
+    hasReplies: z.boolean().default(false),
+})
+
+/** 评论分页。 */
+export const pixivCommentPageSchema = z.object({
+    /** 当页评论 */
+    items: z.array(pixivCommentSchema),
+    /** 下一页游标；无更多时为 null */
+    nextCursor: z.string().nullable(),
+})
+
+/** 发表评论请求。 */
+export const pixivCommentAddBodySchema = z.object({
+    /** 评论正文，上游上限 140 字 */
+    comment: z.string().trim().min(1).max(140),
+    /** 回复的父评论 ID；顶层评论省略 */
+    parentCommentId: z.string().optional(),
+})
+
+/** 发表评论结果。 */
+export const pixivCommentAddResultSchema = z.object({
+    /** 新评论 ID */
+    id: z.string(),
+    /** 发表时间（ISO 8601）；上游未返回时为空串 */
+    created: z.string().default(''),
+})
+
+/** 特辑条目。 */
+export const pixivSpotlightSchema = z.object({
+    /** 特辑 ID */
+    id: z.string(),
+    /** 标题 */
+    title: z.string(),
+    /** 封面缩略图地址 */
+    thumbnail: z.string().nullable().default(null),
+    /** 上游文章地址 */
+    articleUrl: z.string(),
+    /** 发布日期（ISO 8601） */
+    publishDate: z.string().default(''),
+})
+
+/** 特辑分页。 */
+export const pixivSpotlightPageSchema = z.object({
+    /** 当页特辑 */
+    items: z.array(pixivSpotlightSchema),
+    /** 下一页游标；无更多时为 null */
+    nextCursor: z.string().nullable(),
+})
+
+/** 用户搜索查询。 */
+export const pixivUserSearchQuerySchema = z.object({
+    /** 搜索词 */
+    word: z.string().trim().min(1).max(120),
+    /** 单页数量 */
+    limit: z.coerce.number().int().min(1).max(60).default(30),
+    /** 上游 offset 游标 */
+    cursor: z.string().optional(),
+})
+
+/** 收藏标签条目。 */
+export const pixivBookmarkTagSchema = z.object({
+    /** 标签名 */
+    name: z.string(),
+    /** 该标签下的收藏数 */
+    count: z.number().int().nonnegative().default(0),
+})
+
+/** 收藏标签列表。 */
+export const pixivBookmarkTagsSchema = z.object({
+    /** 标签条目 */
+    items: z.array(pixivBookmarkTagSchema),
+})
+
 /** Pixiv 收藏列表查询。 */
 export const pixivMeBookmarksQuerySchema = z.object({
     /** 收藏可见性 */
     restrict: z.enum(['public', 'private']).default('public'),
+    /** 收藏标签筛选；省略表示全部 */
+    tag: z.string().trim().min(1).max(120).optional(),
     /** 偏移游标 */
     cursor: z.string().optional(),
     /** 单页数量 */
@@ -1967,10 +2113,38 @@ export const pixivOnlineWorksQuerySchema = z.object({
  */
 export const pixivFeedKindSchema = z.enum(['recommend', 'follow', 'ranking', 'new'])
 
+/**
+ * 排行榜模式。
+ *
+ * 与上游 `/v1/illust/ranking` 的 mode 参数一一对应；仅在 `kind=ranking` 时生效。
+ * R-18 相关的模式仍受 `pixiv.showR18` 控制，关闭时结果为空而不是报错。
+ */
+export const pixivRankingModeSchema = z.enum([
+    'day',
+    'day_male',
+    'day_female',
+    'week_original',
+    'week_rookie',
+    'week',
+    'month',
+    'day_ai',
+    'day_r18_ai',
+    'day_r18',
+    'week_r18',
+    'week_r18g',
+])
+
 /** 在线推荐流查询。 */
 export const pixivFeedQuerySchema = z.object({
     /** 流来源，默认推荐 */
     kind: pixivFeedKindSchema.default('recommend'),
+    /** 排行榜模式，仅 kind=ranking 时生效 */
+    mode: pixivRankingModeSchema.default('day'),
+    /** 排行榜日期（YYYY-MM-DD），仅 kind=ranking 时生效；省略表示当日 */
+    date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/, '日期必须是 YYYY-MM-DD')
+        .optional(),
     /** 每批条数，默认 30，最大 60 */
     limit: z.coerce.number().int().min(1).max(60).default(30),
     /** 上游 offset 游标 */
@@ -1980,11 +2154,30 @@ export const pixivFeedQuerySchema = z.object({
 /**
  * 在线搜索排序。
  *
- * - new：由新到旧，默认
- * - popular：按人气
- * - related：按相关度
+ * - new：由新到旧，默认（上游 date_desc）
+ * - old：由旧到新（date_asc）
+ * - popular：综合人气（popular_desc）
+ * - popular_male：男性向人气（popular_male_desc）
+ * - popular_female：女性向人气（popular_female_desc）
+ * - related：按相关度，不传排序参数
  */
-export const pixivSearchSortSchema = z.enum(['new', 'popular', 'related'])
+export const pixivSearchSortSchema = z.enum([
+    'new',
+    'old',
+    'popular',
+    'popular_male',
+    'popular_female',
+    'related',
+])
+
+/**
+ * 在线搜索对象。
+ *
+ * - tags：部分匹配标签，默认
+ * - exact_tags：完整匹配标签
+ * - title_and_caption：标题与说明
+ */
+export const pixivSearchTargetSchema = z.enum(['tags', 'exact_tags', 'title_and_caption'])
 
 /** 在线作品搜索查询。 */
 export const pixivSearchQuerySchema = z.object({
@@ -1992,10 +2185,38 @@ export const pixivSearchQuerySchema = z.object({
     word: z.string().trim().min(1).max(200),
     /** 排序方式，默认由新到旧 */
     sort: pixivSearchSortSchema.default('new'),
+    /** 搜索对象，默认部分匹配标签 */
+    target: pixivSearchTargetSchema.default('tags'),
     /** 每批条数，默认 30，最大 60 */
     limit: z.coerce.number().int().min(1).max(60).default(30),
     /** 上游 offset 游标 */
     cursor: z.string().optional(),
+})
+
+/** 搜索联想查询。 */
+export const pixivSearchSuggestQuerySchema = z.object({
+    /** 输入中的关键词 */
+    word: z.string().trim().min(1).max(200),
+})
+
+/** 搜索联想结果：上游给出的候选词，按相关度排序。 */
+export const pixivSearchSuggestSchema = z.object({
+    /** 候选词 */
+    words: z.array(z.string()),
+})
+
+/** 热门标签条目。 */
+export const pixivTrendingTagSchema = z.object({
+    /** 标签原文 */
+    tag: z.string(),
+    /** 译名；上游没有译名时为空串 */
+    translatedName: z.string(),
+})
+
+/** 热门标签列表。 */
+export const pixivTrendingTagsSchema = z.object({
+    /** 标签条目 */
+    items: z.array(pixivTrendingTagSchema),
 })
 
 /** 资料补全请求。 */
@@ -2433,10 +2654,27 @@ export const exportLogsResultSchema = z.object({
     bytes: z.number().int().nonnegative(),
 })
 
+/** 导入源类型：单个文件或目录。 */
+export const importSourceKindSchema = z.enum(['file', 'folder'])
+
+/** 导入源类型。 */
+export type ImportSourceKind = z.infer<typeof importSourceKindSchema>
+
+/** 一个导入源：路径与类型。 */
+export interface ImportSource {
+    /** 绝对路径 */
+    readonly path: string
+    /** 文件或目录 */
+    readonly kind: ImportSourceKind
+}
+
 /** 导入选项：重复处理与导入后自动打标签。 */
 export const importOptionsSchema = z.object({
-    /** 内容重复时的处理方式：skip 跳过（默认），rename 另存为带序号的新文件 */
-    onDuplicate: z.enum(['skip', 'rename']).default('skip'),
+    /**
+     * 重复处理方式：auto 自动（默认，内容重复只留一份并优先保留原件、同名冲突追加 `_1`）、
+     * overwrite 覆盖、skip 跳过后来者、coexist 全部保留并追加 `(1)(2)`。
+     */
+    onDuplicate: z.enum(['auto', 'overwrite', 'skip', 'coexist']).default('auto'),
     /** 导入成功后追加的标签 ID；跳过与失败的条目不处理 */
     autoTagIds: z.array(z.string().min(1).max(64)).max(20).optional(),
 })
@@ -2446,8 +2684,8 @@ export const startImportBodySchema = z.object({
     albumId: albumIdSchema,
     /** 主源，可以是目录或单个媒体文件 */
     sourceRoot: z.string().min(1),
-    /** 额外的源（文件或目录），用于一次拖入多个不相邻对象时只建一个任务 */
-    sources: z.array(z.string().min(1)).max(200).optional(),
+    /** 额外的源（文件或目录），用于一次拖入多个不相邻对象时只建一个任务；上限放宽以支持批量导入 */
+    sources: z.array(z.string().min(1)).max(10000).optional(),
     /** 导入选项；省略时按全部默认值处理 */
     options: importOptionsSchema.optional(),
 })
@@ -2457,7 +2695,7 @@ export const importPreviewBodySchema = z.object({
     albumId: albumIdSchema,
     sourceRoot: z.string().min(1),
     /** 额外的源，与启动导入保持一致 */
-    sources: z.array(z.string().min(1)).max(50).optional(),
+    sources: z.array(z.string().min(1)).max(10000).optional(),
 })
 
 /** 导入预览结果：导入前让用户知道会新增多少、有多少重复。 */
@@ -2777,6 +3015,8 @@ export type PurgeThumbnailsResult = z.infer<typeof purgeThumbnailsResultSchema>
 
 /** 系统信息类型。 */
 export type SystemInfo = z.infer<typeof systemInfoSchema>
+
+/** 调试接口状态类型。 */
 export type DebugApiStatus = z.infer<typeof debugApiStatusSchema>
 
 /** 存储与缓存信息类型。 */
@@ -2784,7 +3024,11 @@ export type StorageInfo = z.infer<typeof storageInfoSchema>
 
 /** 清理缓存结果类型。 */
 export type ClearCacheResult = z.infer<typeof clearCacheResultSchema>
+
+/** 清理缓存范围类型。 */
 export type ClearCacheScope = z.infer<typeof clearCacheScopeSchema>
+
+/** 清理缓存请求类型。 */
 export type ClearCacheBody = z.infer<typeof clearCacheBodySchema>
 
 /** Pixiv 插画类型。 */
@@ -2843,8 +3087,14 @@ export type PixivStatus = z.infer<typeof pixivStatusSchema>
 
 /** Pixiv 登录请求类型。 */
 export type PixivLoginBody = z.infer<typeof pixivLoginBodySchema>
+
+/** Pixiv 连接方式类型。 */
 export type PixivConnectionMode = z.infer<typeof pixivConnectionModeSchema>
+
+/** Pixiv 连接设置请求类型。 */
 export type PixivConnectionBody = z.infer<typeof pixivConnectionBodySchema>
+
+/** Pixiv 连接测试结果类型。 */
 export type PixivConnectionTest = z.infer<typeof pixivConnectionTestSchema>
 
 /** Pixiv 同步请求类型。 */
@@ -2909,6 +3159,21 @@ export type PixivOnlineWorkPage = z.infer<typeof pixivOnlineWorkPageSchema>
 
 /** Pixiv 用户简要信息类型。 */
 export type PixivUserBrief = z.infer<typeof pixivUserBriefSchema>
+
+/** Pixiv 评论类型。 */
+export type PixivComment = z.infer<typeof pixivCommentSchema>
+
+/** Pixiv 评论分页类型。 */
+export type PixivCommentPage = z.infer<typeof pixivCommentPageSchema>
+
+/** Pixiv 特辑类型。 */
+export type PixivSpotlight = z.infer<typeof pixivSpotlightSchema>
+
+/** Pixiv 特辑分页类型。 */
+export type PixivSpotlightPage = z.infer<typeof pixivSpotlightPageSchema>
+
+/** Pixiv 收藏标签类型。 */
+export type PixivBookmarkTag = z.infer<typeof pixivBookmarkTagSchema>
 
 /** Pixiv 用户分页类型。 */
 export type PixivUserPage = z.infer<typeof pixivUserPageSchema>
@@ -3014,6 +3279,15 @@ export type PixivFeedKind = z.infer<typeof pixivFeedKindSchema>
 
 /** 在线搜索排序类型。 */
 export type PixivSearchSort = z.infer<typeof pixivSearchSortSchema>
+
+/** 在线搜索对象类型。 */
+export type PixivSearchTarget = z.infer<typeof pixivSearchTargetSchema>
+
+/** 排行榜模式类型。 */
+export type PixivRankingMode = z.infer<typeof pixivRankingModeSchema>
+
+/** 热门标签条目类型。 */
+export type PixivTrendingTag = z.infer<typeof pixivTrendingTagSchema>
 
 /** 在线作品搜索查询类型。 */
 export type PixivSearchQuery = z.infer<typeof pixivSearchQuerySchema>

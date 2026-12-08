@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 
 const repoRoot = resolve(import.meta.dirname, '..')
-const tokensPath = join(repoRoot, 'packages', 'ui', 'src', 'tokens.css')
+const tokensPath = join(repoRoot, 'packages', 'app-ui', 'src', 'tokens.css')
 const css = readFileSync(tokensPath, 'utf8')
 const required = [
     '--px-color-brand',
@@ -61,7 +61,8 @@ const sourceTokens = definitions(css)
 const usageRoots = [
     join(repoRoot, 'apps', 'web', 'src'),
     join(repoRoot, 'packages', 'renderer', 'src'),
-    join(repoRoot, 'packages', 'ui', 'src'),
+    join(repoRoot, 'packages', 'app-ui', 'src'),
+    join(repoRoot, 'packages', 'app-shell', 'src'),
     join(repoRoot, 'packages', 'plugin-pixiv', 'src', 'renderer'),
     join(repoRoot, 'packages', 'plugin-viewer', 'src', 'renderer'),
 ]

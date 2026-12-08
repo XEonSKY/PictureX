@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
 import { app, BrowserWindow, ipcMain, session, shell } from 'electron'
-import { windowIpcChannels } from '@picturex/contracts'
+import { buildProxyUrl, windowIpcChannels } from '@picturex/contracts'
 import type { NetworkSettings } from '@picturex/contracts'
 
 /**
@@ -23,6 +23,14 @@ export interface PixivAuthHost {
      * @returns 网络设置
      */
     readNetworkSettings(): NetworkSettings
+    /**
+     * 可选日志输出；缺省时不输出。
+     *
+     * @param message 消息
+     * @param detail 附加信息
+     * @returns 无
+     */
+    log?(message: string, detail?: unknown): void
 }
 
 /** Pixiv 授权回调结果。 */
@@ -148,29 +156,12 @@ async function applyPixivAuthProxy(
         await authSession.setProxy({ mode: 'system' })
         return
     }
-    if (network.proxyUrl.trim() === '') {
+    const proxy = buildProxyUrl(network)
+    if (proxy === '') {
         await authSession.setProxy({ mode: 'system' })
         return
     }
-    await authSession.setProxy({ proxyRules: network.proxyUrl.trim() })
-}
-
-/**
- * 授权窗口是否允许放行某个地址的证书错误。
- *
- * 授权窗口承载 OAuth 授权码：只对 Pixiv 自有域名放行，
- * 其它域名一律拒绝，避免中间人把登录页换掉后窃取授权码。
- *
- * @param url 发生证书错误的地址
- * @returns 允许放行时为 true
- */
-function isPixivTrustedHost(url: string): boolean {
-    try {
-        const host = new URL(url).hostname.toLowerCase()
-        return host === 'pixiv.net' || host.endsWith('.pixiv.net')
-    } catch {
-        return false
-    }
+    await authSession.setProxy({ proxyRules: proxy })
 }
 
 /**
@@ -202,14 +193,10 @@ async function openPixivAuthWindow(host: PixivAuthHost, loginUrl: string): Promi
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
     authSession.setUserAgent(chromeUserAgent)
     authWindow.webContents.setUserAgent(chromeUserAgent)
-    authWindow.webContents.on('certificate-error', (certEvent, url, error, _cert, callback) => {
-        if (isPixivTrustedHost(url)) {
-            certEvent.preventDefault()
-            console.warn('[pixiv] 授权窗口放行证书错误：', url, error)
-            callback(true)
-            return
-        }
-        console.warn('[pixiv] 授权窗口拒绝非 Pixiv 域名的证书错误：', url, error)
+    // 不注册 certificate-error 放行：授权窗口承载 OAuth 授权码与 refresh token，
+    // 证书错误一律按 Electron 默认拒绝，避免中间人替换登录页后窃取凭证。
+    authWindow.webContents.on('certificate-error', (_event, url, error, _cert, callback) => {
+        host.log?.('授权窗口拒绝证书错误的地址', { url, error })
         callback(false)
     })
     const poll = setInterval(() => {

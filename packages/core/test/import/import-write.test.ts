@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createAlbumPackage } from '../../src/album/index.ts'
+import { closeAllAlbumDatabases, createAlbumPackage } from '../../src/album/index.ts'
 import { openAppDatabase, type AppDatabase } from '@picturex/core/db'
 import { probeImageSize } from '../../src/import/probe.ts'
 import { writeAsset } from '../../src/import/writer.ts'
@@ -17,6 +17,8 @@ let workDir: string | undefined
 let database: AppDatabase | undefined
 
 afterEach(() => {
+    closeAllAlbumDatabases()
+    closeAllAlbumDatabases()
     database?.close()
     database = undefined
     if (workDir) {

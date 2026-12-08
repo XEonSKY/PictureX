@@ -179,7 +179,7 @@ describe('Pixiv 缺失图补全', () => {
         expect(marks.count).toBe(0)
         const thumbs = db
             .prepare(
-                "SELECT COUNT(*) AS count FROM thumb_cache WHERE album_id = ? AND state = 'ready'",
+                "SELECT COUNT(*) AS count FROM thumbs.thumb_index WHERE album_id = ? AND state = 'ready'",
             )
             .get(albumId) as { count: number }
         expect(thumbs.count).toBeGreaterThanOrEqual(2)

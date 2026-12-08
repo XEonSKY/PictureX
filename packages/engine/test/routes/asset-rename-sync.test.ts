@@ -1,7 +1,7 @@
 /**
  * 资产改名与批量操作必须同步到相册库。
  *
- * 用真实 createEngine 建相册、导入一张 PNG，再直接读 `<相册根>/.px/album.db`，
+ * 用真实 createEngine 建相册、导入一张 PNG，再直接读 `<相册根>/.px/index.db`，
  * 断言相册库里的文件名/收藏状态与 `app.db` 一致。
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -109,7 +109,7 @@ async function setup(): Promise<{ albumId: string; albumRoot: string; seq: numbe
  * @returns 相册库行
  */
 function readAlbumRow(albumRoot: string, seq: number): { filename: string; favorite: number } {
-    const db = new DatabaseSync(join(albumRoot, '.px', 'album.db'))
+    const db = new DatabaseSync(join(albumRoot, '.px', 'index.db'))
     try {
         const row = db.prepare('SELECT filename, favorite FROM assets WHERE seq = ?').get(seq) as
             { filename: string; favorite: number } | undefined

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { PxButton, PxIcon, PxIconButton, PxPopover } from '@picturex/ui'
+import { PxButton, PxIcon, PxIconButton, PxPopover } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import type { ViewerCompareMode } from '../../lib/viewer/compare'
 import type { ViewerFitMode } from '../../lib/viewer/surface'
@@ -651,14 +651,14 @@ function onZoomFocus(event: FocusEvent): void {
 }
 
 .chrome-window :deep(.ant-btn) {
-    color: var(--px-color-text-on-accent) !important;
-    background: transparent !important;
-    border-color: transparent !important;
-    box-shadow: none !important;
+    color: var(--px-color-text-on-accent);
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
 }
 
 .chrome-window :deep(.ant-btn:hover) {
-    background: var(--px-color-media-fill) !important;
+    background: var(--px-color-media-fill);
 }
 
 .chrome-window :deep(.ant-btn:disabled) {
@@ -674,29 +674,29 @@ function onZoomFocus(event: FocusEvent): void {
 
 /* AntdvNext 的浅色主题前景会压在玻璃上，这里统一到反色。 */
 .chrome :deep(.ant-btn) {
-    color: var(--px-color-text-on-accent) !important;
-    background: transparent !important;
-    box-shadow: none !important;
+    color: var(--px-color-text-on-accent);
+    background: transparent;
+    box-shadow: none;
 }
 
 .chrome :deep(.ant-btn:hover) {
-    background: var(--px-color-media-fill-hover) !important;
+    background: var(--px-color-media-fill-hover);
 }
 
 .chrome :deep(.ant-btn[disabled]),
 .chrome :deep(.ant-btn.ant-btn-disabled) {
-    color: var(--px-color-media-ink-3) !important;
+    color: var(--px-color-media-ink-3);
     opacity: 1;
 }
 
 .chrome :deep(.anticon) {
-    color: inherit !important;
+    color: inherit;
     fill: currentColor;
 }
 
 .chrome__action[aria-pressed='true'] {
-    background: var(--px-color-media-fill-selected) !important;
-    color: var(--px-color-brand) !important;
+    background: var(--px-color-media-fill-selected);
+    color: var(--px-color-brand);
 }
 
 .chrome__text {
@@ -706,7 +706,7 @@ function onZoomFocus(event: FocusEvent): void {
 
 /* 对比入口开启时点亮文字：它是持续状态，不是一次性动作。 */
 .chrome__text--on {
-    color: var(--px-color-brand) !important;
+    color: var(--px-color-brand);
 }
 
 /* 帮助入口是唯一的纯文字符号，给固定宽度避免左右按钮位移。 */
@@ -748,13 +748,13 @@ function onZoomFocus(event: FocusEvent): void {
 
 /* 关闭按钮是唯一常驻动作，给一点对比度便于识别。 */
 .chrome__close {
-    color: var(--px-color-text-on-accent) !important;
-    background: var(--px-color-media-fill-strong) !important;
+    color: var(--px-color-text-on-accent);
+    background: var(--px-color-media-fill-strong);
     border-radius: var(--px-radius-full);
 }
 
 .chrome__close:hover {
-    background: var(--px-color-media-fill-selected) !important;
+    background: var(--px-color-media-fill-selected);
 }
 
 /* 底部小胶囊：只承载文字，点它不触发舞台拖动或关闭。 */

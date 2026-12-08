@@ -1,5 +1,9 @@
 import { createRequire } from 'node:module'
+import { mainLogger } from '../lib/logger'
 import { readFile, stat } from 'node:fs/promises'
+
+/** 预览转换允许的最大输入字节数：超过则拒绝，避免整文件读进主进程内存。 */
+const maxPreviewInputBytes = 512 * 1024 * 1024
 import { extname } from 'node:path'
 
 /** heic-convert 转换参数。 */
@@ -176,6 +180,11 @@ export async function heicPreviewJpeg(filePath: string): Promise<Buffer | null> 
     }
     const task = (async (): Promise<Buffer | null> => {
         try {
+            const info = await stat(filePath)
+            if (info.size > maxPreviewInputBytes) {
+                mainLogger.warn('[heic] Preview input exceeds the size limit; rejected:', filePath)
+                return null
+            }
             const input = await readFile(filePath)
             const extension = extname(filePath).slice(1).toLowerCase()
             const buffer = heicExtensions.has(extension)

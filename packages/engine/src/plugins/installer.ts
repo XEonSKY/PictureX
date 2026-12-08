@@ -4,6 +4,14 @@ import pacote from 'pacote'
 import type { PluginInstallBody } from '@picturex/contracts'
 
 /**
+ * npm 包规格白名单：只接受「包名」或「@scope/包名」，可带版本或标签。
+ *
+ * 显式 URL、git 地址与本地路径一律拒绝：它们能把安装来源指向任意主机，
+ * 而 npm 来源只允许走当前配置的 registry。
+ */
+const npmSpecPattern = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[A-Za-z0-9._^~-]+)?$/i
+
+/**
  * 把插件来源展开到目标目录。
  *
  * - `directory`：复制用户选择的目录，跳过 node_modules；
@@ -40,6 +48,9 @@ export async function extractPluginSource(
     }
     if (!body.spec) {
         throw new Error('缺少 npm 插件规格')
+    }
+    if (!npmSpecPattern.test(body.spec)) {
+        throw new Error('npm 插件规格必须是包名或包名@版本，不允许 URL、git 地址或本地路径')
     }
     await pacote.extract(body.spec, targetDir)
 }

@@ -3,11 +3,38 @@
  * /albums/:albumId/pixiv/restore 起后台任务并返回 taskId。
  */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import sharp from 'sharp'
+import { pixivDataDir } from '../../src/backend/paths.ts'
 import { createEngine, configVersion, defaultSettings, type Engine } from '../engine.ts'
 import type { EngineEvent } from '@picturex/contracts'
+
+/**
+ * 读取缩略图 pack 的索引条目数。
+ *
+ * @param thumbDir 缩略图 pack 目录
+ * @returns 条目数；索引缺失时为 0
+ */
+function cache_thumbEntries(thumbDir: string): number {
+    const dbPath = join(thumbDir, 'profile-index.db')
+    if (!existsSync(dbPath)) {
+        return 0
+    }
+    const db = new DatabaseSync(dbPath)
+    try {
+        const row = db.prepare("SELECT value FROM profile_index WHERE kind = 'thumb'").get() as
+            { value: string } | undefined
+        return row === undefined
+            ? 0
+            : Object.keys((JSON.parse(row.value) as { items: Record<string, unknown> }).items)
+                  .length
+    } finally {
+        db.close()
+    }
+}
 
 let engine: Engine | undefined
 let dataDir: string | undefined
@@ -138,8 +165,8 @@ describe('/pixiv/image 四分区缓存', () => {
         )
         expect(response.ok).toBe(true)
         const dir = dataDir ?? ''
-        expect(existsSync(join(dir, 'cache', 'pixiv', 'original'))).toBe(true)
-        expect(existsSync(join(dir, 'cache', 'pixiv', 'thumb'))).toBe(false)
+        expect(existsSync(join(pixivDataDir(dir), 'original', 'original.pack'))).toBe(true)
+        expect(existsSync(join(pixivDataDir(dir), 'thumbs'))).toBe(false)
     })
 
     it('refresh=true 重新回源而非命中旧图', async () => {
@@ -204,14 +231,37 @@ describe('/pixiv/cache 统计与清理', () => {
             totalBytes: number
             measuredAt: number
         }
-        expect(Object.keys(data.bytes).sort()).toEqual(['avatar', 'cover', 'original', 'thumb'])
-        expect(Object.keys(data.files).sort()).toEqual(['avatar', 'cover', 'original', 'thumb'])
+        expect(Object.keys(data.bytes).sort()).toEqual([
+            'avatar',
+            'cover',
+            'large',
+            'original',
+            'thumb',
+        ])
+        expect(Object.keys(data.files).sort()).toEqual([
+            'avatar',
+            'cover',
+            'large',
+            'original',
+            'thumb',
+        ])
         expect(data.totalBytes).toBe(0)
         expect(data.measuredAt).toBeGreaterThan(0)
     })
 
     it('按分区清理只删勾选分区，其余保留', async () => {
-        stubFetch(() => new Response('ab', { headers: { 'content-type': 'image/jpeg' } }))
+        // 头像会经 sharp 重新编码进 profile pack，必须给真实图片字节。
+        const png = await sharp({
+            create: {
+                width: 160,
+                height: 160,
+                channels: 3,
+                background: { r: 90, g: 110, b: 130 },
+            },
+        })
+            .png()
+            .toBuffer()
+        stubFetch(() => new Response(png, { headers: { 'content-type': 'image/png' } }))
         const created = await createTempEngine()
         await created.handle(
             request('/pixiv/image', 'POST', {
@@ -226,8 +276,9 @@ describe('/pixiv/cache 统计与清理', () => {
             }),
         )
         const dir = dataDir ?? ''
-        expect(existsSync(join(dir, 'cache', 'pixiv', 'thumb'))).toBe(true)
-        expect(existsSync(join(dir, 'cache', 'pixiv', 'avatar'))).toBe(true)
+        // 缩略图进 pack；头像仍是独立的 profile pack。
+        expect(existsSync(join(pixivDataDir(dir), 'thumbs', 'medium.pack'))).toBe(true)
+        expect(existsSync(join(pixivDataDir(dir), 'profile', 'avatar.pack'))).toBe(true)
 
         const cleared = await created.handle(
             request('/pixiv/cache', 'DELETE', { partitions: ['thumb'] }),
@@ -239,8 +290,8 @@ describe('/pixiv/cache 统计与清理', () => {
         const result = cleared.data as { removedBytes: number; removedEntries: number }
         expect(result.removedEntries).toBe(1)
         expect(result.removedBytes).toBeGreaterThan(0)
-        expect(existsSync(join(dir, 'cache', 'pixiv', 'thumb'))).toBe(false)
-        expect(existsSync(join(dir, 'cache', 'pixiv', 'avatar'))).toBe(true)
+        expect(cache_thumbEntries(join(pixivDataDir(dir), 'thumbs'))).toBe(0)
+        expect(existsSync(join(pixivDataDir(dir), 'profile', 'avatar.pack'))).toBe(true)
     })
 
     it('清理非法分区按 BAD_REQUEST 拒绝', async () => {

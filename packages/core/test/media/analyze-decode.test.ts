@@ -70,12 +70,12 @@ describe('analyzeAssetFile 单次解码派生', () => {
         }
 
         const thumb = await sharp(Buffer.from(result.thumb)).metadata()
-        expect(thumb.format).toBe('jpeg')
+        expect(thumb.format).toBe('webp')
         expect(thumb.width ?? 0).toBeLessThanOrEqual(256)
         expect(thumb.height ?? 0).toBeLessThanOrEqual(256)
 
         const small = await sharp(Buffer.from(result.thumbSmall)).metadata()
-        expect(small.format).toBe('jpeg')
+        expect(small.format).toBe('webp')
         expect(small.width ?? 0).toBeLessThanOrEqual(64)
         expect(small.height ?? 0).toBeLessThanOrEqual(64)
 
@@ -119,10 +119,10 @@ describe('analyzeAssetFile 单次解码派生', () => {
 describe('缩略图派生工具', () => {
     it('从 256 档字节派生 64 档缩略图', async () => {
         const base = await sharp(risingPath).resize(256, 256, { fit: 'inside' }).jpeg().toBuffer()
-        const small = await renderSmallThumbnail(base, 80)
+        const small = await renderSmallThumbnail(base, 75)
         const metadata = await sharp(small).metadata()
 
-        expect(metadata.format).toBe('jpeg')
+        expect(metadata.format).toBe('webp')
         expect(metadata.width ?? 0).toBeLessThanOrEqual(64)
         expect(metadata.height ?? 0).toBeLessThanOrEqual(64)
     })

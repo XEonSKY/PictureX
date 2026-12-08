@@ -26,6 +26,9 @@ let applyStop: ((view: ShellView) => void) | null = null
 /** 页面级返回拦截；返回 true 表示已消费这次返回。 */
 let interceptor: (() => boolean) | null = null
 
+/** 页面级前进拦截；返回 true 表示已消费这次前进。 */
+let forwardInterceptor: (() => boolean) | null = null
+
 /** 正在按历史回放，避免再次写入历史。 */
 let replaying = false
 
@@ -52,6 +55,23 @@ export function registerHistoryInterceptor(handler: () => boolean): () => void {
     return () => {
         if (interceptor === handler) {
             interceptor = null
+        }
+    }
+}
+
+/**
+ * 注册页面级前进拦截。
+ *
+ * 与返回拦截配对使用：页面内部维护前进栈时，鼠标侧键 / Alt+→ 先交给页面处理。
+ *
+ * @param handler 返回 true 表示这次前进已被页面消费
+ * @returns 注销函数
+ */
+export function registerHistoryForwardInterceptor(handler: () => boolean): () => void {
+    forwardInterceptor = handler
+    return () => {
+        if (forwardInterceptor === handler) {
+            forwardInterceptor = null
         }
     }
 }
@@ -104,7 +124,7 @@ export function canGoBack(): boolean {
  * @returns 栈内有更晚的记录时为 true
  */
 export function canGoForward(): boolean {
-    return index >= 0 && index < stops.length - 1
+    return forwardInterceptor !== null || (index >= 0 && index < stops.length - 1)
 }
 
 /**
@@ -138,6 +158,9 @@ export function goBack(): boolean {
  * @returns 是否发生了跳转
  */
 export function goForward(): boolean {
+    if (forwardInterceptor !== null && forwardInterceptor()) {
+        return true
+    }
     if (index < 0 || index >= stops.length - 1 || applyStop === null) {
         return false
     }

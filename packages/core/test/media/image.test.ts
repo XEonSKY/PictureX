@@ -48,10 +48,10 @@ describe('图像管线', () => {
         expect(metadata).toEqual({ width: 64, height: 48, orientation: 1, format: 'jpeg' })
     })
 
-    it('渲染不超过目标尺寸的 JPEG 缩略图', async () => {
+    it('渲染不超过目标尺寸的 WebP 缩略图', async () => {
         const thumbnail = await renderThumbnail(imagePath, 256)
         const metadata = await sharp(thumbnail).metadata()
-        expect(metadata.format).toBe('jpeg')
+        expect(metadata.format).toBe('webp')
         expect(metadata.width ?? 0).toBeGreaterThan(0)
         expect(metadata.height ?? 0).toBeGreaterThan(0)
         expect(metadata.width ?? 0).toBeLessThanOrEqual(256)
@@ -61,7 +61,7 @@ describe('图像管线', () => {
     it('渲染 1024 档缩略图且不放大原图', async () => {
         const thumbnail = await renderThumbnail(imagePath, 1024)
         const metadata = await sharp(thumbnail).metadata()
-        expect(metadata.format).toBe('jpeg')
+        expect(metadata.format).toBe('webp')
         expect(metadata.width ?? 0).toBeLessThanOrEqual(1024)
         expect(metadata.height ?? 0).toBeLessThanOrEqual(1024)
     })

@@ -5,12 +5,11 @@ import { dirname, join, sep } from 'node:path'
 import { AppError } from '@picturex/contracts'
 import type { PixivRestoreTarget } from '@picturex/contracts'
 import sharp from 'sharp'
-import type { AppDatabase } from '@picturex/core/db'
+import { thumbsPrepare, type AppDatabase } from '@picturex/core/db'
 import { formatSeq } from '@picturex/core/id'
 import { analyzeAssetFile } from '@picturex/core/media/analyze'
-import { persistAssetAnalysis, resolveAlbumThumbRoot } from '@picturex/core/media/analyze-task'
+import { persistAssetAnalysis } from '@picturex/core/media/analyze-task'
 import { renderThumbnail } from '@picturex/core/media/image'
-import { flushAlbumThumbIndex } from '@picturex/core/media/thumbs/album-pack'
 import { putThumb, type ThumbSize } from '@picturex/core/media/thumbs/cache'
 import { ensureThumbPackIndex } from '@picturex/core/media/thumbs/integrity'
 import { pixivImageCacheKey } from './image-cache'
@@ -271,9 +270,10 @@ async function writeBackOriginal(
                 page.seq,
             )
         // 缩略图与 LQIP 都对应旧内容，必须先失效再由写入路径重建。
-        options.database
-            .prepare('DELETE FROM thumb_cache WHERE album_id = ? AND asset_seq = ?')
-            .run(options.albumId, page.seq)
+        thumbsPrepare(
+            options.database,
+            'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
+        ).run(options.albumId, page.seq)
         options.database
             .prepare('DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?')
             .run(options.albumId, page.seq)
@@ -282,7 +282,6 @@ async function writeBackOriginal(
         await rm(oldPath, { force: true }).catch(() => undefined)
     }
     try {
-        const albumRoot = resolveAlbumThumbRoot(options.database, options.albumId)
         const result = await analyzeAssetFile({ path: targetPath, kind: 'image', width, height })
         await persistAssetAnalysis({
             database: options.database,
@@ -291,11 +290,7 @@ async function writeBackOriginal(
             seq: page.seq,
             path: targetPath,
             result,
-            albumRoot,
         })
-        if (albumRoot) {
-            flushAlbumThumbIndex(albumRoot)
-        }
     } catch {
         // 分析失败只影响 LQIP 与 64 档；缩略图由调用方按页单独写入。
     }
@@ -369,7 +364,7 @@ export async function restorePixivMissing(
             const fingerprint = fingerprintOf(pageUrl)
             const thumb = database
                 .prepare(
-                    `SELECT 1 AS hit FROM thumb_cache
+                    `SELECT 1 AS hit FROM thumbs.thumb_index
                      WHERE album_id = ? AND asset_seq = ? AND size = ? AND state = 'ready'
                        AND fingerprint = ?`,
                 )

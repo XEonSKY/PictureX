@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { PluginInstallBody, PluginPreview, PluginSummary } from '@picturex/contracts'
-import { PxButton, PxDialog, PxInput, PxSwitch } from '@picturex/ui'
+import type { PluginInstallBody, PluginPreview, PluginSummary, Settings } from '@picturex/contracts'
+import {
+    PxButton,
+    PxCheckbox,
+    PxDialog,
+    PxIcon,
+    PxInput,
+    PxPixivLogo,
+    PxSwitch,
+    PxTag,
+} from '@xeonsky/app-ui'
 import {
     installPlugin,
     listPlugins,
@@ -12,16 +21,29 @@ import {
 import { hasMessage, t } from '../../lib/i18n'
 import { describeIpcError } from '../../lib/ipc-error'
 import PluginSettingsDialog from './PluginSettingsDialog.vue'
-import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
 
 /**
  * 插件管理面板。
  *
- * 列出内置与外部插件，提供安装、启停与卸载；状态来自引擎插件管理器，
- * 外部插件的入口文件由 app:// 协议从数据目录提供。
- * 安装前先走预览路由读出 manifest，把来源与权限交给用户确认后再落盘。
+ * 内置组件与外部插件分开呈现：前者提供随应用发布的功能开关和设置入口，
+ * 后者列出安装来源、权限、依赖与运行状态，并提供安装、启停、配置与卸载。
+ * 状态来自引擎插件管理器，外部插件的入口文件由 app:// 协议从数据目录提供。
+ * 安装前先走预览路由读出 manifest，把来源、权限与缺失依赖交给用户确认后再落盘。
  */
+const props = defineProps<{
+    /** 当前设置草稿：内置组件的开关写回这里，由设置页统一自动保存。 */
+    settings: Settings
+}>()
+
+/** 组件事件。 */
+const emit = defineEmits<{
+    /** 回传设置字段补丁。 */
+    change: [patch: Partial<Settings>]
+    /** 请求设置页跳转到指定分区。 */
+    navigate: [category: string]
+}>()
+
 const items = ref<PluginSummary[]>([])
 const loading = ref(false)
 const busyId = ref<string | null>(null)
@@ -31,10 +53,29 @@ const npmSpec = ref('')
 const previewing = ref(false)
 const installing = ref(false)
 const pending = ref<{ body: PluginInstallBody; preview: PluginPreview } | null>(null)
+/** 用户是否已勾选风险确认；每次预览都重新要求确认。 */
+const riskAcknowledged = ref(false)
 const removeTarget = ref<PluginSummary | null>(null)
 const removing = ref(false)
 const settingsTarget = ref<PluginSummary | null>(null)
+const expandedErrors = ref<Record<string, boolean>>({})
 let unsubscribe: (() => void) | null = null
+
+/** 内置组件开关：Pixiv 集成。 */
+const pixivEnabled = computed({
+    get: () => props.settings.pixivEnabled,
+    set: (value: boolean) => {
+        emit('change', { pixivEnabled: value })
+    },
+})
+
+/** 内置组件开关：独立查看器。 */
+const standaloneViewerEnabled = computed({
+    get: () => props.settings.standaloneViewerEnabled,
+    set: (value: boolean) => {
+        emit('change', { standaloneViewerEnabled: value })
+    },
+})
 
 /** 状态文案键。 */
 const statusKey: Record<PluginSummary['status'], string> = {
@@ -52,8 +93,35 @@ const sourceKey: Record<PluginSummary['source'], string> = {
     npm: 'settings.plugins.source.npm',
 }
 
-/** 是否显示空态。 */
-const empty = computed(() => !loading.value && items.value.length === 0)
+/** 外部插件安装总开关。 */
+const externalEnabled = computed({
+    get: () => props.settings.externalPluginsEnabled,
+    set: (value: boolean) => {
+        emit('change', { externalPluginsEnabled: value })
+    },
+})
+
+/** 外部插件：内置 Pixiv 由内置组件区单独呈现。 */
+const externalPlugins = computed(() => items.value.filter((plugin) => plugin.source !== 'builtin'))
+
+/** 是否显示外部插件空态。 */
+const externalEmpty = computed(() => !loading.value && externalPlugins.value.length === 0)
+
+/** 引擎上报的内置 Pixiv 清单项；列表尚未加载时为 null。 */
+const builtinPixiv = computed(
+    () =>
+        items.value.find((plugin) => plugin.id === 'pixiv' && plugin.source === 'builtin') ?? null,
+)
+
+/** Pixiv 运行状态：优先使用引擎上报值，列表未就绪时按设置开关推断。 */
+const pixivStatus = computed<PluginSummary['status']>(
+    () => builtinPixiv.value?.status ?? (pixivEnabled.value ? 'pending' : 'disabled'),
+)
+
+/** 独立查看器没有引擎插件，状态直接跟随设置开关。 */
+const viewerStatus = computed<PluginSummary['status']>(() =>
+    standaloneViewerEnabled.value ? 'active' : 'disabled',
+)
 
 /** 预览里的权限分组。 */
 const permissionGroups = computed(() => {
@@ -77,6 +145,27 @@ const permissionGroups = computed(() => {
 
 /** 预览里是否声明了任何权限。 */
 const hasPermissions = computed(() => permissionGroups.value.length > 0)
+
+/** 预览里是否声明了依赖。 */
+const previewDependencies = computed(() => pending.value?.preview.dependsOn ?? [])
+
+/** 预览里尚未安装或未启用的依赖。 */
+const previewMissingDependencies = computed(() => pending.value?.preview.missingDependencies ?? [])
+
+/** 已安装且已启用的插件标识集合，用于判断依赖是否就绪。 */
+const readyPluginIds = computed(
+    () => new Set(items.value.filter((plugin) => plugin.enabled).map((plugin) => plugin.id)),
+)
+
+/**
+ * 取插件尚未就绪的依赖；未安装与已禁用都会让插件无法加载。
+ *
+ * @param plugin 插件清单项
+ * @returns 未就绪的依赖标识
+ */
+function missingDependenciesOf(plugin: PluginSummary): string[] {
+    return plugin.dependsOn.filter((dependency) => !readyPluginIds.value.has(dependency))
+}
 
 /**
  * 把权限字符串翻译成可读文案；未知权限原样展示，避免隐藏插件能力。
@@ -112,10 +201,28 @@ function permissionCount(plugin: PluginSummary): number {
  * 拼接权限原文，用于悬停提示。
  *
  * @param plugin 插件清单项
- * @returns 以顿号分隔的权限字符串
+ * @returns 以逗号分隔的权限字符串
  */
 function permissionTitle(plugin: PluginSummary): string {
-    return [...plugin.permissions.engine, ...plugin.permissions.renderer].join('、')
+    return [...plugin.permissions.engine, ...plugin.permissions.renderer].join(', ')
+}
+
+/**
+ * 打开内置组件的设置分区。
+ *
+ * 分区可见性跟随开关：先启用再跳转，避免点「设置」却落在被隐藏的分类上。
+ *
+ * @param category 目标设置分区
+ * @returns 无
+ */
+function openBuiltinSettings(category: 'pixiv' | 'viewer'): void {
+    if (category === 'pixiv' && !props.settings.pixivEnabled) {
+        emit('change', { pixivEnabled: true })
+    }
+    if (category === 'viewer' && !props.settings.standaloneViewerEnabled) {
+        emit('change', { standaloneViewerEnabled: true })
+    }
+    emit('navigate', category)
 }
 
 /**
@@ -155,6 +262,29 @@ async function toggle(plugin: PluginSummary, enabled: boolean): Promise<void> {
         error.value = describeIpcError(caught, t('common.error'))
     } finally {
         busyId.value = null
+    }
+}
+
+/**
+ * 重新装载加载失败的插件；再次启用会重新执行装载流程。
+ *
+ * @param plugin 插件
+ * @returns 无
+ */
+async function retry(plugin: PluginSummary): Promise<void> {
+    await toggle(plugin, true)
+}
+
+/**
+ * 展开或收起插件错误详情。
+ *
+ * @param pluginId 插件标识
+ * @returns 无
+ */
+function toggleError(pluginId: string): void {
+    expandedErrors.value = {
+        ...expandedErrors.value,
+        [pluginId]: !expandedErrors.value[pluginId],
     }
 }
 
@@ -215,6 +345,7 @@ async function openPreview(body: PluginInstallBody): Promise<void> {
     error.value = null
     try {
         const preview = await previewPlugin(body)
+        riskAcknowledged.value = false
         pending.value = { body, preview }
     } catch (caught) {
         error.value = describeIpcError(caught, t('settings.plugins.previewFailed'))
@@ -233,10 +364,13 @@ async function confirmInstall(): Promise<void> {
     if (!target || installing.value || target.preview.builtinConflict) {
         return
     }
+    if (!riskAcknowledged.value) {
+        return
+    }
     installing.value = true
     error.value = null
     try {
-        await installPlugin(target.body)
+        await installPlugin({ ...target.body, acknowledgeRisk: true })
         pending.value = null
         if (target.body.spec) {
             npmSpec.value = ''
@@ -291,81 +425,281 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.plugins.title')" :hint="t('settings.plugins.hint')" wide>
-        <template #actions>
-            <PxButton
-                size="small"
-                :disabled="previewing || installing"
-                @click="installFromDirectory"
-            >
-                {{ t('settings.plugins.installDirectory') }}
-            </PxButton>
-            <PxButton size="small" :disabled="previewing || installing" @click="installFromTarball">
-                {{ t('settings.plugins.installTarball') }}
-            </PxButton>
-            <PxButton size="small" :disabled="previewing || installing" @click="npmOpen = true">
-                {{ t('settings.plugins.installNpm') }}
-            </PxButton>
-        </template>
+    <div class="plugins">
+        <SettingsSection :title="t('settings.plugins.builtin.title')" wide>
+            <div class="plugins__builtin-list">
+                <article class="builtin">
+                    <span class="builtin__icon">
+                        <PxPixivLogo :size="20" />
+                    </span>
+                    <div class="builtin__main">
+                        <div class="builtin__heading">
+                            <span class="builtin__name">
+                                {{ t('settings.plugins.builtin.pixiv') }}
+                            </span>
+                            <span
+                                class="plugins__status"
+                                :class="[`plugins__status--${pixivStatus}`]"
+                            >
+                                {{ t(statusKey[pixivStatus]) }}
+                            </span>
+                        </div>
+                        <p class="builtin__hint">
+                            {{ t('settings.plugins.builtin.pixivHint') }}
+                        </p>
+                    </div>
+                    <div class="builtin__actions">
+                        <PxSwitch
+                            v-model="pixivEnabled"
+                            :aria-label="t('settings.plugins.builtin.pixiv')"
+                        />
+                        <PxButton size="small" type="text" @click="openBuiltinSettings('pixiv')">
+                            {{ t('settings.plugins.settings') }}
+                        </PxButton>
+                    </div>
+                </article>
 
-        <p v-if="error" class="plugins__error" role="alert">{{ error }}</p>
-        <p v-if="loading" class="plugins__hint" role="status">{{ t('common.loading') }}</p>
-        <p v-else-if="empty" class="plugins__hint">{{ t('settings.plugins.empty') }}</p>
-
-        <SettingsRow
-            v-for="plugin in items"
-            :key="plugin.id"
-            :label="plugin.name"
-            :hint="plugin.description ?? plugin.id"
-        >
-            <div class="plugins__item">
-                <span class="plugins__meta">
-                    {{ t('settings.plugins.version', { version: plugin.version }) }}
-                    · {{ t(sourceKey[plugin.source]) }}
-                </span>
-                <span
-                    v-if="permissionCount(plugin) > 0"
-                    class="plugins__permission-count"
-                    :title="permissionTitle(plugin)"
-                >
-                    {{
-                        t('settings.plugins.permissionsSummary', { count: permissionCount(plugin) })
-                    }}
-                </span>
-                <span
-                    class="plugins__status"
-                    :class="[`plugins__status--${plugin.status}`]"
-                    :title="plugin.error ?? undefined"
-                >
-                    {{ t(statusKey[plugin.status]) }}
-                </span>
-                <PxSwitch
-                    :model-value="plugin.enabled"
-                    :disabled="!plugin.toggleable || busyId === plugin.id"
-                    :aria-label="plugin.name"
-                    @update:model-value="toggle(plugin, $event)"
-                />
-                <PxButton
-                    v-if="plugin.hasSettings"
-                    size="small"
-                    type="text"
-                    :disabled="busyId === plugin.id || removing"
-                    @click="settingsTarget = plugin"
-                >
-                    {{ t('settings.plugins.settings') }}
-                </PxButton>
-                <PxButton
-                    v-if="plugin.source !== 'builtin'"
-                    size="small"
-                    type="text"
-                    danger
-                    :disabled="busyId === plugin.id || removing"
-                    @click="removeTarget = plugin"
-                >
-                    {{ t('settings.plugins.uninstall') }}
-                </PxButton>
+                <article class="builtin">
+                    <span class="builtin__icon">
+                        <PxIcon name="viewer" :size="20" />
+                    </span>
+                    <div class="builtin__main">
+                        <div class="builtin__heading">
+                            <span class="builtin__name">
+                                {{ t('settings.plugins.builtin.viewer') }}
+                            </span>
+                            <span
+                                class="plugins__status"
+                                :class="[`plugins__status--${viewerStatus}`]"
+                            >
+                                {{
+                                    t(
+                                        standaloneViewerEnabled
+                                            ? 'settings.plugins.status.enabled'
+                                            : 'settings.plugins.status.disabled',
+                                    )
+                                }}
+                            </span>
+                        </div>
+                        <p class="builtin__hint">
+                            {{ t('settings.plugins.builtin.viewerHint') }}
+                        </p>
+                    </div>
+                    <div class="builtin__actions">
+                        <PxSwitch
+                            v-model="standaloneViewerEnabled"
+                            :aria-label="t('settings.plugins.builtin.viewer')"
+                        />
+                        <PxButton size="small" type="text" @click="openBuiltinSettings('viewer')">
+                            {{ t('settings.plugins.settings') }}
+                        </PxButton>
+                    </div>
+                </article>
             </div>
-        </SettingsRow>
+        </SettingsSection>
+
+        <SettingsSection :title="t('settings.plugins.external.title')" wide>
+            <div class="plugins__gate">
+                <div class="plugins__gate-text">
+                    <span class="plugins__gate-title">
+                        {{ t('settings.plugins.external.gate') }}
+                    </span>
+                    <span class="plugins__hint">
+                        {{ t('settings.plugins.external.gateHint') }}
+                    </span>
+                </div>
+                <PxSwitch
+                    :model-value="externalEnabled"
+                    :aria-label="t('settings.plugins.external.gate')"
+                    @update:model-value="externalEnabled = $event"
+                />
+            </div>
+
+            <template v-if="!externalEmpty" #actions>
+                <PxButton
+                    size="small"
+                    :disabled="previewing || installing || !externalEnabled"
+                    @click="installFromDirectory"
+                >
+                    {{ t('settings.plugins.installDirectory') }}
+                </PxButton>
+                <PxButton
+                    size="small"
+                    :disabled="previewing || installing || !externalEnabled"
+                    @click="installFromTarball"
+                >
+                    {{ t('settings.plugins.installTarball') }}
+                </PxButton>
+                <PxButton
+                    size="small"
+                    :disabled="previewing || installing || !externalEnabled"
+                    @click="npmOpen = true"
+                >
+                    {{ t('settings.plugins.installNpm') }}
+                </PxButton>
+            </template>
+
+            <p v-if="error" class="plugins__error" role="alert">{{ error }}</p>
+            <p v-if="loading" class="plugins__hint" role="status">{{ t('common.loading') }}</p>
+
+            <div v-else-if="externalEmpty" class="plugins__empty">
+                <p class="plugins__empty-title">{{ t('settings.plugins.empty') }}</p>
+                <p class="plugins__hint">{{ t('settings.plugins.emptyHint') }}</p>
+                <p v-if="!externalEnabled" class="plugins__hint">
+                    {{ t('settings.plugins.external.gateOff') }}
+                </p>
+                <div v-else class="plugins__empty-actions">
+                    <PxButton
+                        size="small"
+                        :disabled="previewing || installing"
+                        @click="installFromDirectory"
+                    >
+                        {{ t('settings.plugins.installDirectory') }}
+                    </PxButton>
+                    <PxButton
+                        size="small"
+                        :disabled="previewing || installing"
+                        @click="installFromTarball"
+                    >
+                        {{ t('settings.plugins.installTarball') }}
+                    </PxButton>
+                    <PxButton
+                        size="small"
+                        :disabled="previewing || installing"
+                        @click="npmOpen = true"
+                    >
+                        {{ t('settings.plugins.installNpm') }}
+                    </PxButton>
+                </div>
+            </div>
+
+            <div v-else class="plugins__list">
+                <article
+                    v-for="plugin in externalPlugins"
+                    :key="plugin.id"
+                    class="plugin"
+                    :class="{ 'plugin--failed': plugin.status === 'failed' }"
+                >
+                    <header class="plugin__head">
+                        <div class="plugin__title">
+                            <PxIcon class="plugin__icon" name="extension" :size="16" />
+                            <span class="plugin__name">{{ plugin.name }}</span>
+                            <span
+                                class="plugins__status"
+                                :class="[`plugins__status--${plugin.status}`]"
+                                :title="plugin.error ?? undefined"
+                            >
+                                {{ t(statusKey[plugin.status]) }}
+                            </span>
+                        </div>
+                        <div class="plugin__actions">
+                            <PxSwitch
+                                :model-value="plugin.enabled"
+                                :disabled="!plugin.toggleable || busyId === plugin.id"
+                                :aria-label="plugin.name"
+                                @update:model-value="toggle(plugin, $event)"
+                            />
+                            <PxButton
+                                v-if="plugin.hasSettings"
+                                size="small"
+                                type="text"
+                                :disabled="busyId === plugin.id || removing"
+                                @click="settingsTarget = plugin"
+                            >
+                                {{ t('settings.plugins.settings') }}
+                            </PxButton>
+                            <PxButton
+                                size="small"
+                                type="text"
+                                danger
+                                :disabled="busyId === plugin.id || removing"
+                                @click="removeTarget = plugin"
+                            >
+                                {{ t('settings.plugins.uninstall') }}
+                            </PxButton>
+                        </div>
+                    </header>
+
+                    <p class="plugin__description">
+                        {{ plugin.description ?? plugin.id }}
+                    </p>
+
+                    <div class="plugin__meta">
+                        <span>{{
+                            t('settings.plugins.version', { version: plugin.version })
+                        }}</span>
+                        <span>{{ t(sourceKey[plugin.source]) }}</span>
+                        <span v-if="permissionCount(plugin) > 0" :title="permissionTitle(plugin)">
+                            {{
+                                t('settings.plugins.permissionsSummary', {
+                                    count: permissionCount(plugin),
+                                })
+                            }}
+                        </span>
+                        <span>{{
+                            t('settings.plugins.apiVersion', { version: plugin.apiVersion })
+                        }}</span>
+                    </div>
+
+                    <div v-if="plugin.dependsOn.length > 0" class="plugin__dependencies">
+                        <span class="plugins__meta-label">
+                            {{ t('settings.plugins.dependencies') }}
+                        </span>
+                        <PxTag
+                            v-for="dependency in plugin.dependsOn"
+                            :key="dependency"
+                            :class="{
+                                'plugin__dependency--missing':
+                                    missingDependenciesOf(plugin).includes(dependency),
+                            }"
+                            :title="
+                                missingDependenciesOf(plugin).includes(dependency)
+                                    ? t('settings.plugins.dependencyMissing')
+                                    : undefined
+                            "
+                        >
+                            {{ dependency }}
+                        </PxTag>
+                    </div>
+
+                    <p v-if="missingDependenciesOf(plugin).length > 0" class="plugin__missing">
+                        {{
+                            t('settings.plugins.missingDependencies', {
+                                dependencies: missingDependenciesOf(plugin).join(', '),
+                            })
+                        }}
+                        <span class="plugins__hint">
+                            {{ t('settings.plugins.missingDependenciesHint') }}
+                        </span>
+                    </p>
+
+                    <div v-if="plugin.error" class="plugin__error">
+                        <p v-if="expandedErrors[plugin.id]" class="plugin__error-text">
+                            {{ plugin.error }}
+                        </p>
+                        <div class="plugin__error-actions">
+                            <PxButton size="small" type="text" @click="toggleError(plugin.id)">
+                                {{
+                                    t(
+                                        expandedErrors[plugin.id]
+                                            ? 'settings.plugins.hideError'
+                                            : 'settings.plugins.showError',
+                                    )
+                                }}
+                            </PxButton>
+                            <PxButton
+                                size="small"
+                                type="text"
+                                :disabled="busyId === plugin.id"
+                                @click="retry(plugin)"
+                            >
+                                {{ t('settings.plugins.retry') }}
+                            </PxButton>
+                        </div>
+                    </div>
+                </article>
+            </div>
+        </SettingsSection>
 
         <PxDialog
             :open="npmOpen"
@@ -392,6 +726,7 @@ onBeforeUnmount(() => {
             :ok-text="t('settings.plugins.install')"
             :cancel-text="t('common.cancel')"
             :confirm-loading="installing"
+            :ok-disabled="!riskAcknowledged"
             @confirm="confirmInstall"
             @cancel="pending = null"
         >
@@ -412,6 +747,10 @@ onBeforeUnmount(() => {
                     {{ pending.preview.description ?? pending.preview.id }}
                 </p>
                 <p class="plugins__risk">{{ t('settings.plugins.previewRisk') }}</p>
+                <label class="plugins__risk-confirm">
+                    <PxCheckbox v-model="riskAcknowledged" />
+                    <span>{{ t('settings.plugins.previewRiskConfirm') }}</span>
+                </label>
                 <p v-if="pending.preview.builtinConflict" class="plugins__error">
                     {{ t('settings.plugins.previewBuiltinConflict') }}
                 </p>
@@ -422,6 +761,35 @@ onBeforeUnmount(() => {
                         })
                     }}
                 </p>
+
+                <div v-if="previewDependencies.length > 0" class="plugins__dependencies">
+                    <p class="plugins__scope-label">
+                        {{ t('settings.plugins.dependencies') }}
+                    </p>
+                    <div class="plugins__chips">
+                        <PxTag
+                            v-for="dependency in previewDependencies"
+                            :key="dependency"
+                            :class="{
+                                'plugins__chip--missing':
+                                    previewMissingDependencies.includes(dependency),
+                            }"
+                        >
+                            {{ dependency }}
+                        </PxTag>
+                    </div>
+                    <p v-if="previewMissingDependencies.length > 0" class="plugins__error">
+                        {{
+                            t('settings.plugins.previewMissingDependencies', {
+                                dependencies: previewMissingDependencies.join(', '),
+                            })
+                        }}
+                    </p>
+                    <p v-if="previewMissingDependencies.length > 0" class="plugins__hint">
+                        {{ t('settings.plugins.previewMissingHint') }}
+                    </p>
+                </div>
+
                 <div v-if="hasPermissions" class="plugins__permissions">
                     <div v-for="group in permissionGroups" :key="group.key" class="plugins__scope">
                         <p class="plugins__scope-label">{{ group.label }}</p>
@@ -455,29 +823,236 @@ onBeforeUnmount(() => {
             :plugin="settingsTarget"
             @close="settingsTarget = null"
         />
-    </SettingsSection>
+    </div>
 </template>
 
 <style scoped>
-.plugins__item {
+.plugins {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-section-gap);
+}
+
+/* 内置组件按「图标 + 名称说明 + 控件」排成一行，行间只用一枚发丝分隔。 */
+.plugins__builtin-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.builtin {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--px-space-12);
+    padding-block: var(--px-section-row-gap);
+    border-block-end: 1px solid var(--px-color-border-subtle);
+}
+
+.builtin:first-child {
+    padding-block-start: 0;
+}
+
+.builtin:last-child {
+    padding-block-end: 0;
+    border-block-end: 0;
+}
+
+.builtin__icon {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    flex: 0 0 auto;
+    place-items: center;
+    border-radius: var(--px-radius-10);
+    background: color-mix(in srgb, var(--px-color-brand) 10%, transparent);
+    color: var(--px-color-text-2);
+}
+
+.builtin__main {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--px-space-4);
+}
+
+.builtin__heading {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--px-space-8);
 }
 
-.plugins__meta {
+.builtin__name {
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-14);
+    font-weight: var(--px-font-weight-medium);
+    line-height: var(--px-line-height-normal);
+}
+
+.builtin__hint {
+    margin: 0;
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+}
+
+.builtin__actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-8);
+}
+
+.plugins__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--px-space-12);
+}
+
+/* 外部插件卡片：信息分三层——标题与操作、说明、元数据与依赖。 */
+.plugin {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-space-8);
+    padding: var(--px-space-12) var(--px-space-16);
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-12);
+    background: var(--px-color-bg-2);
+}
+
+.plugin--failed {
+    border-color: color-mix(in srgb, var(--px-color-danger) 36%, transparent);
+}
+
+.plugin__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--px-space-8) var(--px-space-12);
+}
+
+.plugin__title {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-8);
+}
+
+.plugin__icon {
+    flex: 0 0 auto;
+    color: var(--px-color-text-3);
+}
+
+.plugin__name {
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-14);
+    font-weight: var(--px-font-weight-medium);
+}
+
+.plugin__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-8);
+}
+
+.plugin__description {
+    margin: 0;
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+}
+
+.plugin__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--px-space-4) var(--px-space-12);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
 }
 
-.plugins__permission-count {
-    padding: 0 var(--px-space-8);
-    border: 1px solid var(--px-color-border);
-    border-radius: var(--px-radius-full);
+.plugin__dependencies {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-4) var(--px-space-8);
+}
+
+.plugins__meta-label {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
-    line-height: 1.6;
+}
+
+.plugins__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--px-space-4);
+}
+
+.plugin__dependency--missing,
+.plugins__chip--missing {
+    border-color: color-mix(in srgb, var(--px-color-danger) 40%, transparent);
+    color: var(--px-color-danger-fg);
+}
+
+.plugin__missing {
+    margin: 0;
+    color: var(--px-color-danger-fg);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+}
+
+.plugin__error {
+    display: flex;
+    flex-direction: column;
+    gap: var(--px-space-4);
+    padding: var(--px-space-8) var(--px-space-12);
+    border: 1px solid color-mix(in srgb, var(--px-color-danger) 24%, transparent);
+    border-radius: var(--px-radius-8);
+    background: color-mix(in srgb, var(--px-color-danger) 6%, transparent);
+}
+
+.plugin__error-text {
+    margin: 0;
+    color: var(--px-color-danger-fg);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+    overflow-wrap: anywhere;
+}
+
+.plugin__error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--px-space-4);
+}
+
+.plugins__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--px-space-8);
+    padding: var(--px-space-16);
+    border: 1px dashed var(--px-color-border);
+    border-radius: var(--px-radius-12);
+    background: color-mix(in srgb, var(--px-color-text-1) 2%, transparent);
+}
+
+.plugins__empty-title {
+    margin: 0;
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-14);
+    font-weight: var(--px-font-weight-medium);
+}
+
+.plugins__empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--px-space-8);
 }
 
 .plugins__status {
@@ -520,6 +1095,38 @@ onBeforeUnmount(() => {
     line-height: 1.6;
 }
 
+.plugins__gate {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--px-space-12);
+    padding: var(--px-space-8) var(--px-space-12);
+    border: 1px solid var(--px-color-border);
+    border-radius: var(--px-radius-8);
+}
+
+.plugins__gate-text {
+    display: flex;
+    flex-direction: column;
+    gap: var(--px-space-4);
+}
+
+.plugins__gate-title {
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-12);
+    font-weight: var(--px-font-weight-medium);
+}
+
+.plugins__risk-confirm {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--px-space-8);
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-12);
+    line-height: 1.6;
+    cursor: pointer;
+}
+
 .plugins__npm {
     display: flex;
     flex-direction: column;
@@ -542,6 +1149,15 @@ onBeforeUnmount(() => {
 
 .plugins__preview-name {
     font-weight: 600;
+}
+
+.plugins__dependencies {
+    display: flex;
+    flex-direction: column;
+    gap: var(--px-space-8);
+    padding: var(--px-space-12);
+    border: 1px solid var(--px-color-border);
+    border-radius: var(--px-radius-8);
 }
 
 .plugins__permissions {

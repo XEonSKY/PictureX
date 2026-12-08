@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AlbumSummary, EngineEvent, TaskSummary, VectorIndexStatus } from '@picturex/contracts'
-import { PxButton, PxIcon, PxProgress, PxSkeleton, PxSwitch } from '@picturex/ui'
+import { PxButton, PxIcon, PxProgress, PxSkeleton, PxSwitch } from '@xeonsky/app-ui'
 import {
     cancelTask,
     exportVectorIndexCache,
@@ -207,7 +207,7 @@ const cacheText = computed(() => {
     }
     const time = formatDateTime(cache.exportedAt, { dateStyle: 'short', timeStyle: 'short' })
     return t('album.index.cacheValue', {
-        blocks: cache.blocks,
+        vectors: cache.vectors,
         size: formatBytes(cache.bytes),
         time,
     })

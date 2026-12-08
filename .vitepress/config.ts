@@ -33,6 +33,7 @@ export default defineConfig({
                     text: '进阶',
                     items: [
                         { text: 'Pixiv', link: '/guide/pixiv' },
+                        { text: '应用外壳与基础组件', link: '/guide/app-shell' },
                         { text: '插件开发', link: '/guide/plugins' },
                         { text: 'Web 模式', link: '/guide/web' },
                         { text: '设置与数据', link: '/guide/settings' },

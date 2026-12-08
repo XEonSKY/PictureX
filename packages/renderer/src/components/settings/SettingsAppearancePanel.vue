@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '@picturex/contracts'
-import { PxButton, PxSelect, PxSwitch, pxAccentPresets } from '@picturex/ui'
+import { PxButton, PxSelect, PxSwitch, pxAccentPresets } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
@@ -185,9 +185,9 @@ function onLanguageChange(value: string): void {
     min-width: 24px;
     height: 24px;
     padding: 0;
-    border-color: transparent !important;
-    border-radius: var(--px-radius-full) !important;
-    background: var(--preset-color) !important;
+    border-color: transparent;
+    border-radius: var(--px-radius-full);
+    background: var(--preset-color);
 }
 
 .accent__preset:hover {

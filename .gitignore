@@ -28,6 +28,9 @@ docs/.vitepress/dist/
 .cache/
 .screenshots/
 
+# 宿主落盘的输入图片缓存（本地工具目录，不入库）
+.qoder-input-images/
+
 # 环境与密钥
 .env
 .env.*

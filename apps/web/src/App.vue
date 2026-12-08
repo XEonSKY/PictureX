@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { APP_EVENTS, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
+import { APP_EVENTS, appEventDetail, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { Component } from 'vue'
 import type { EngineConnectionState, OpenFileRequest, Settings } from '@picturex/contracts'
 import { defaultSettings } from '@picturex/contracts'
-import { PxAppProvider, PxButton, PxIcon, PxIconButton } from '@picturex/ui'
+import { PxAppProvider, PxButton, PxIcon, PxIconButton } from '@xeonsky/app-ui'
+import { AppShell } from '@xeonsky/app-shell'
+import type { AppViewContribution } from '@xeonsky/app-shell'
 import DebugLockOverlay from '@picturex/renderer/components/DebugLockOverlay.vue'
-import PxNav from '@picturex/renderer/components/PxNav.vue'
 import PxTitleBar from '@picturex/renderer/components/PxTitleBar.vue'
 import DashboardView from './views/DashboardView.vue'
 import HomeView from './views/HomeView.vue'
@@ -36,11 +37,11 @@ import { applyPreferences } from '@picturex/renderer/lib/preferences'
 import {
     isShellView,
     NAVIGATE_EVENT,
-    navItems,
     requestOpenAlbumById,
     type ShellView,
 } from '@picturex/renderer/lib/navigation'
-import { pluginNavItems, pluginViews } from '@picturex/renderer/lib/plugin-registry'
+import { pluginSettingsPanels, pluginViews } from '@picturex/renderer/lib/plugin-registry'
+import { appRegistry } from './lib/app-registry'
 import { syncRendererPlugins } from './lib/plugin-loader'
 import { refreshTaskIndicator, useTaskIndicator } from '@picturex/renderer/lib/task-indicator'
 import {
@@ -59,49 +60,27 @@ let teardownTooltip: (() => void) | null = null
 const connection = ref<EngineConnectionState>('connecting')
 const view = ref<ShellView>('dashboard')
 
-/**
- * 视图键到页面组件的映射。
- *
- * 用动态组件而不是 v-if 链，才能把页面放进 KeepAlive：
- * 切走再切回时保留筛选、滚动位置与已加载列表，不必重新请求。
- * 页面根节点直接承担 `.shell__page` 的 flex 布局；外层不能再包一层随 key 重建的 wrapper，
- * 否则 KeepAlive 实例会跟着销毁，缓存等于没有。各页面在 onDeactivated 里收起自己的浮层。
- */
-const viewComponents: Record<ShellView, Component> = {
-    dashboard: DashboardView,
-    albums: HomeView,
-    tasks: TasksView,
-    settings: SettingsView,
-    messages: MessagesView,
-    license: LicenseView,
-}
-
-/** 内置视图与插件视图合并后的组件表。 */
-const allViewComponents = computed<Record<ShellView, Component>>(() => {
-    const map: Record<ShellView, Component> = { ...viewComponents }
-    for (const view of pluginViews.value) {
-        map[view.key] = view.component
-    }
-    return map
-})
-
-/** 当前挂载的页面组件；视图被卸载时回退到相册页。 */
-const activeView = computed<Component>(() => allViewComponents.value[view.value] ?? HomeView)
-
-/** 只有需要引擎就绪的页面接收 ready 属性；插件视图一律接收。 */
-const readyViewKeys = computed(
+/** 当前视图贡献；视图未注册时回退到相册页。 */
+const activeViewEntry = computed(
     () =>
-        new Set<string>([
-            'dashboard',
-            'albums',
-            'settings',
-            ...pluginViews.value.map((item) => item.key),
-        ]),
+        appRegistry.viewMap.value.get(view.value) ??
+        appRegistry.viewMap.value.get('albums') ??
+        null,
 )
 
-/** 只有需要引擎就绪的页面接收 ready 属性。 */
-const activeViewProps = computed<Record<string, unknown>>(() =>
-    readyViewKeys.value.has(view.value) ? { ready: ready.value } : {},
+/**
+ * 当前挂载的页面组件与注入。
+ *
+ * 页面仍放在 KeepAlive 里：切走再切回时保留筛选、滚动位置与已加载列表。
+ * 页面根节点直接承担 `.app-shell__page` 的 flex 布局；外层不能再包一层随 key 重建的 wrapper，
+ * 否则 KeepAlive 实例会跟着销毁，缓存等于没有。各页面在 onDeactivated 里收起自己的浮层。
+ */
+const activeView = computed<Component>(() => activeViewEntry.value?.component ?? HomeView)
+const activeViewProps = computed<Record<string, unknown>>(
+    () => activeViewEntry.value?.props?.() ?? {},
+)
+const activeViewListeners = computed<Record<string, (...args: unknown[]) => void>>(
+    () => activeViewEntry.value?.listeners?.() ?? {},
 )
 
 /** 页面事件处理器表。 */
@@ -130,8 +109,6 @@ const viewListeners: Partial<Record<ShellView, PageListeners>> = {
     },
 }
 
-/** 当前页面的事件监听器；没有声明事件的页面为空对象。 */
-const activeViewListeners = computed(() => viewListeners[view.value] ?? {})
 // 默认值由契约生成，渲染层不再维护第二份字段表。
 const settings = ref<Settings>(structuredClone(defaultSettings))
 const openedFile = ref<OpenFileRequest | null>(null)
@@ -229,6 +206,100 @@ function scheduleIndicatorRefresh(): void {
 const compactQuery = window.matchMedia('(width < 600px)')
 const compact = ref(compactQuery.matches)
 const ready = computed(() => connection.value === 'ready')
+
+/** 相册详情是否打开；窄屏时用来隐藏底栏。 */
+const albumOpen = ref(false)
+
+/**
+ * 内置页面贡献。
+ *
+ * 内置页面与插件页面共用同一个注册表：侧栏项、页面组件、注入参数与事件
+ * 都从同一份贡献里读取，宿主不再为内置页面维护第二套映射。
+ */
+const builtinViews: AppViewContribution[] = [
+    {
+        key: 'dashboard',
+        component: DashboardView,
+        nav: { label: () => t('nav.dashboard'), icon: 'home', order: 0 },
+        props: () => ({ ready: ready.value }),
+        listeners: () => viewListeners.dashboard ?? {},
+    },
+    {
+        key: 'albums',
+        component: HomeView,
+        nav: { label: () => t('nav.albums'), icon: 'folder', order: 10 },
+        props: () => ({ ready: ready.value }),
+        listeners: () => viewListeners.albums ?? {},
+    },
+    {
+        key: 'messages',
+        component: MessagesView,
+        nav: { label: () => t('nav.messages'), icon: 'message', order: 20, hidden: true },
+        listeners: () => viewListeners.messages ?? {},
+    },
+    {
+        key: 'tasks',
+        component: TasksView,
+        nav: { label: () => t('nav.tasks'), icon: 'tasks', order: 30, hidden: true },
+    },
+    {
+        key: 'license',
+        component: LicenseView,
+        nav: { label: () => t('nav.license'), icon: 'info', order: 40, hidden: true },
+        listeners: () => viewListeners.license ?? {},
+    },
+    {
+        key: 'settings',
+        component: SettingsView,
+        nav: {
+            label: () => t('nav.settings'),
+            icon: 'settings',
+            order: 50,
+            section: 'footer',
+        },
+        props: () => ({ ready: ready.value }),
+        listeners: () => viewListeners.settings ?? {},
+    },
+]
+
+appRegistry.register({ id: 'builtin', views: builtinViews })
+
+/** 把渲染层插件贡献映射进通用外壳注册表。 */
+watch(
+    [pluginViews, pluginSettingsPanels],
+    () => {
+        appRegistry.register({
+            id: 'plugins',
+            views: pluginViews.value.map((item) => ({
+                key: item.key,
+                component: item.component,
+                nav:
+                    item.icon !== undefined || item.iconComponent !== undefined
+                        ? {
+                              label: () => t(item.labelKey),
+                              icon: item.icon,
+                              iconComponent: item.iconComponent,
+                              order: item.order,
+                          }
+                        : null,
+                props: () => ({ ready: ready.value }),
+            })),
+            settingsPanels: pluginSettingsPanels.value.map((panel) => ({
+                key: `${panel.category}/${panel.key}`,
+                label: () => t(panel.labelKey),
+                labelKey: panel.labelKey,
+                group: panel.group,
+                category: panel.category,
+                component: panel.component,
+                order: panel.order,
+                enabled: panel.enabled
+                    ? (context?: unknown) => panel.enabled?.(context as Settings) ?? true
+                    : undefined,
+            })),
+        })
+    },
+    { immediate: true },
+)
 
 /**
  * Load settings and apply locale.
@@ -410,14 +481,22 @@ function playThemeTransition(): void {
     })
 }
 
+/** 是否已经应用过一次设置；首次加载不播过渡，避免启动白闪。 */
+let settingsAppliedOnce = false
+/** 下一次设置写入是否真的需要主题过渡；只有明暗模式或材质变化才置位。 */
+let themeTransitionPending = false
+
 watch(
-    () =>
-        [settings.value.theme, settings.value.accentColor, settings.value.advancedVisuals] as const,
-    (_next, previous) => {
-        // 首次加载设置不是用户切换，不播过渡，避免启动时白闪。
-        if (previous === undefined) {
+    [
+        () => settings.value.theme,
+        () => settings.value.accentColor,
+        () => settings.value.advancedVisuals,
+    ],
+    () => {
+        if (!themeTransitionPending) {
             return
         }
+        themeTransitionPending = false
         playThemeTransition()
     },
 )
@@ -426,7 +505,7 @@ watch(
 watch(
     () => pluginViews.value.map((item) => item.key).join('|'),
     () => {
-        if (!allViewComponents.value[view.value]) {
+        if (!appRegistry.hasView(view.value)) {
             switchView('albums')
         }
     },
@@ -439,49 +518,89 @@ watch(
  * @returns 无
  */
 function applySettings(next: Settings): void {
-    const previousVisuals = settings.value.advancedVisuals
+    const previous = settings.value
+    const themeChanged = next.theme !== previous.theme
+    const advancedChanged = next.advancedVisuals !== previous.advancedVisuals
+    // 只有明暗主题真的变化才播全屏遮罩；材质切换由 switchAdvancedVisuals 的遮罩负责，避免两层叠加。
+    themeTransitionPending = settingsAppliedOnce && themeChanged
     settings.value = next
-    setLocale(next.language)
-    // 菜单与托盘由主进程渲染：不通知就会停留在上一个语言的文案。
-    void window.picturex.app.applyLanguage(next.language)
-    applyPreferences(next)
-    void syncRendererPlugins(next)
-    if (next.standaloneViewerEnabled) {
-        ensureViewerRenderer()
-    } else if (!standaloneFile) {
-        // 主窗口关闭独立查看器后立即卸载投放层，避免继续调用已停用的 IPC。
-        LocalFileViewer.value = null
-        ViewerDropLayer.value = null
-        viewerRendererLoaded = false
+    settingsAppliedOnce = true
+
+    if (next.language !== previous.language) {
+        setLocale(next.language)
+        // 菜单与托盘由主进程渲染：不通知就会停留在上一个语言的文案。
+        void window.picturex.app.applyLanguage(next.language)
     }
-    void window.picturex.app.applyDeveloperSettings({
-        developerMode: next.developerMode,
-        debugApiPort: next.debugApiPort,
-    })
-    if (next.advancedVisuals !== previousVisuals) {
+    applyPreferences(next)
+
+    if (next.pixivEnabled !== previous.pixivEnabled) {
+        void syncRendererPlugins(next)
+    }
+
+    if (next.standaloneViewerEnabled !== previous.standaloneViewerEnabled) {
+        if (next.standaloneViewerEnabled) {
+            ensureViewerRenderer()
+        } else if (!standaloneFile) {
+            // 主窗口关闭独立查看器后立即卸载投放层，避免继续调用已停用的 IPC。
+            LocalFileViewer.value = null
+            ViewerDropLayer.value = null
+            viewerRendererLoaded = false
+        }
+        void window.picturex.app.applyExtensionSettings({
+            standaloneViewer: next.standaloneViewerEnabled,
+        })
+    }
+
+    if (
+        next.developerMode !== previous.developerMode ||
+        next.debugApiPort !== previous.debugApiPort
+    ) {
+        void window.picturex.app.applyDeveloperSettings({
+            developerMode: next.developerMode,
+            debugApiPort: next.debugApiPort,
+        })
+    }
+
+    document.documentElement.dataset['visuals'] = next.advancedVisuals ? 'full' : 'performance'
+    if (advancedChanged) {
         // 材质切换先铺纯色底再改窗口属性，避免亚克力 ↔ 不透明之间闪一帧。
         void switchAdvancedVisuals(next.advancedVisuals, next.followSystemScale)
-    } else {
-        document.documentElement.dataset['visuals'] = next.advancedVisuals ? 'full' : 'performance'
+    } else if (next.followSystemScale !== previous.followSystemScale) {
         void window.picturex.app.applyAppearanceSettings({
             followSystemScale: next.followSystemScale,
             advancedVisuals: next.advancedVisuals,
         })
     }
-    void window.picturex.app.applyWindowSettings({
-        closeToTray: next.closeToTray,
-        launchAtLogin: next.launchAtLogin,
-        startMinimized: next.startMinimized,
-    })
-    void window.picturex.app.applyNetworkSettings({
-        proxyMode: next.proxyMode,
-        proxyUrl: next.proxyUrl,
-        proxyScope: next.proxyScope,
-        proxyModules: { ...next.proxyModules },
-    })
-    void window.picturex.app.applyExtensionSettings({
-        standaloneViewer: next.standaloneViewerEnabled,
-    })
+
+    if (
+        next.closeToTray !== previous.closeToTray ||
+        next.launchAtLogin !== previous.launchAtLogin ||
+        next.startMinimized !== previous.startMinimized
+    ) {
+        void window.picturex.app.applyWindowSettings({
+            closeToTray: next.closeToTray,
+            launchAtLogin: next.launchAtLogin,
+            startMinimized: next.startMinimized,
+        })
+    }
+
+    if (
+        next.proxyMode !== previous.proxyMode ||
+        next.proxyProtocol !== previous.proxyProtocol ||
+        next.proxyHost !== previous.proxyHost ||
+        next.proxyPort !== previous.proxyPort ||
+        next.proxyScope !== previous.proxyScope ||
+        JSON.stringify(next.proxyModules) !== JSON.stringify(previous.proxyModules)
+    ) {
+        void window.picturex.app.applyNetworkSettings({
+            proxyMode: next.proxyMode,
+            proxyProtocol: next.proxyProtocol,
+            proxyHost: next.proxyHost,
+            proxyPort: next.proxyPort,
+            proxyScope: next.proxyScope,
+            proxyModules: { ...next.proxyModules },
+        })
+    }
 }
 
 /**
@@ -525,10 +644,7 @@ function switchView(next: ShellView): void {
     if (next === view.value) {
         return
     }
-    const order = [
-        ...navItems.map((item) => item.key),
-        ...pluginNavItems.value.map((item) => item.key),
-    ]
+    const order = [...appRegistry.viewMap.value.keys()]
     slideDirection.value = order.indexOf(next) >= order.indexOf(view.value) ? 'forward' : 'back'
     view.value = next
     pushHistory(next)
@@ -544,7 +660,7 @@ function applyHistoryView(next: ShellView): void {
     if (next === view.value) {
         return
     }
-    const order = navItems.map((item) => item.key)
+    const order = [...appRegistry.viewMap.value.keys()]
     slideDirection.value = order.indexOf(next) >= order.indexOf(view.value) ? 'forward' : 'back'
     view.value = next
 }
@@ -615,6 +731,16 @@ function onRuntimeError(event: Event): void {
     notifyError(notice.message, { key: 'runtime-error', detail: notice.detail })
 }
 
+/**
+ * 同步相册详情状态：窄屏时外壳据此隐藏底栏。
+ *
+ * @param event 相册开关事件
+ * @returns 无
+ */
+function onAlbumOpen(event: Event): void {
+    albumOpen.value = appEventDetail<'px:album-open'>(event)
+}
+
 /** 卸载鼠标侧键 / Alt+方向键的历史导航监听。 */
 let teardownHistory: (() => void) | null = null
 
@@ -642,6 +768,7 @@ onMounted(() => {
     window.addEventListener(NAVIGATE_EVENT, onNavigationRequest)
     window.addEventListener(RUNTIME_ERROR_EVENT, onRuntimeError)
     window.addEventListener(APP_EVENTS.debugLock, onDebugLock)
+    window.addEventListener(APP_EVENTS.albumOpen, onAlbumOpen)
     unsubscribeEngineEvents = window.picturex.engine.onEvent((event) => {
         if (event.type !== 'task.status' && event.type !== 'task.progress') {
             return
@@ -716,6 +843,7 @@ onBeforeUnmount(() => {
     window.removeEventListener(NAVIGATE_EVENT, onNavigationRequest)
     window.removeEventListener(RUNTIME_ERROR_EVENT, onRuntimeError)
     window.removeEventListener(APP_EVENTS.debugLock, onDebugLock)
+    window.removeEventListener(APP_EVENTS.albumOpen, onAlbumOpen)
     teardownHistory?.()
     teardownHistory = null
     endThemeTransition()
@@ -755,48 +883,50 @@ onBeforeUnmount(() => {
             @close="closeViewerWindow"
         />
         <div v-else-if="standaloneFile" class="viewer-boot" />
-        <div v-else class="shell" :class="{ 'shell--glow': settings.advancedVisuals }">
-            <PxTitleBar :context="t(`nav.${view}`)" />
+        <AppShell
+            v-else
+            :class="{ 'app-glow-vars': settings.advancedVisuals }"
+            :view="view"
+            :view-component="activeView"
+            :view-props="activeViewProps"
+            :view-listeners="activeViewListeners"
+            :nav-items="appRegistry.navItems.value"
+            :nav-label="t('nav.main')"
+            :compact="compact"
+            :nav-concealed="albumOpen"
+            :slide-direction="slideDirection"
+            :glow="settings.advancedVisuals"
+            @select="selectView"
+        >
+            <template #titlebar>
+                <PxTitleBar :context="t(`nav.${view}`)" />
+            </template>
 
-            <div class="shell__body" :class="{ 'shell__body--compact': compact }">
-                <PxNav :view="view" :compact="compact" @select="selectView" />
+            <template #overlay>
+                <component
+                    :is="LocalFileViewer"
+                    v-if="openedFile && LocalFileViewer"
+                    :file="openedFile"
+                    @close="openedFile = null"
+                />
+                <component :is="ViewerDropLayer" v-if="ViewerDropLayer" />
+            </template>
 
-                <main class="shell__main">
-                    <Transition :name="`px-view-${slideDirection}`" mode="out-in">
-                        <KeepAlive :max="8">
-                            <component
-                                :is="activeView"
-                                :key="view"
-                                class="shell__page"
-                                v-bind="activeViewProps"
-                                v-on="activeViewListeners"
-                            />
-                        </KeepAlive>
-                    </Transition>
-                </main>
-            </div>
-
-            <component
-                :is="LocalFileViewer"
-                v-if="openedFile && LocalFileViewer"
-                :file="openedFile"
-                @close="openedFile = null"
-            />
-            <component :is="ViewerDropLayer" v-if="ViewerDropLayer" />
-
-            <!-- 任务入口：只在有进行中任务时出现，点开进入任务页。 -->
-            <button
-                v-if="activeTasks.length > 0 && view !== 'tasks'"
-                type="button"
-                class="task-fab"
-                :aria-label="t('tasks.fabLabel', { count: activeTasks.length })"
-                :title="t('tasks.fabLabel', { count: activeTasks.length })"
-                @click="switchView('tasks')"
-            >
-                <PxIcon name="tasks" :size="20" />
-                <span class="task-fab__count">{{ activeTasks.length }}</span>
-            </button>
-        </div>
+            <template #floating>
+                <!-- 任务入口：只在有进行中任务时出现，点开进入任务页。 -->
+                <button
+                    v-if="activeTasks.length > 0 && view !== 'tasks'"
+                    type="button"
+                    class="task-fab"
+                    :aria-label="t('tasks.fabLabel', { count: activeTasks.length })"
+                    :title="t('tasks.fabLabel', { count: activeTasks.length })"
+                    @click="switchView('tasks')"
+                >
+                    <PxIcon name="tasks" :size="20" />
+                    <span class="task-fab__count">{{ activeTasks.length }}</span>
+                </button>
+            </template>
+        </AppShell>
 
         <DebugLockOverlay v-if="debugLocked" @unlock="debugLocked = false" />
 
@@ -841,171 +971,16 @@ onBeforeUnmount(() => {
     background: var(--px-color-media-stage);
 }
 
-.shell {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    background: var(--px-color-bg-2);
-    color: var(--px-color-text-1);
-    isolation: isolate;
-}
-/*
- * 高级视觉：整个窗口铺一层玻璃底色，窗口材质（Windows 亚克力 / macOS vibrancy）从它后面透出来。
- * 标题栏与导航都在这一层之上，两者交界不会再露出 1px 的未着色缝隙。
- */
-.shell--glow {
-    background: var(--px-material-thin-bg);
-}
-
-/*
- * 内容区是一张半透明圆角卡片：四周留出 8px 玻璃缝，圆角因此是「卡片自己的角」，
- * 而不是被裁掉一块的边——既有圆角，也不会出现缺角或描边白线。
- */
-.shell--glow .shell__body:not(.shell__body--compact) .shell__main {
-    margin: 0;
-    /* 只圆左上角，其余三角保持直角，和标题栏/导航贴边。 */
-    border-radius: var(--px-radius-24) 0 0 0;
-    /* 内容区只做浅染色：卡片、对话框都是半透明的，这里再压到 60% 以上材质就看不见了。 */
-    background: color-mix(in srgb, var(--px-color-bg-1) 62%, transparent);
-    box-shadow: none;
-}
-
-/*
- * 窄屏（移动形态）：标题栏、内容与底栏共用同一层背景。
- *
- * 内容区在桌面是一张圆角卡片；窄屏没有侧栏分隔，再画一张卡片就会在
- * 标题栏下方出现一条色差缝。这里让内容完全透明，背景材质与颜色只由外壳决定。
- */
-.shell__body--compact .shell__main {
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-}
-
-/*
- * 标题栏与导航不再各自铺一层材质：它们与外壳共用同一层玻璃底色，
- * 自身透明即可。两层同色玻璃叠在一起会在交界处显出色差，读起来就是一条白色接缝；
- * 背景模糊由系统窗口材质（亚克力 / vibrancy）在窗口层面完成，这里不再重复 blur。
- */
-/* 侧边栏与标题栏共用外壳玻璃；移动端悬浮底栏除外，它自己是一块独立玻璃。 */
-.shell--glow .titlebar,
-.shell--glow .nav:not(.nav--compact) {
-    border-color: var(--px-material-hairline);
-    background: transparent;
-}
-
-/*
- * 网格卡片只做染色与描边，不进材质层，也不加投影。
- * 通过自定义属性交给卡片自己消费：父级不再穿透子组件内部类。
- */
-.shell--glow {
+/* 高级视觉下把材质描边与表面色交给相册卡片自己消费。 */
+.app-glow-vars {
     --album-card-hairline: var(--px-material-hairline);
     --album-card-surface: color-mix(in srgb, var(--px-color-bg-1) 70%, transparent);
 }
 
-.shell__body {
-    display: flex;
-    flex: 1;
-    min-height: 0;
+/* 标题栏与外壳共用同一层玻璃底色，避免交界处出现色差接缝。 */
+.app-glow-vars .titlebar {
+    border-color: var(--px-material-hairline);
     background: transparent;
-}
-
-.shell__body--compact {
-    flex-direction: column-reverse;
-}
-
-/* 底部栏改为悬浮胶囊后，内容区留出安全区。 */
-/*
- * 窄屏底栏浮在内容之上，但内容必须能滚到它上方：
- * 底部留出「底栏高度 52 + 上下间距」，最后一行不会被胶囊挡住。
- */
-.shell__body--compact .shell__main {
-    padding-block-end: calc(52px + var(--px-space-24));
-}
-
-/* 相册详情里底栏已滑出屏幕，不再为它留白。 */
-html[data-album-open='true'] .shell__body--compact .shell__main {
-    padding-block-end: var(--px-space-8);
-}
-
-.shell__main {
-    position: relative;
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    flex-direction: column;
-    overflow: hidden;
-    background: var(--px-color-bg-1);
-}
-
-.shell__page {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    flex-direction: column;
-}
-
-.px-view-forward-enter-active,
-.px-view-forward-leave-active,
-.px-view-back-enter-active,
-.px-view-back-leave-active {
-    transition:
-        opacity var(--px-motion-base) var(--px-ease-standard),
-        transform var(--px-motion-slow) var(--px-ease-emphasized);
-}
-
-.px-view-forward-leave-active,
-.px-view-back-leave-active {
-    transition-duration: var(--px-motion-fast), var(--px-motion-fast);
-}
-
-.px-view-forward-enter-from {
-    opacity: 0;
-    transform: translate3d(18px, 0, 0);
-}
-
-.px-view-forward-leave-to {
-    opacity: 0;
-    transform: translate3d(-14px, 0, 0);
-}
-
-.px-view-back-enter-from {
-    opacity: 0;
-    transform: translate3d(-18px, 0, 0);
-}
-
-.px-view-back-leave-to {
-    opacity: 0;
-    transform: translate3d(14px, 0, 0);
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .px-view-forward-enter-active,
-    .px-view-forward-leave-active,
-    .px-view-back-enter-active,
-    .px-view-back-leave-active {
-        transition: opacity var(--px-motion-fast) linear;
-    }
-
-    .px-view-forward-enter-from,
-    .px-view-forward-leave-to,
-    .px-view-back-enter-from,
-    .px-view-back-leave-to {
-        transform: none;
-    }
-}
-
-.shell__body:not(.shell__body--compact) .shell__main {
-    overflow: hidden;
-    border-start-start-radius: var(--px-radius-24);
-    box-shadow: inset 0 0 0 1px var(--px-color-border-subtle);
-}
-
-.shell__body:not(.shell__body--compact) .nav {
-    border-inline-end: 0;
 }
 
 /*

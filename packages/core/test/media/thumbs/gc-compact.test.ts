@@ -48,7 +48,7 @@ function setup(): { root: string; sizes: number } {
     ])
 
     const insert = db.prepare(
-        `INSERT INTO thumb_cache (album_id, asset_seq, size, pack_id, offset, length, crc32,
+        `INSERT INTO thumbs.thumb_index (album_id, asset_seq, size, pack_id, offset, length, crc32,
             fingerprint, state, bytes, last_access, updated_at, error)
          VALUES (?, ?, 128, 'pack-128.pack', ?, ?, ?, ?, ?, ?, 0, 1, NULL)`,
     )
@@ -84,7 +84,7 @@ describe('compactThumbPack', () => {
         expect(result.removed).toBe(1)
         const rows = db
             .prepare(
-                'SELECT asset_seq, offset, length, state FROM thumb_cache WHERE size = 128 ORDER BY asset_seq',
+                'SELECT asset_seq, offset, length, state FROM thumbs.thumb_index WHERE size = 128 ORDER BY asset_seq',
             )
             .all() as { asset_seq: number; offset: number; length: number; state: string }[]
         // 死条目（seq=2）本就处于 pending，压缩后仍是 pending；存活行必须回到 ready。
@@ -99,7 +99,7 @@ describe('compactThumbPack', () => {
         const db = database as AppDatabase
         // 删除一行索引以进入重写分支，并让重写在阶段一之后抛错，
         // 以此断言「崩溃时该档全部索引停留在 pending」这一安全中间态。
-        db.prepare('DELETE FROM thumb_cache WHERE size = 128 AND asset_seq = 3').run()
+        db.prepare('DELETE FROM thumbs.thumb_index WHERE size = 128 AND asset_seq = 3').run()
         const spy = vi.spyOn(packModule, 'rewriteThumbPack').mockImplementation(() => {
             throw new Error('模拟重写崩溃')
         })
@@ -110,7 +110,7 @@ describe('compactThumbPack', () => {
             spy.mockRestore()
         }
 
-        const rows = db.prepare('SELECT state FROM thumb_cache WHERE size = 128').all() as {
+        const rows = db.prepare('SELECT state FROM thumbs.thumb_index WHERE size = 128').all() as {
             state: string
         }[]
         expect(rows).toHaveLength(2)

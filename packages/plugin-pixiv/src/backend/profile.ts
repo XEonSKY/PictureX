@@ -252,7 +252,9 @@ export function readAuthorDetail(
         .prepare(
             `SELECT user_id, user_name, account, comment, avatar_url, following,
                 total_works, fetched_at, cover_local_key, cover_url,
-                (SELECT cache_key || '.' || ext FROM pixiv_image_cache
+                (SELECT CASE WHEN source = 'profile' THEN cache_key
+                             ELSE cache_key || '.' || ext END
+                 FROM pixiv_image_cache
                  WHERE partition = 'avatar' AND url = pixiv_authors.avatar_url
                  LIMIT 1) AS avatar_local_key
              FROM pixiv_authors WHERE user_id = ?`,
@@ -282,6 +284,7 @@ export function readAuthorDetail(
         localPages: aggregates.localPages,
         assetCount: aggregates.assetCount,
         coverThumbUrl: authorDetailCoverUrl(row, aggregates, view),
+        coverRemoteUrl: row?.cover_url ?? null,
         complete: fetchedAt > 0,
     }
 }
@@ -373,7 +376,11 @@ export async function refreshAuthorProfile(
                 END,
                 account = excluded.account,
                 comment = excluded.comment,
-                avatar_url = excluded.avatar_url,
+                avatar_url = CASE
+                    WHEN excluded.avatar_url IS NOT NULL AND excluded.avatar_url <> ''
+                        THEN excluded.avatar_url
+                    ELSE pixiv_authors.avatar_url
+                END,
                 following = excluded.following,
                 total_works = excluded.total_works,
                 fetched_at = excluded.fetched_at,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { PxIcon, PxSpin } from '@picturex/ui'
+import { PxIcon, PxSpin } from '@xeonsky/app-ui'
 import type { AssetSummary } from '@picturex/contracts'
 import { matchedAssetBadges } from '../../lib/plugin-registry'
 import { useAssetScroll } from '../../lib/asset-grid/use-asset-scroll'
@@ -54,6 +54,8 @@ const emit = defineEmits<{
     favorite: [asset: AssetSummary]
     remove: [asset: AssetSummary]
     restore: [asset: AssetSummary]
+    /** 从回收站彻底删除 */
+    purge: [asset: AssetSummary]
     'selection-change': [ids: string[]]
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
@@ -331,6 +333,7 @@ function onContextMenu(event: MouseEvent, asset: AssetSummary): void {
                         @favorite="emit('favorite', $event)"
                         @remove="emit('remove', $event)"
                         @restore="emit('restore', $event)"
+                        @purge="emit('purge', $event)"
                     />
                 </span>
             </div>

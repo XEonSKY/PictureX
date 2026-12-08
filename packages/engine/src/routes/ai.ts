@@ -18,6 +18,7 @@ import {
 import { type TaskSummary } from '@picturex/contracts'
 import { type ThumbTier } from '../asset-rows'
 import { type AppDatabase } from '@picturex/core/db'
+import { albumDataDirOf } from '../helpers'
 import {
     benchmarkInference,
     listInstalledModels,
@@ -51,7 +52,6 @@ export interface AiRouteDeps {
     launchIndex: (taskId: string, albumId: string) => void
     launchAnalysis: (task: TaskSummary) => void
     launchModelDownload: (taskId: string, modelId: string, fileId?: string) => void
-    albumRootPathOf: (database: AppDatabase, albumId: string) => string | null
     launchWarm: (taskId: string, albumId: string, size: ThumbTier, seqs?: number[]) => void
 }
 
@@ -71,7 +71,6 @@ export function registerAiRoutes(router: Router, deps: AiRouteDeps): void {
         launchIndex,
         launchAnalysis,
         launchModelDownload,
-        albumRootPathOf,
         launchWarm,
     } = deps
 
@@ -208,14 +207,14 @@ export function registerAiRoutes(router: Router, deps: AiRouteDeps): void {
     })
 
     router.post(exportVectorCacheRoute, async (ctx) => {
-        const rootPath = albumRootPathOf(database, ctx.params.albumId)
-        if (!rootPath) {
+        const albumDataDir = albumDataDirOf(database, ctx.params.albumId)
+        if (!albumDataDir) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }
         if (getSettingsStore(options.dataDir).get('indexing.vectorCacheExport')) {
             await exportVectorCache({
                 database,
-                albumRootPath: rootPath,
+                dataDir: albumDataDir,
                 albumId: ctx.params.albumId,
                 modelId: EMBEDDING_MODEL_ID,
                 dim: EMBEDDING_DIM,
@@ -230,7 +229,7 @@ export function registerAiRoutes(router: Router, deps: AiRouteDeps): void {
             indexed: status.indexed,
             total: status.total,
             stale: status.stale,
-            cache: vectorCacheStatus(rootPath),
+            cache: vectorCacheStatus(albumDataDir),
         }
     })
 
@@ -244,8 +243,8 @@ export function registerAiRoutes(router: Router, deps: AiRouteDeps): void {
             total: status.total,
             stale: status.stale,
             cache: (() => {
-                const rootPath = albumRootPathOf(database, ctx.params.albumId)
-                return rootPath ? vectorCacheStatus(rootPath) : null
+                const albumDataDir = albumDataDirOf(database, ctx.params.albumId)
+                return albumDataDir ? vectorCacheStatus(albumDataDir) : null
             })(),
         }
     })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { AlbumSummary, TaskStatus } from '@picturex/contracts'
-import { PxButton, PxSwitch } from '@picturex/ui'
+import { PxButton, PxSwitch } from '@xeonsky/app-ui'
 import { getTask, waitForTask } from '@picturex/renderer/lib/engine'
 import { syncPixiv } from '../api/pixiv'
 import { setAlbumPixivMode } from '../api/albums'

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, extname, resolve, sep } from 'node:path'
 import type { AppDatabase } from '@picturex/core/db'
+import { thumbsPrepare } from '../database/thumbs'
 import { emit } from '../hooks'
 import { createAssetId, formatSeq } from '@picturex/core/id'
 import { probeImageSize } from '../import/probe'
@@ -186,11 +187,19 @@ export async function linkSingleFile(options: {
     readonly now?: () => number
 }): Promise<{ seq: number; created: boolean }> {
     const absolute = resolve(options.filePath)
+    const rootPath = options.root.trim()
     // 根目录为空表示散装媒体：存储键直接是绝对路径，记录可以来自任意目录。
-    const storageKey =
-        options.root.trim() === ''
-            ? linkedStorageKey(absolute)
-            : linkedStorageKey(absolute.slice(resolve(options.root).length).replace(/^[\\/]+/, ''))
+    let storageKey: string
+    if (rootPath === '') {
+        storageKey = linkedStorageKey(absolute)
+    } else {
+        const base = resolve(rootPath)
+        // 有根目录时文件必须位于根内：否则切片会生成以 .. 开头的越界存储键。
+        if (absolute !== base && !absolute.startsWith(`${base}${sep}`)) {
+            throw new Error('文件不在相册目录内')
+        }
+        storageKey = linkedStorageKey(absolute.slice(base.length).replace(/^[\\/]+/, ''))
+    }
     const row = options.database
         .prepare('SELECT seq FROM assets WHERE album_id = ? AND storage_key = ?')
         .get(options.albumId, storageKey) as { seq: number } | undefined
@@ -337,7 +346,7 @@ export function unlinkMissingAssets(
  *
  * 插件自有表（如 Pixiv 关联）由插件订阅 `album.unlinked` / `album.deleted` 自行清理。
  */
-const assetLinkTables = ['asset_tags', 'thumb_cache', 'asset_lqip', 'asset_vectors'] as const
+const assetLinkTables = ['asset_tags', 'asset_lqip', 'asset_vectors'] as const
 
 /**
  * 硬删除一条资产记录并清空它的全部关联行。
@@ -350,6 +359,10 @@ const assetLinkTables = ['asset_tags', 'thumb_cache', 'asset_lqip', 'asset_vecto
  * @returns 无
  */
 export function unbindAsset(database: AppDatabase, albumId: string, seq: number): void {
+    thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?').run(
+        albumId,
+        seq,
+    )
     for (const table of assetLinkTables) {
         database
             .prepare(`DELETE FROM ${table} WHERE album_id = ? AND asset_seq = ?`)

@@ -152,14 +152,17 @@ function captureIllustAuthorsAndTags(
         }
     }
 
+    // 收藏列表不带头像：绝不把 avatar_url 写成 NULL，否则会把资料补全/作品同步
+    // 已经拿到的头像抹掉。INSERT 不列出该列，冲突时也显式保留旧值。
     const authorStatement = database.prepare(
-        `INSERT INTO pixiv_authors (user_id, user_name, avatar_url, fetched_at, cover_url)
-         VALUES (?, ?, NULL, 0, ?)
+        `INSERT INTO pixiv_authors (user_id, user_name, fetched_at, cover_url)
+         VALUES (?, ?, 0, ?)
          ON CONFLICT(user_id) DO UPDATE SET
             user_name = CASE
                 WHEN excluded.user_name <> '' THEN excluded.user_name
                 ELSE pixiv_authors.user_name
             END,
+            avatar_url = COALESCE(pixiv_authors.avatar_url, excluded.avatar_url),
             cover_url = COALESCE(pixiv_authors.cover_url, excluded.cover_url)`,
     )
     for (const [userId, author] of authors) {

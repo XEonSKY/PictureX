@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onErrorCaptured, ref, watch } from 'vue'
-import { PxButton } from '@picturex/ui'
+import { PxButton } from '@xeonsky/app-ui'
 import { t } from '../lib/i18n'
 
 /**

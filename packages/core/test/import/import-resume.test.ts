@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { createAlbumPackage } from '../../src/album/index.ts'
+import { closeAllAlbumDatabases, createAlbumPackage } from '../../src/album/index.ts'
 import { openAppDatabase, type AppDatabase } from '@picturex/core/db'
 import { TaskCenter } from '@picturex/core/jobs/tasks'
-import { readSequenceState } from '@picturex/core/id'
+import { readSequenceState } from '@picturex/core/album'
 import { acquireAlbumLock, readAlbumLock } from '@picturex/core/locks'
 import { runImport } from '../../src/import/service.ts'
 
@@ -71,6 +71,7 @@ function assetCount(db: AppDatabase, albumId: string): number {
 }
 
 afterEach(() => {
+    closeAllAlbumDatabases()
     database?.close()
     database = undefined
     if (workDir) {
@@ -116,6 +117,43 @@ describe('导入与断点恢复', () => {
         expect(assetCount(db, env.albumId)).toBe(2)
     })
 
+    it('按源类型记录单文件与混合源', async () => {
+        const env = setup([pngBase64, Buffer.from('other').toString('base64')])
+        const db = database!
+        const singleFile = join(workDir as string, 'single.png')
+        writeFileSync(singleFile, Buffer.from(pngBase64, 'base64'))
+
+        await runImport(
+            {
+                database: db,
+                dataDir: env.dataDir,
+                mediaRoot: env.mediaRoot,
+                albumId: env.albumId,
+                deviceId,
+            },
+            { sourceRoot: singleFile, taskId: 'single-file-task' },
+        )
+        const single = db
+            .prepare('SELECT source_type FROM import_tasks WHERE id = ?')
+            .get('single-file-task') as { source_type: string }
+        expect(single.source_type).toBe('file')
+
+        await runImport(
+            {
+                database: db,
+                dataDir: env.dataDir,
+                mediaRoot: env.mediaRoot,
+                albumId: env.albumId,
+                deviceId,
+            },
+            { sourceRoot: env.source, sources: [singleFile], taskId: 'mixed-task' },
+        )
+        const mixed = db
+            .prepare('SELECT source_type FROM import_tasks WHERE id = ?')
+            .get('mixed-task') as { source_type: string }
+        expect(mixed.source_type).toBe('mixed')
+    })
+
     it('序号整批预留且并发下仍唯一', async () => {
         // 12 个内容互不相同的文件，强制走并发复制路径。
         const env = setup(
@@ -149,7 +187,7 @@ describe('导入与断点恢复', () => {
         const state = readSequenceState(env.dataDir)
         expect(state.next).toBe(13)
         // 复制用的临时目录不应残留文件。
-        expect(readdirSync(join(env.dataDir, 'tmp'))).toHaveLength(0)
+        expect(readdirSync(join(env.dataDir, 'backup', 'tmp'))).toHaveLength(0)
     })
 
     it('超过分批阈值的条目全部登记', async () => {

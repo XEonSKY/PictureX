@@ -14,8 +14,8 @@ const averageHashSampleSize = 8
  * 因此不必回到原图重新解码。
  *
  * @param thumbnail 256 档缩略图字节
- * @param quality JPEG 质量
- * @returns 64 档 JPEG 字节
+ * @param quality WebP 质量
+ * @returns 64 档 WebP 字节
  * @throws {Error} sharp 解码或编码失败时抛出
  */
 export function renderSmallThumbnail(thumbnail: Buffer, quality: number): Promise<Buffer> {
@@ -24,7 +24,7 @@ export function renderSmallThumbnail(thumbnail: Buffer, quality: number): Promis
             fit: 'inside',
             withoutEnlargement: true,
         })
-        .jpeg({ quality })
+        .webp({ quality })
         .toBuffer()
 }
 

@@ -35,7 +35,7 @@ export function registerSettingsRoutes(router: Router, deps: SettingsRouteDeps):
         const saved = saveSettings(options.dataDir, ctx.body)
         configureNetwork(saved)
         configureMirror(saved)
-        logger.info('设置已更新', { theme: saved.theme, language: saved.language })
+        logger.info('Settings updated', { theme: saved.theme, language: saved.language })
         return saved
     })
 }

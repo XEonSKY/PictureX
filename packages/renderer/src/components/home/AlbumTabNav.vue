@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxTabs, type PxTabItem } from '@picturex/ui'
+import { PxTabs, type PxTabItem } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import type { AlbumTab } from './types'
 

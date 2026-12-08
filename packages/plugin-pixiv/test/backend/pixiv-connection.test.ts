@@ -75,12 +75,13 @@ describe('Pixiv 连接模式', () => {
         expect(all.address).toEqual([{ address: fixedAddresses[0], family: 4 }])
     })
 
-    it('增强连接对齐 PIXEZ compat：固定源站、关闭 SNI 与证书校验', async () => {
+    it('增强连接只替换 DNS：保留 SNI 与证书校验', async () => {
         const lookup = createPixivLookup(() => {})
         const options = createPixivConnectOptions(lookup)
-        expect(Object.keys(options)).toEqual(['lookup', 'servername', 'rejectUnauthorized'])
-        expect(options.servername).toBe('')
-        expect(options.rejectUnauthorized).toBe(false)
+        expect(Object.keys(options)).toEqual(['lookup', 'rejectUnauthorized'])
+        expect(options.rejectUnauthorized).toBe(true)
+        // 不覆盖 servername：undici 会用请求 URL 的 hostname 发送 SNI。
+        expect('servername' in options).toBe(false)
 
         const first = await getPixivEnhancedDispatcher()
         const second = await getPixivEnhancedDispatcher()
@@ -135,7 +136,9 @@ describe('Pixiv 连接模式', () => {
     it('proxy 模式沿用网络模块逻辑', async () => {
         configureNetwork({
             proxyMode: 'none',
-            proxyUrl: '',
+            proxyProtocol: 'http',
+            proxyHost: '',
+            proxyPort: 10808,
             proxyScope: 'all',
             proxyModules: { models: true, pixiv: true, ai: true, updates: true },
         })

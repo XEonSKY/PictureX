@@ -423,6 +423,53 @@ describe('Pixiv 作者资料', () => {
         expect(detail.coverThumbUrl).toBe(`cache://${row.cover_local_key}`)
     })
 
+    it('作者头像落 profile pack，并回填 avatarLocalUrl', async () => {
+        const db = createFixture()
+        insertWork(db, { id: '814' })
+        const cache = createPixivImageCache({
+            dataDir: dataDir as string,
+            database: db,
+            fetchImpl: (async () =>
+                new Response(pngBytes(), {
+                    status: 200,
+                    headers: { 'content-type': 'image/png' },
+                })) as typeof fetch,
+        })
+        const client = {
+            async userDetail(userId: string): Promise<PixivUserDetail> {
+                return {
+                    userId,
+                    userName: '上游画师',
+                    account: '',
+                    comment: '',
+                    avatarUrl: 'https://i.pximg.net/avatar-814.png',
+                    following: false,
+                    totalWorks: 1,
+                }
+            },
+            async searchIllust(): Promise<PixivIllustSearchPage> {
+                throw new Error('不应调用搜索')
+            },
+        }
+        const detail = await refreshAuthorProfile({
+            database: db,
+            userId: '77',
+            client,
+            cache,
+            refresh: true,
+            now: () => 3_000_000,
+            view: { avatarUrl: (key) => `cache://${key}` },
+        })
+        const key = pixivImageCacheKey('https://i.pximg.net/avatar-814.png')
+        expect(detail.avatarLocalUrl).toBe(`cache://${key}`)
+        expect(cache.probe('avatar', 'https://i.pximg.net/avatar-814.png')).toMatchObject({
+            cacheKey: key,
+            ext: 'webp',
+            width: 128,
+            height: 128,
+        })
+    })
+
     it('关注状态写入上游并落本地记录', async () => {
         const db = createFixture()
         insertWork(db, { id: '821' })

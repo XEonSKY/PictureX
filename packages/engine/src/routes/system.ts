@@ -51,7 +51,7 @@ export interface SystemRouteDeps {
  * @returns 无
  */
 export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): void {
-    const { startedAt, database, mediaCacheRoot, dbPath, options } = deps
+    const { startedAt, database, dbPath, options } = deps
 
     router.get(healthRoute, () => ({
         status: 'ok' as const,
@@ -76,11 +76,11 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
             .prepare(
                 `SELECT COUNT(*) AS total,
                     COALESCE(SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END), 0) AS failed
-                 FROM thumb_cache`,
+                 FROM thumbs.thumb_index`,
             )
             .get() as { total: number; failed: number }
         const packBytes = thumbTiers.reduce(
-            (sum, size) => sum + thumbPackSize(mediaCacheRoot, size),
+            (sum, size) => sum + thumbPackSize(join(options.dataDir, 'cache'), size),
             0,
         )
         const vectorRow = database

@@ -179,7 +179,7 @@ async function downloadFileWithFallback(
             throw unavailable(error)
         }
         const primaryReason = describeFetchError(error)
-        logger?.warn('模型下载连接失败，改用备用源重试', {
+        logger?.warn('Model download connection failed; retrying with a mirror', {
             fileId: file.id,
             url: retryUrl,
             reason: primaryReason,

@@ -45,6 +45,58 @@ export interface WriteAssetOptions {
     readonly height?: number
     /** 当前时间，便于测试 */
     readonly now?: number
+    /**
+     * 延后同步相册索引库。
+     *
+     * 批量导入时由调用方在整批写完后统一调用 `syncAlbumAssets`，
+     * 把每张一次索引库事务降为每批一次。
+     */
+    readonly deferSync?: boolean
+    /**
+     * 延后写入应用数据库资产行。
+     *
+     * 批量导入时调用方收集 `pendingRow`，在一批文件复制完成后用一个事务统一登记，
+     * 把每张一次自动提交降为每批一次。
+     */
+    readonly deferInsert?: boolean
+}
+
+/** 待批量登记的应用数据库资产行。 */
+export interface PreparedAssetRow {
+    /** 相册 ID */
+    readonly albumId: string
+    /** 资产序号 */
+    readonly seq: number
+    /** 8 位序号十六进制 */
+    readonly seqHex: string
+    /** 来源设备 ID */
+    readonly originDevice: string
+    /** 全局资产 ID */
+    readonly globalId: string
+    /** 相对媒体根的存储键 */
+    readonly storageKey: string
+    /** 原始文件名 */
+    readonly filename: string
+    /** 扩展名 */
+    readonly ext: string
+    /** MIME 类型 */
+    readonly mime: string
+    /** 媒体类型 */
+    readonly kind: 'image' | 'video'
+    /** 文件字节数 */
+    readonly size: number
+    /** 宽度 */
+    readonly width: number
+    /** 高度 */
+    readonly height: number
+    /** SHA-256 */
+    readonly sha256: string
+    /** 拍摄时间 */
+    readonly takenAt: number | null
+    /** 入库时间 */
+    readonly addedAt: number
+    /** 目标绝对路径；批量登记失败时用于回滚文件 */
+    readonly targetPath: string
 }
 
 /** 写入结果。 */
@@ -59,6 +111,8 @@ export interface WrittenAsset {
     readonly storageKey: string
     /** 目标绝对路径 */
     readonly targetPath: string
+    /** 延后登记时的资产行；立即登记时为空 */
+    readonly pendingRow?: PreparedAssetRow
 }
 
 /**
@@ -154,43 +208,61 @@ export async function writeAsset(options: WriteAssetOptions): Promise<WrittenAss
         height = basic?.height ?? 0
     }
     const now = options.now ?? Date.now()
-    try {
-        options.database
-            .prepare(
-                `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
-                filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-                options.albumId,
-                seq,
-                seqHex,
-                options.originDevice,
-                createAssetId(options.originDevice, options.albumId, seq),
-                storageKey,
-                options.filename,
-                options.ext,
-                options.mime,
-                options.kind,
-                size,
-                Math.max(1, width),
-                Math.max(1, height),
-                options.sha256,
-                options.takenAt ?? null,
-                now,
-            )
-    } catch (error) {
-        // 登记失败时回滚已落盘的文件，避免数据目录里留下没有记录的死文件。
-        await rm(targetPath, { force: true })
-        throw error
-    }
-    syncAlbumAsset(options.database, options.albumId, seq)
-
-    return {
+    const globalId = createAssetId(options.originDevice, options.albumId, seq)
+    const pendingRow: PreparedAssetRow = {
+        albumId: options.albumId,
         seq,
         seqHex,
-        globalId: createAssetId(options.originDevice, options.albumId, seq),
+        originDevice: options.originDevice,
+        globalId,
         storageKey,
+        filename: options.filename,
+        ext: options.ext,
+        mime: options.mime,
+        kind: options.kind,
+        size,
+        width: Math.max(1, width),
+        height: Math.max(1, height),
+        sha256: options.sha256,
+        takenAt: options.takenAt ?? null,
+        addedAt: now,
         targetPath,
     }
+    if (options.deferInsert !== true) {
+        try {
+            options.database
+                .prepare(
+                    `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
+                    filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                )
+                .run(
+                    pendingRow.albumId,
+                    pendingRow.seq,
+                    pendingRow.seqHex,
+                    pendingRow.originDevice,
+                    pendingRow.globalId,
+                    pendingRow.storageKey,
+                    pendingRow.filename,
+                    pendingRow.ext,
+                    pendingRow.mime,
+                    pendingRow.kind,
+                    pendingRow.size,
+                    pendingRow.width,
+                    pendingRow.height,
+                    pendingRow.sha256,
+                    pendingRow.takenAt,
+                    pendingRow.addedAt,
+                )
+        } catch (error) {
+            // 登记失败时回滚已落盘的文件，避免数据目录里留下没有记录的死文件。
+            await rm(targetPath, { force: true })
+            throw error
+        }
+    }
+    if (options.deferSync !== true) {
+        syncAlbumAsset(options.database, options.albumId, seq)
+    }
+
+    return { seq, seqHex, globalId, storageKey, targetPath, pendingRow }
 }

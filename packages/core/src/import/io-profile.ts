@@ -1,12 +1,11 @@
 import { open } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
-import { isNetworkPath } from '../utils/network-path'
 import type { MediaFile } from './scanner'
 
 /** 磁盘 IO 画像。 */
 export interface IoProfile {
     /** 介质类型 */
-    readonly kind: 'ssd' | 'hdd' | 'network' | 'unknown'
+    readonly kind: 'ssd' | 'hdd' | 'unknown'
     /** 采样到的平均随机读取延迟，毫秒 */
     readonly latencyMs: number
     /** 建议的文件并发数 */
@@ -71,19 +70,16 @@ async function sampleLatency(path: string): Promise<number | null> {
 /**
  * 根据源目录与待导入文件探测磁盘类型并给出并发度。
  *
- * 网络路径直接按低并发处理；本地磁盘通过随机读取延迟区分固态与机械盘。
+ * 本地磁盘通过随机读取延迟区分固态与机械盘，采样失败时回退低并发。
  *
  * @param sourceRoot 源目录
  * @param files 待导入文件
  * @returns IO 画像
  */
 export async function probeIoProfile(
-    sourceRoot: string,
+    _sourceRoot: string,
     files: readonly MediaFile[],
 ): Promise<IoProfile> {
-    if (isNetworkPath(sourceRoot)) {
-        return { kind: 'network', latencyMs: 0, concurrency: clampConcurrency(3, files.length) }
-    }
     const candidates = files
         .filter((file) => file.size >= probeMinFileSize)
         .slice(0, probeSampleFiles)

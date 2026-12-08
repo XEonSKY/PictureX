@@ -1,6 +1,6 @@
 import type { AlbumSummary, AssetSummary, Settings, StorageInfo } from '@picturex/contracts'
 import type { RendererPluginContribution } from '@picturex/plugin-api'
-import { PxPixivLogo } from '@picturex/ui'
+import { PxPixivLogo } from '@xeonsky/app-ui'
 import { t } from '@picturex/renderer/lib/i18n'
 import { notifySuccess } from '@picturex/renderer/lib/notify'
 import { getAssetPixiv, listPixivWorks } from './api/pixiv'
@@ -73,7 +73,7 @@ export const pixivRendererPlugin: RendererPluginContribution = {
             key: 'pixiv',
             labelKey: 'settings.category.pixiv',
             category: 'pixiv',
-            group: 'extensions',
+            group: 'plugins',
             order: 20,
             component: SettingsPixivPanel,
             enabled,

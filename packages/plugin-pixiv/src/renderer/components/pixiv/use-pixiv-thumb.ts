@@ -6,6 +6,7 @@ import {
     isPixivImageFailed,
     loadPixivImageUrl,
     pixivImagePhase,
+    pixivImageSpeed,
     subscribePixivImagePhase,
 } from './pixiv-images'
 
@@ -47,6 +48,8 @@ export interface UsePixivThumbResult {
     status: Ref<PixivThumbStatus>
     /** 0..1 的真实进度；引擎尚未给出可信长度时为 null（环走不确定态） */
     progress: Ref<number | null>
+    /** 平滑后的下载速度（字节/秒）；只在收到字节事件后存在 */
+    speed: Ref<number | null>
     /** 是否显示进度环 */
     ringVisible: Ref<boolean>
     /** 失败原因（已脱敏） */
@@ -107,6 +110,7 @@ export function usePixivThumb(options: UsePixivThumbOptions): UsePixivThumbResul
     const phase = ref<PixivThumbPhase>('idle')
     const status = ref<PixivThumbStatus>('loading')
     const progress = ref<number | null>(null)
+    const speed = ref<number | null>(null)
     const ringVisible = ref(false)
     const error = ref<string | null>(null)
     const loaded = ref(false)
@@ -175,6 +179,7 @@ export function usePixivThumb(options: UsePixivThumbOptions): UsePixivThumbResul
         phase.value = 'idle'
         status.value = 'loading'
         progress.value = null
+        speed.value = null
         ringVisible.value = false
         error.value = null
     }
@@ -222,6 +227,7 @@ export function usePixivThumb(options: UsePixivThumbOptions): UsePixivThumbResul
             if (current !== token) {
                 return
             }
+            speed.value = pixivImageSpeed(remote)
             applyPhase(event.phase, event.progress, event.error)
         })
         const known = pixivImagePhase(remote)
@@ -319,6 +325,7 @@ export function usePixivThumb(options: UsePixivThumbOptions): UsePixivThumbResul
         phase,
         status,
         progress,
+        speed,
         ringVisible,
         error,
         loaded,

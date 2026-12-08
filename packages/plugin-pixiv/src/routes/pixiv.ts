@@ -1,4 +1,3 @@
-import { basename } from 'node:path'
 import {
     AppError,
     convertUgoiraRoute,
@@ -22,6 +21,7 @@ import {
     getPixivTagRoute,
     refreshPixivTagRoute,
     listPixivTagWorksRoute,
+    listPixivRelatedRoute,
     downloadPixivWorksRoute,
     loginPixivCodeRoute,
     loginPixivRoute,
@@ -39,6 +39,16 @@ import {
     listPixivFollowersRoute,
     listPixivFollowingRoute,
     searchPixivWorksRoute,
+    suggestPixivSearchRoute,
+    listPixivTrendingTagsRoute,
+    listPixivCommentsRoute,
+    addPixivCommentRoute,
+    listPixivCommentRepliesRoute,
+    listPixivRecommendedUsersRoute,
+    listPixivRelatedUsersRoute,
+    searchPixivUsersRoute,
+    listPixivSpotlightRoute,
+    listPixivBookmarkTagsRoute,
     syncPixivLibraryRoute,
     syncAssetPixivRoute,
     syncPixivRoute,
@@ -69,7 +79,18 @@ import {
     listAuthorWorksOnline,
     listFeedOnline,
     listMyBookmarksOnline,
+    listRelatedWorksOnline,
     listTagWorksOnline,
+    listTrendingTagsOnline,
+    listCommentsOnline,
+    listCommentRepliesOnline,
+    addCommentOnline,
+    listRecommendedUsersOnline,
+    listRelatedUsersOnline,
+    searchUsersOnline,
+    listSpotlightOnline,
+    listBookmarkTagsOnline,
+    searchSuggestionsOnline,
     searchWorksOnline,
 } from '../backend/online'
 import { readAssetPixivWork, syncAssetPixiv } from '../backend/sync'
@@ -97,6 +118,7 @@ import {
 import { describeFetchError } from '@picturex/core/net/errors'
 import { type TaskCenter } from '@picturex/core/jobs'
 import { type PixivImageCache } from '../backend/image-cache'
+import { createCachedImageUrlSigner } from '../backend/cache-urls'
 import { type FailureThrottle } from '@picturex/core/net/log-throttle'
 import { type Router } from '@picturex/contracts'
 
@@ -182,15 +204,37 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         userOffset,
     } = deps
 
+    // 头像/封面统一进 profile pack：签名器会先确认 pack 里真有这一条，
+    // 失效的索引行直接返回 null，让渲染层走上游地址而不是先 404。
+    const cachedImageUrl = createCachedImageUrlSigner({
+        database,
+        dataDir: options.dataDir,
+        secret: mediaSecret,
+    })
+
     /**
-     * 把已落盘的缓存键转成签名地址。
+     * 在线列表的屏蔽条件。
      *
-     * @param partition 缓存分区
-     * @param key 缓存键
-     * @returns 可直接展示的 pxcache 地址
+     * 标签按原文小写匹配，作者按上游 ID 匹配；AI 开关关闭时不过滤。
+     * 只作用于在线列表，本地资料库与已下载资产不受影响。
+     *
+     * @returns 屏蔽参数
      */
-    const cachedImageUrl = (partition: 'cover' | 'avatar', key: string): string =>
-        signCacheUrl(mediaSecret, `${partition}/${key}`, 7 * 24 * 60 * 60 * 1000)
+    const shieldFilter = (): {
+        hiddenTags: string[]
+        hiddenAuthors: string[]
+        hideAi: boolean
+    } => {
+        const store = getSettingsStore(options.dataDir)
+        return {
+            hiddenTags: store.get('pixiv.hiddenTags'),
+            hiddenAuthors: store.get('pixiv.hiddenAuthors'),
+            hideAi: store.get('pixiv.hideAiWorks'),
+        }
+    }
+
+    /** 上次自动补偿同步的时间；0 表示本进程还没触发过。 */
+    let autoRepairSyncAt = 0
 
     /** 作者/标签展示选项：本地缩略图、已落盘封面与头像。 */
     const profileView = {
@@ -260,13 +304,21 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         // 读取即静默修复：早期缓存可能缺作者 ID，作者维度无法归属。
         // 清掉这些行并自动起一轮资料库同步，用户无需再手动点「清理无效档案」。
         const repaired = repairPixivData({ database })
-        if (repaired.works > 0 && readPixivStatus(options.dataDir).configured) {
+        // 自动补偿每进程最多半小时一次：数据反复不达标时不能每读一页就新建任务。
+        const now = Date.now()
+        if (
+            repaired.works > 0 &&
+            readPixivStatus(options.dataDir).configured &&
+            now - autoRepairSyncAt > 30 * 60_000
+        ) {
+            autoRepairSyncAt = now
             const task = taskCenter.create({ type: 'pixiv-library-sync' })
             launchPixivLibrarySync(task.id)
         }
         return listPixivWorks(database, ctx.query, {
             thumbUrl: pixivCoverUrl,
             allowR18: getSettingsStore(options.dataDir).get('pixiv.showR18'),
+            ...shieldFilter(),
         })
     })
 
@@ -362,17 +414,18 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         const url = assertPixivImageUrl(ctx.body.url)
         // usage 决定分区：thumb 走列表缩略图，original 只给查看器补源文件用。
         const partition = ctx.body.usage
-        // 事件作用域由该图所属分区派生：一次列表渲染与一个查看器实例不会互相串线。
-        const scope = `pixiv-image:${partition}`
+        // 优先使用请求方的单图作用域，让前端能把进度精确关联到某次加载；
+        // 旧调用方不传时仍按分区派生，保持事件兼容。
+        const scope = ctx.body.scope ?? `pixiv-image:${partition}`
         try {
             if (ctx.body.refresh) {
                 // 强制重取只让这一张失效：整分区清理会把该档全部缓存打掉并引发回源风暴。
                 pixivImageCache.remove(partition, url)
             }
             const entry = await pixivImageCache.ensure({ partition, url, scope })
-            // 签名的是「相对 cache/ 的路径」：pxcache 协议据此定位 cache/pixiv/<分区>/<文件名>，
-            // 只签文件名会被解析到 cache/remote 下而 404。
-            const signedKey = `${partition}/${basename(entry.path)}`
+            // 直接签条目给出的逻辑键：单文件是 <分区>/<文件名>，pack 分区是
+            // thumb/<键> 或 profile/<种类>/<键>，协议按同一规则定位文件或 pack 切片。
+            const signedKey = entry.urlKey
             return {
                 url: signCacheUrl(mediaSecret, signedKey, 24 * 60 * 60 * 1000),
                 cacheKey: entry.cacheKey,
@@ -500,12 +553,43 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         }
         const client = await requirePixivClient()
         const detail = await client.userDetail(userId)
+        // 自己的头像与封面都进 profile pack：下次离线或地址换域名时仍能直接显示。
+        let avatarLocalKey: string | null = null
+        if (detail.avatarUrl !== null && detail.avatarUrl !== undefined) {
+            try {
+                const entry = await pixivImageCache.ensure({
+                    partition: 'avatar',
+                    url: detail.avatarUrl,
+                })
+                avatarLocalKey = entry.cacheKey
+            } catch {
+                // 落盘失败不影响账号资料返回，前端仍可走远程代理。
+            }
+        }
+        let coverLocalKey: string | null = null
+        if (detail.coverUrl !== null && detail.coverUrl !== undefined) {
+            try {
+                const entry = await pixivImageCache.ensure({
+                    partition: 'cover',
+                    url: detail.coverUrl,
+                })
+                coverLocalKey = entry.cacheKey
+            } catch {
+                // 封面落盘失败不影响返回，前端仍可走远程代理。
+            }
+        }
         return {
             userId: detail.userId,
             userName: detail.userName,
             account: detail.account,
             avatarUrl: detail.avatarUrl,
+            avatarLocalUrl:
+                avatarLocalKey === null ? null : cachedImageUrl('avatar', avatarLocalKey),
+            coverUrl: detail.coverUrl,
+            coverLocalUrl: coverLocalKey === null ? null : cachedImageUrl('cover', coverLocalKey),
             totalWorks: detail.totalWorks,
+            followingCount: detail.followingCount,
+            followerCount: detail.followerCount,
         }
     })
 
@@ -554,6 +638,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             refresh: ctx.body.refresh,
             client: await requirePixivClient(),
             view: profileView,
+            cache: pixivImageCache,
         }),
     )
 
@@ -583,6 +668,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             userId: ctx.params.userId,
             limit: ctx.query.limit,
             allowR18: getSettingsStore(options.dataDir).get('pixiv.showR18'),
+            ...shieldFilter(),
             ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
         }),
     )
@@ -595,6 +681,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             tag: ctx.params.tag,
             refresh: ctx.body.refresh,
             client: await requirePixivClient(),
+            cache: pixivImageCache,
         }),
     )
 
@@ -605,23 +692,68 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             tag: ctx.params.tag,
             limit: ctx.query.limit,
             allowR18: getSettingsStore(options.dataDir).get('pixiv.showR18'),
+            ...shieldFilter(),
             ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
         }),
     )
 
-    router.post(downloadPixivWorksRoute, async (ctx) =>
-        downloadPixivWorks({
+    router.get(listPixivRelatedRoute, async (ctx) =>
+        listRelatedWorksOnline({
             database,
-            dataDir: options.dataDir,
             client: await requirePixivClient(),
-            illustIds: ctx.body.illustIds,
-            target: ctx.body.target,
-            ugoiraToGif: ctx.body.ugoiraToGif,
-            bookmarkAfter: ctx.body.bookmarkAfter,
-            deviceId: getOrCreateMachineId(options.dataDir),
-            logger,
+            illustId: ctx.params.illustId,
+            limit: ctx.query.limit,
+            allowR18: getSettingsStore(options.dataDir).get('pixiv.showR18'),
+            ...shieldFilter(),
+            ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
         }),
     )
+
+    router.post(downloadPixivWorksRoute, async (ctx) => {
+        // 先确认登录与目标可用，再建任务：参数错误不应该在后台才暴露。
+        const client = await requirePixivClient()
+        const task = taskCenter.create({
+            type: 'pixiv-download',
+            ...(ctx.body.target.kind === 'album' ? { albumId: ctx.body.target.albumId } : {}),
+            payload: {
+                illustIds: ctx.body.illustIds,
+                target: ctx.body.target,
+                ugoiraToGif: ctx.body.ugoiraToGif,
+                bookmarkAfter: ctx.body.bookmarkAfter,
+            },
+        })
+        try {
+            taskCenter.start(task.id)
+        } catch {
+            taskCenter.fail(task.id, 'PIXIV_SYNC_FAILED')
+            throw new AppError('UNAVAILABLE', 'Pixiv 下载任务无法启动')
+        }
+        const signal = taskCenter.signal(task.id)
+        void (async () => {
+            try {
+                const result = await downloadPixivWorks({
+                    database,
+                    dataDir: options.dataDir,
+                    client,
+                    illustIds: ctx.body.illustIds,
+                    target: ctx.body.target,
+                    ugoiraToGif: ctx.body.ugoiraToGif,
+                    bookmarkAfter: ctx.body.bookmarkAfter,
+                    deviceId: getOrCreateMachineId(options.dataDir),
+                    logger,
+                    signal,
+                })
+                taskCenter.complete(task.id, result)
+            } catch (error) {
+                logger.warn(
+                    'Pixiv 下载任务失败',
+                    error instanceof Error ? error.message : String(error),
+                )
+                taskCenter.fail(task.id, 'PIXIV_SYNC_FAILED')
+            }
+        })()
+        return { taskId: task.id }
+    })
 
     router.get(listPixivFeedRoute, async (ctx) =>
         listFeedOnline({
@@ -630,8 +762,11 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             // 未登录时由 requirePixivClient() 抛出与其它 Pixiv 路由一致的登录引导错误。
             client: await requirePixivClient(),
             kind: ctx.query.kind,
+            mode: ctx.query.mode,
             limit: ctx.query.limit,
             allowR18: getSettingsStore(options.dataDir).get('pixiv.showR18'),
+            ...shieldFilter(),
+            ...(ctx.query.date === undefined ? {} : { date: ctx.query.date }),
             ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
         }),
     )
@@ -642,6 +777,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             client: await requirePixivClient(),
             restrict: ctx.query.restrict,
             limit: ctx.query.limit,
+            ...(ctx.query.tag === undefined ? {} : { tag: ctx.query.tag }),
             ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
         }),
     )
@@ -668,9 +804,91 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             client: await requirePixivClient(),
             word: ctx.query.word,
             sort: ctx.query.sort,
+            target: ctx.query.target,
             limit: ctx.query.limit,
             allowR18: getSettingsStore(options.dataDir).get('pixiv.showR18'),
+            ...shieldFilter(),
             ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
         }),
     )
+
+    router.get(suggestPixivSearchRoute, async (ctx) => ({
+        words: await searchSuggestionsOnline({
+            client: await requirePixivClient(),
+            word: ctx.query.word,
+        }),
+    }))
+
+    router.get(listPixivTrendingTagsRoute, async () => {
+        const client = await requirePixivClient()
+        return { items: await listTrendingTagsOnline({ client }) }
+    })
+
+    router.get(listPixivCommentsRoute, async (ctx) =>
+        listCommentsOnline({
+            client: await requirePixivClient(),
+            illustId: ctx.params.illustId,
+            limit: ctx.query.limit,
+            ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
+        }),
+    )
+
+    router.post(addPixivCommentRoute, async (ctx) =>
+        addCommentOnline({
+            client: await requirePixivClient(),
+            illustId: ctx.params.illustId,
+            comment: ctx.body.comment,
+            ...(ctx.body.parentCommentId === undefined
+                ? {}
+                : { parentCommentId: ctx.body.parentCommentId }),
+        }),
+    )
+
+    router.get(listPixivCommentRepliesRoute, async (ctx) =>
+        listCommentRepliesOnline({
+            client: await requirePixivClient(),
+            commentId: ctx.params.commentId,
+            limit: ctx.query.limit,
+            ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
+        }),
+    )
+
+    router.get(listPixivRecommendedUsersRoute, async (ctx) =>
+        listRecommendedUsersOnline({
+            client: await requirePixivClient(),
+            limit: ctx.query.limit,
+            ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
+        }),
+    )
+
+    router.get(listPixivRelatedUsersRoute, async (ctx) =>
+        listRelatedUsersOnline({
+            client: await requirePixivClient(),
+            userId: ctx.query.userId,
+            limit: ctx.query.limit,
+            ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
+        }),
+    )
+
+    router.get(searchPixivUsersRoute, async (ctx) =>
+        searchUsersOnline({
+            client: await requirePixivClient(),
+            word: ctx.query.word,
+            limit: ctx.query.limit,
+            ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
+        }),
+    )
+
+    router.get(listPixivSpotlightRoute, async (ctx) =>
+        listSpotlightOnline({
+            client: await requirePixivClient(),
+            limit: ctx.query.limit,
+            ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
+        }),
+    )
+
+    router.get(listPixivBookmarkTagsRoute, async () => {
+        const client = await requirePixivClient()
+        return listBookmarkTagsOnline({ client })
+    })
 }

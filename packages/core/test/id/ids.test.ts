@@ -13,8 +13,9 @@ import {
     isAssetId,
     isMachineId,
     parseAssetId,
-    readSequenceState,
 } from '../../src/id/index.ts'
+import { albumWriteLockPath } from '../../src/locks/index.ts'
+import { closeAllAlbumDatabases, readSequenceState } from '../../src/album/index.ts'
 
 let workDir: string | undefined
 
@@ -28,6 +29,7 @@ function createWorkDir(): string {
 }
 
 afterEach(() => {
+    closeAllAlbumDatabases()
     if (workDir) {
         rmSync(workDir, { recursive: true, force: true })
         workDir = undefined
@@ -35,14 +37,14 @@ afterEach(() => {
 })
 
 /**
- * 写入导入锁文件。
+ * 写入相册写入锁文件。
  *
  * @param dataDir 相册数据目录
  * @param content 锁文件内容
  * @returns 锁文件路径
  */
-function writeImportLock(dataDir: string, content: string): string {
-    const path = join(dataDir, 'metadata', 'import.lock')
+function writeAlbumLock(dataDir: string, content: string): string {
+    const path = albumWriteLockPath(dataDir)
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, content)
     return path
@@ -113,10 +115,10 @@ describe('序号分配', () => {
         expect(readSequenceState(dataDir).next).toBe(12)
     })
 
-    it('序号与锁都写在数据目录，媒体根不留 metadata', async () => {
+    it('序号写在 index.db，媒体根不留 metadata', async () => {
         const { root, dataDir } = albumPaths()
         await allocateSequence(dataDir, 1, { blockSize: 256 })
-        expect(existsSync(join(dataDir, 'metadata', 'sequence.json'))).toBe(true)
+        expect(readSequenceState(dataDir).next).toBe(2)
         expect(existsSync(join(root, 'metadata'))).toBe(false)
     })
 
@@ -128,10 +130,10 @@ describe('序号分配', () => {
         expect(readSequenceState(dataDir).next).toBe(5)
     })
 
-    it('序号文件损坏时按默认值自愈', async () => {
+    it('旧序号文件损坏时按默认值自愈', async () => {
         const { dataDir } = albumPaths()
-        mkdirSync(join(dataDir, 'metadata'), { recursive: true })
-        writeFileSync(join(dataDir, 'metadata', 'sequence.json'), '{')
+        mkdirSync(join(dataDir, 'backup', 'state'), { recursive: true })
+        writeFileSync(join(dataDir, 'backup', 'state', 'sequence.json'), '{')
 
         // 损坏不应抛错，而是回到「从未分配」，由 maxAssetSeq 兜底。
         expect(readSequenceState(dataDir).next).toBe(1)
@@ -145,9 +147,9 @@ describe('序号分配', () => {
         expect(range.start).toBe(101)
     })
 
-    it('接管持有进程已退出的残留导入锁', async () => {
+    it('接管持有进程已退出的残留写入锁', async () => {
         const { dataDir } = albumPaths()
-        const lockPath = writeImportLock(
+        const lockPath = writeAlbumLock(
             dataDir,
             JSON.stringify({ pid: 2147483647, hostname: hostname(), startedAt: Date.now() }),
         )
@@ -157,25 +159,25 @@ describe('序号分配', () => {
         expect(existsSync(lockPath)).toBe(false)
     })
 
-    it('损坏的导入锁文件可恢复', async () => {
+    it('损坏的写入锁文件可恢复', async () => {
         const { dataDir } = albumPaths()
-        const lockPath = writeImportLock(dataDir, '{not-json')
+        const lockPath = writeAlbumLock(dataDir, '{not-json')
 
         const range = await allocateSequence(dataDir, 1, { blockSize: 256 })
         expect(range).toEqual({ start: 1, end: 2 })
         expect(existsSync(lockPath)).toBe(false)
     })
 
-    it('活跃导入锁超时后仍报获取失败', async () => {
+    it('活跃写入锁超时后仍报获取失败', async () => {
         const { dataDir } = albumPaths()
-        const lockPath = writeImportLock(
+        const lockPath = writeAlbumLock(
             dataDir,
             JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: Date.now() }),
         )
 
         await expect(
             allocateSequence(dataDir, 1, { blockSize: 256, lockTimeoutMs: 30 }),
-        ).rejects.toThrow('获取导入锁超时')
+        ).rejects.toThrow('获取相册写入锁超时')
         expect(existsSync(lockPath)).toBe(true)
     })
 

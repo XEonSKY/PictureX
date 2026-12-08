@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxCheckbox, PxDialog } from '@picturex/ui'
+import { PxCheckbox, PxDialog } from '@xeonsky/app-ui'
 import { batchAssets } from '../lib/engine'
 import { ensureGlobalTags, useGlobalTags } from '../lib/global-tags'
 import { t } from '../lib/i18n'

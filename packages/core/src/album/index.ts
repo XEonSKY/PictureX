@@ -7,26 +7,43 @@ export {
     listAlbumDirectories,
     openAlbumData,
     openAlbumPackage,
-    readAlbumDataAssets,
-    readAlbumManifestAssets,
     reconnectAlbum,
     renameAlbumData,
     renameAlbumPackage,
-    updateAlbumDataCounts,
-    updateAlbumManifestCounts,
-    writeAlbumDataAssets,
-    writeAlbumManifestAssets,
-    manifestAssetsFromRows,
 } from './manifest'
 export type { AlbumPackage, CreateAlbumOptions } from './manifest'
 export {
-    albumDatabasePath,
+    getAlbumMeta,
+    putAlbumMeta,
+    readAlbumState,
+    readAlbumSyncState,
+    readSequenceState,
+    writeAlbumSnapshotMeta,
+    writeAlbumSyncMeta,
+    writeSequenceState,
+} from './sync-state'
+export type { AlbumState, SequenceState, SyncIncludedSegment } from './sync-state'
+export {
+    removeLegacyVectorDir,
+    LEGACY_VECTOR_DIR,
+    legacyIndexDatabasePath,
+    legacyMetadataDir,
+    legacyVectorDir,
+    migrateAlbumPackage,
+    needsLegacyMigration,
+} from './migrate'
+export type { AlbumMigrationResult, MigrateAlbumPackageOptions } from './migrate'
+export {
+    albumIndexDatabaseExists,
+    albumIndexDatabasePath,
+    albumVectorsDatabasePath,
     albumDataDirOfId,
     albumDatabaseConnectionCount,
     closeAlbumDatabase,
     closeAllAlbumDatabases,
     importAlbumDatabase,
     openAlbumDatabase,
+    openAlbumVectorsDatabase,
     syncAlbumAsset,
     syncAlbumAssets,
     syncAlbumMeta,

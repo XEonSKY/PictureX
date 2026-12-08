@@ -33,7 +33,6 @@ export {
     isAssetId,
     isMachineId,
     parseAssetId,
-    readSequenceState,
 } from '@picturex/core/id'
 export type { AllocateOptions, SequenceRange, SequenceState } from '@picturex/core/id'
 export {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { TaskSummary } from '@picturex/contracts'
-import { PxCheckbox, PxIcon, PxIconButton } from '@picturex/ui'
+import { PxCheckbox, PxIcon, PxIconButton } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import {
     taskDetailsText,

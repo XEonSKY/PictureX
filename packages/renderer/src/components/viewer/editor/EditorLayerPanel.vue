@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxSlider } from '@picturex/ui'
+import { PxSlider } from '@xeonsky/app-ui'
 import { backgroundLayerId } from '../../../lib/editor-core'
 import type { EditorLayer } from '../../../lib/editor-core'
 import { t } from '../../../lib/i18n'

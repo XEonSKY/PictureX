@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { ExportFormat } from '@picturex/contracts'
-import { PxDialog, PxSelect } from '@picturex/ui'
+import { PxDialog, PxSelect } from '@xeonsky/app-ui'
 import { exportAlbumAssets } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'

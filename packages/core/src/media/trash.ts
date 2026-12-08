@@ -1,9 +1,57 @@
-import { unlink } from 'node:fs/promises'
-import { resolve, sep } from 'node:path'
+import { existsSync } from 'node:fs'
+import { copyFile, mkdir, rename, rm, unlink } from 'node:fs/promises'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { AppError } from '@picturex/contracts'
 import type { AppDatabase } from '../database'
+import { thumbsPrepare } from '../database/thumbs'
+import { syncAlbumAsset, syncAlbumAssets } from '../album/album-db'
+import { withAlbumWriteLock } from '../locks'
 import { compactThumbPacks } from './thumbs/gc'
-import { syncAlbumAsset } from '../album/album-db'
+
+/**
+ * 回收站。
+ *
+ * 软删除时把媒体文件从媒体根移入相册数据目录的 `trash/`，让用户文件目录只保留
+ * 仍在相册里的媒体；恢复时移回原位，彻底删除时物理清理。关联相册的源目录只读，
+ * 不移动任何文件，删除即解绑。
+ */
+
+/** 回收站目录名，位于相册数据目录内。 */
+const TRASH_DIR_NAME = 'trash'
+
+/** 相册的存储布局。 */
+interface AlbumLayout {
+    /** 相册种类 */
+    readonly kind: string
+    /** 媒体根（相册根或关联源目录） */
+    readonly mediaRoot: string
+    /** 相册数据目录 */
+    readonly dataDir: string
+}
+
+/** 待处理的资产行。 */
+interface TrashAssetRow {
+    /** 资产序号 */
+    readonly seq: number
+    /** 相对媒体根的存储键 */
+    readonly storage_key: string
+}
+
+/** 软删除结果。 */
+export interface DeleteAssetsResult {
+    /** 已标记删除的资产数 */
+    readonly deleted: number
+    /** 实际移入回收站的文件数 */
+    readonly moved: number
+}
+
+/** 恢复结果。 */
+export interface RestoreAssetsResult {
+    /** 已恢复的资产数 */
+    readonly restored: number
+    /** 实际移回媒体根的文件数 */
+    readonly moved: number
+}
 
 /** 回收站清理参数。 */
 export interface PurgeAlbumTrashOptions {
@@ -25,30 +73,324 @@ export interface PurgeAlbumTrashResult {
     readonly reclaimedBytes: number
 }
 
-/** 待清理的资产行。 */
-interface TrashAssetRow {
-    /** 资产序号 */
-    readonly seq: number
-    /** 相对媒体根的存储键 */
-    readonly storage_key: string
+/** 回收站操作参数。 */
+export interface TrashOperationOptions {
+    /** 应用数据库 */
+    readonly database: AppDatabase
+    /** 相册 ID */
+    readonly albumId: string
+    /** 目标资产序号 */
+    readonly seqs: readonly number[]
+    /** 当前时间，便于测试 */
+    readonly now?: number
 }
 
 /**
- * 读取相册媒体根目录的绝对路径。
+ * 计算相册回收站目录。
  *
- * 媒体文件就放在相册文件夹（或关联源目录）里，媒体根即相册根。
- *
- * @param root 相册根目录绝对路径
- * @returns 媒体根绝对路径
+ * @param dataDir 相册数据目录
+ * @returns `trash` 目录绝对路径
  */
-function resolveMediaRoot(root: string): string {
-    return resolve(root)
+export function albumTrashDir(dataDir: string): string {
+    return join(dataDir, TRASH_DIR_NAME)
 }
 
 /**
- * 物理清理相册回收站：删除已标记删除的媒体文件及其数据库记录。
+ * 计算某条资产在回收站中的文件名。
  *
- * 文件路径必须位于媒体根目录内，越界存储键只清理数据库行、不删除文件；
+ * 以 8 位十六进制序号作前缀，保证同一相册内不同资产即使同名也不会互相覆盖，
+ * 同时保留原文件名便于用户在资源管理器里辨认。
+ *
+ * @param seq 资产序号
+ * @param storageKey 相对媒体根的存储键
+ * @returns 回收站文件名
+ */
+export function albumTrashFileName(seq: number, storageKey: string): string {
+    return `${seq.toString(16).padStart(8, '0')}-${basename(storageKey)}`
+}
+
+/**
+ * 读取相册的存储布局。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @returns 布局；相册不存在时返回 null
+ */
+function albumLayoutOf(database: AppDatabase, albumId: string): AlbumLayout | null {
+    const row = database
+        .prepare('SELECT kind, root_path, data_dir FROM albums WHERE id = ?')
+        .get(albumId) as { kind: string; root_path: string; data_dir: string } | undefined
+    if (!row) {
+        return null
+    }
+    // 示例相册等演示记录可能没有真实目录：此时只改数据库，不移动文件、也不加锁，
+    // 避免把 `.px` 写进进程工作目录。
+    const dataDir =
+        row.data_dir.length > 0
+            ? row.data_dir
+            : row.root_path.length > 0
+              ? join(row.root_path, '.px')
+              : ''
+    return {
+        kind: row.kind,
+        mediaRoot: row.root_path.length > 0 ? resolve(row.root_path) : '',
+        dataDir,
+    }
+}
+
+/**
+ * 判断路径是否位于某个目录内（含子目录，不含目录本身）。
+ *
+ * @param root 根目录
+ * @param target 目标路径
+ * @returns 位于根目录内返回 true
+ */
+function isInside(root: string, target: string): boolean {
+    return target.startsWith(`${root}${sep}`)
+}
+
+/**
+ * 在相册写入锁内执行；没有可用数据目录时直接执行。
+ *
+ * @typeParam T 返回值类型
+ * @param layout 相册布局
+ * @param task 写操作
+ * @returns 任务返回值
+ */
+function runLocked<T>(layout: AlbumLayout, task: () => Promise<T>): Promise<T> {
+    return layout.dataDir.length > 0 ? withAlbumWriteLock(layout.dataDir, task) : task()
+}
+
+/**
+ * 移动文件；跨盘（EXDEV）时退化为复制后删除。
+ *
+ * @param source 源路径
+ * @param target 目标路径
+ * @returns 无
+ * @throws {Error} 目标已存在或移动失败时抛出
+ */
+async function moveFile(source: string, target: string): Promise<void> {
+    await mkdir(dirname(target), { recursive: true })
+    try {
+        await rename(source, target)
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {
+            throw error
+        }
+        await copyFile(source, target)
+        await unlink(source)
+    }
+}
+
+/**
+ * 在目标目录内生成不冲突的文件名，占用时追加 `_1/_2/…` 后缀。
+ *
+ * @param target 期望路径
+ * @returns 未被占用的路径
+ */
+function availablePath(target: string): string {
+    if (!existsSync(target)) {
+        return target
+    }
+    const dot = target.lastIndexOf('.')
+    const stem = dot > target.lastIndexOf(sep) ? target.slice(0, dot) : target
+    const ext = dot > target.lastIndexOf(sep) ? target.slice(dot) : ''
+    let index = 1
+    for (;;) {
+        const candidate = `${stem}_${String(index)}${ext}`
+        if (!existsSync(candidate)) {
+            return candidate
+        }
+        index += 1
+    }
+}
+
+/**
+ * 把资产软删除：标记删除时间，普通相册的媒体文件移入回收站。
+ *
+ * 关联相册只在本地解绑，源目录里的文件一个字节都不动。整批操作在相册写入锁内
+ * 串行执行，文件移动失败只记入回收站缺失，不会让数据库停在半删状态。
+ *
+ * @param options 操作参数
+ * @returns 删除与移动数量
+ * @throws {AppError} 相册不存在时抛出 NOT_FOUND
+ */
+export async function deleteAssets(options: TrashOperationOptions): Promise<DeleteAssetsResult> {
+    const layout = albumLayoutOf(options.database, options.albumId)
+    if (!layout) {
+        throw new AppError('NOT_FOUND', '相册不存在')
+    }
+    return runLocked(layout, () => deleteAssetsLocked(layout, options))
+}
+
+/**
+ * 在已持有相册写入锁的前提下把资产软删除。
+ *
+ * 导入流程需要「先删旧条目、再写新条目」且全程持有同一把锁，
+ * 因此删除逻辑单独暴露，避免在同一把锁上重入等待。
+ *
+ * @param layout 相册布局
+ * @param options 操作参数
+ * @returns 删除与移动数量
+ */
+async function deleteAssetsLocked(
+    layout: AlbumLayout,
+    options: TrashOperationOptions,
+): Promise<DeleteAssetsResult> {
+    const seqs = [...new Set(options.seqs)]
+    if (seqs.length === 0) {
+        return { deleted: 0, moved: 0 }
+    }
+    const now = options.now ?? Date.now()
+    {
+        const placeholders = seqs.map(() => '?').join(', ')
+        const rows = options.database
+            .prepare(
+                `SELECT seq, storage_key FROM assets
+                 WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})
+                 ORDER BY seq ASC`,
+            )
+            .all(options.albumId, ...seqs) as unknown as TrashAssetRow[]
+        if (rows.length === 0) {
+            return { deleted: 0, moved: 0 }
+        }
+        let moved = 0
+        if (layout.kind === 'owned') {
+            const trashDir = albumTrashDir(layout.dataDir)
+            for (const row of rows) {
+                const source = resolve(layout.mediaRoot, row.storage_key)
+                if (!isInside(layout.mediaRoot, source) || !existsSync(source)) {
+                    continue
+                }
+                try {
+                    await moveFile(
+                        source,
+                        join(trashDir, albumTrashFileName(row.seq, row.storage_key)),
+                    )
+                    moved += 1
+                } catch {
+                    // 移动失败保持文件在原位：恢复时按「文件仍在媒体根」处理即可。
+                }
+            }
+        }
+        const deleted = options.database.transaction(() => {
+            const update = options.database.prepare(
+                `UPDATE assets SET deleted_at = ?
+                 WHERE album_id = ? AND seq = ? AND deleted_at IS NULL`,
+            )
+            let count = 0
+            for (const row of rows) {
+                const result = update.run(now, options.albumId, row.seq) as {
+                    changes: number | bigint
+                }
+                count += Number(result.changes)
+            }
+            return count
+        })
+        syncAlbumAssets(
+            options.database,
+            options.albumId,
+            rows.map((row) => row.seq),
+        )
+        return { deleted, moved }
+    }
+}
+
+/**
+ * 为导入流程提供「已持锁」软删除。
+ *
+ * @param options 操作参数；调用方必须已持有该相册的写入锁
+ * @returns 删除与移动数量
+ * @throws {AppError} 相册不存在时抛出 NOT_FOUND
+ */
+export async function deleteAssetsWithinLock(
+    options: TrashOperationOptions,
+): Promise<DeleteAssetsResult> {
+    const layout = albumLayoutOf(options.database, options.albumId)
+    if (!layout) {
+        throw new AppError('NOT_FOUND', '相册不存在')
+    }
+    return deleteAssetsLocked(layout, options)
+}
+
+/**
+ * 从回收站恢复资产：标记改回未删除，并把媒体文件移回媒体根。
+ *
+ * 目标位置被占用时追加 `_1/_2` 后缀；回收站里找不到文件（例如用户手动清理）时
+ * 只恢复数据库状态，交给后续「文件缺失」提示处理。
+ *
+ * @param options 操作参数
+ * @returns 恢复与移动数量
+ * @throws {AppError} 相册不存在时抛出 NOT_FOUND
+ */
+export async function restoreAssets(options: TrashOperationOptions): Promise<RestoreAssetsResult> {
+    const layout = albumLayoutOf(options.database, options.albumId)
+    if (!layout) {
+        throw new AppError('NOT_FOUND', '相册不存在')
+    }
+    const seqs = [...new Set(options.seqs)]
+    if (seqs.length === 0) {
+        return { restored: 0, moved: 0 }
+    }
+    return runLocked(layout, async () => {
+        const placeholders = seqs.map(() => '?').join(', ')
+        const rows = options.database
+            .prepare(
+                `SELECT seq, storage_key FROM assets
+                 WHERE album_id = ? AND deleted_at IS NOT NULL AND seq IN (${placeholders})
+                 ORDER BY seq ASC`,
+            )
+            .all(options.albumId, ...seqs) as unknown as TrashAssetRow[]
+        if (rows.length === 0) {
+            return { restored: 0, moved: 0 }
+        }
+        let moved = 0
+        if (layout.kind === 'owned') {
+            const trashDir = albumTrashDir(layout.dataDir)
+            for (const row of rows) {
+                const source = join(trashDir, albumTrashFileName(row.seq, row.storage_key))
+                if (!existsSync(source)) {
+                    continue
+                }
+                const target = resolve(layout.mediaRoot, row.storage_key)
+                if (!isInside(layout.mediaRoot, target)) {
+                    continue
+                }
+                try {
+                    await moveFile(source, availablePath(target))
+                    moved += 1
+                } catch {
+                    // 移回失败保持回收站文件，用户可再次尝试。
+                }
+            }
+        }
+        const restored = options.database.transaction(() => {
+            const update = options.database.prepare(
+                `UPDATE assets SET deleted_at = NULL
+                 WHERE album_id = ? AND seq = ? AND deleted_at IS NOT NULL`,
+            )
+            let count = 0
+            for (const row of rows) {
+                const result = update.run(options.albumId, row.seq) as {
+                    changes: number | bigint
+                }
+                count += Number(result.changes)
+            }
+            return count
+        })
+        syncAlbumAssets(
+            options.database,
+            options.albumId,
+            rows.map((row) => row.seq),
+        )
+        return { restored, moved }
+    })
+}
+
+/**
+ * 物理清理相册回收站：删除媒体文件（回收站或原位置）及其数据库记录。
+ *
+ * 文件路径必须位于媒体根或回收站目录内，越界存储键只清理数据库行、不删除文件；
  * 文件缺失或删除失败均不中断，返回数据库实际删除的资产行数。
  *
  * @param options 清理参数
@@ -58,75 +400,83 @@ function resolveMediaRoot(root: string): string {
 export async function purgeAlbumTrash(
     options: PurgeAlbumTrashOptions,
 ): Promise<PurgeAlbumTrashResult> {
-    const album = options.database
-        .prepare('SELECT root_path FROM albums WHERE id = ?')
-        .get(options.albumId) as { root_path: string } | undefined
-    if (!album) {
+    const layout = albumLayoutOf(options.database, options.albumId)
+    if (!layout) {
         throw new AppError('NOT_FOUND', '相册不存在')
     }
-
     const seqs = options.seqs
     if (seqs !== undefined && seqs.length === 0) {
         return { removed: 0, reclaimedBytes: 0 }
     }
 
-    const mediaRoot = resolveMediaRoot(resolve(album.root_path))
-    const condition = seqs === undefined ? '' : ` AND seq IN (${seqs.map(() => '?').join(', ')})`
-    const rows = options.database
-        .prepare(
-            `SELECT seq, storage_key FROM assets
-             WHERE album_id = ? AND deleted_at IS NOT NULL${condition}
-             ORDER BY seq ASC`,
-        )
-        .all(options.albumId, ...(seqs ?? [])) as unknown as TrashAssetRow[]
+    const outcome = await runLocked(layout, async () => {
+        const condition =
+            seqs === undefined ? '' : ` AND seq IN (${seqs.map(() => '?').join(', ')})`
+        const rows = options.database
+            .prepare(
+                `SELECT seq, storage_key FROM assets
+                 WHERE album_id = ? AND deleted_at IS NOT NULL${condition}
+                 ORDER BY seq ASC`,
+            )
+            .all(options.albumId, ...(seqs ?? [])) as unknown as TrashAssetRow[]
+        if (rows.length === 0) {
+            return { removed: 0, rows }
+        }
 
-    const removed = options.database.transaction(() => {
-        const deleteAsset = options.database.prepare(
-            'DELETE FROM assets WHERE album_id = ? AND seq = ?',
-        )
-        const deleteTags = options.database.prepare(
-            'DELETE FROM asset_tags WHERE album_id = ? AND asset_seq = ?',
-        )
-        const deleteThumbs = options.database.prepare(
-            'DELETE FROM thumb_cache WHERE album_id = ? AND asset_seq = ?',
-        )
-        const deleteLqip = options.database.prepare(
-            'DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?',
-        )
-        let count = 0
-        for (const row of rows) {
-            const result = deleteAsset.run(options.albumId, row.seq) as {
-                changes: number | bigint
+        const removed = options.database.transaction(() => {
+            const deleteAsset = options.database.prepare(
+                'DELETE FROM assets WHERE album_id = ? AND seq = ?',
+            )
+            const deleteTags = options.database.prepare(
+                'DELETE FROM asset_tags WHERE album_id = ? AND asset_seq = ?',
+            )
+            const deleteThumbs = thumbsPrepare(
+                options.database,
+                'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
+            )
+            const deleteLqip = options.database.prepare(
+                'DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?',
+            )
+            let count = 0
+            for (const row of rows) {
+                const result = deleteAsset.run(options.albumId, row.seq) as {
+                    changes: number | bigint
+                }
+                count += Number(result.changes)
+                deleteTags.run(options.albumId, row.seq)
+                deleteThumbs.run(options.albumId, row.seq)
+                deleteLqip.run(options.albumId, row.seq)
             }
-            count += Number(result.changes)
-            deleteTags.run(options.albumId, row.seq)
-            deleteThumbs.run(options.albumId, row.seq)
-            deleteLqip.run(options.albumId, row.seq)
+            return count
+        })
+
+        for (const row of rows) {
+            syncAlbumAsset(options.database, options.albumId, row.seq)
         }
-        return count
+
+        // 先提交数据库再删除文件：删除失败只会留下孤儿文件，
+        // 不会出现「文件已消失但记录仍在」的坏状态。
+        const trashDir = albumTrashDir(layout.dataDir)
+        for (const row of rows) {
+            const candidates = [join(trashDir, albumTrashFileName(row.seq, row.storage_key))]
+            const original = resolve(layout.mediaRoot, row.storage_key)
+            if (isInside(layout.mediaRoot, original)) {
+                candidates.push(original)
+            }
+            for (const path of candidates) {
+                try {
+                    await rm(path, { force: true })
+                } catch {
+                    // 文件已缺失或无法删除时忽略，孤儿文件可由缓存清理回收。
+                }
+            }
+        }
+        return { removed, rows }
     })
-
-    for (const row of rows) {
-        syncAlbumAsset(options.database, options.albumId, row.seq)
-    }
-
-    // 先提交数据库再删除文件：删除失败只会留下孤儿文件，
-    // 不会出现"文件已消失但记录仍在"的坏状态。
-    for (const row of rows) {
-        const path = resolve(mediaRoot, row.storage_key)
-        if (!path.startsWith(`${mediaRoot}${sep}`)) {
-            continue
-        }
-        try {
-            await unlink(path)
-        } catch {
-            // 文件已缺失或无法删除时忽略，孤儿文件可由缓存清理回收
-        }
-    }
 
     const reclaimedBytes =
         options.dataDir === undefined
             ? 0
             : compactThumbPacks(options.database, options.dataDir).bytes
-    return { removed, reclaimedBytes }
+    return { removed: outcome.removed, reclaimedBytes }
 }

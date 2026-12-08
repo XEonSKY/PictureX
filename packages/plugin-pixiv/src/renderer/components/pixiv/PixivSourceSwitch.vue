@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxSegmented, type PxSegmentedItem } from '@picturex/ui'
+import { PxSegmented, type PxSegmentedItem } from '@xeonsky/app-ui'
 import { t } from '@picturex/renderer/lib/i18n'
 
 /**

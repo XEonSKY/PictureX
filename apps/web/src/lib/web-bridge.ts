@@ -7,6 +7,7 @@ import type {
     UpdateStatus,
     ViewerMediaState,
 } from '@picturex/contracts'
+import { WEB_TOKEN_COOKIE, WEB_TOKEN_HEADER } from './web-token'
 
 /**
  * 浏览器模式下的引擎桥。
@@ -71,6 +72,20 @@ function rewriteDeep<T>(value: T, depth = 0): T {
     return value
 }
 
+/**
+ * 读取同源页面拿到的访问令牌。
+ *
+ * 服务端在页面请求时下发 SameSite=Strict 的令牌 Cookie；跨源页面读不到它，
+ * 也无法在缺少令牌时调用引擎接口。
+ *
+ * @returns 令牌；缺失时返回空字符串
+ */
+function accessToken(): string {
+    const match = new RegExp(`(?:^|;\\s*)${WEB_TOKEN_COOKIE}=([^;]*)`).exec(document.cookie)
+    const value = match?.[1]
+    return value ? decodeURIComponent(value) : ''
+}
+
 /** 事件订阅者集合。 */
 const eventListeners = new Set<(event: EngineEvent) => void>()
 /** 连接状态订阅者集合。 */
@@ -102,7 +117,10 @@ function ensureEventSource(): EventSource {
     if (eventSource) {
         return eventSource
     }
-    const source = new EventSource('/api/events')
+    const token = accessToken()
+    const source = new EventSource(
+        token === '' ? '/api/events' : `/api/events?token=${encodeURIComponent(token)}`,
+    )
     source.onopen = () => {
         setConnectionState('ready')
     }
@@ -133,7 +151,7 @@ function ensureEventSource(): EventSource {
 async function invoke<T>(envelope: RequestEnvelope): Promise<ResponseEnvelope<T>> {
     const response = await fetch('/api/engine', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', [WEB_TOKEN_HEADER]: accessToken() },
         body: JSON.stringify(envelope),
     })
     if (!response.ok) {
@@ -245,6 +263,7 @@ function createWebApi(): PictureXApi {
             onResume: subscribe,
             pickDirectory: async () => null,
             pickFile: async () => null,
+            pickFiles: async () => [],
             authorizePixiv: async () => null,
             cancelPixivAuthorize: async () => undefined,
             saveMediaAs: async (request) => {

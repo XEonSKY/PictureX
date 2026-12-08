@@ -1,6 +1,6 @@
 {
     "name": "@picturex/plugin-viewer",
-    "version": "0.1.0",
+    "version": "0.2.0-beta.1",
     "private": true,
     "type": "module",
     "main": "./src/index.ts",
@@ -14,7 +14,7 @@
         "@picturex/contracts": "workspace:*",
         "@picturex/renderer": "workspace:*",
         "@picturex/runtime": "workspace:*",
-        "@picturex/ui": "workspace:*"
+        "@xeonsky/app-ui": "workspace:*"
     },
     "devDependencies": {
         "@types/node": "^26.6.11",

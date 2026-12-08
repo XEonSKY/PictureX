@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { AssetInfo } from '@picturex/contracts'
 import type { RendererViewerPanelContribution } from '@picturex/plugin-api'
-import { PxDialog, PxIcon, PxIconButton, PxInput } from '@picturex/ui'
+import { PxDialog, PxIcon, PxIconButton, PxInput } from '@xeonsky/app-ui'
 import { getAssetInfo, renameAsset } from '../lib/engine'
 import { formatBytes, formatDateTime } from '../lib/format'
 import { t } from '../lib/i18n'
@@ -701,7 +701,7 @@ watch(
 
 .info-panel__rename:hover,
 .info-panel__rename:focus-visible {
-    color: var(--px-detail-ink-1) !important;
+    color: var(--px-detail-ink-1);
 }
 
 .info-panel__rename:focus-visible {

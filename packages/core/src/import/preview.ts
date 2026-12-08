@@ -1,3 +1,4 @@
+import { AppError } from '@picturex/contracts'
 import type { AppDatabase } from '@picturex/core/db'
 import { hashFile } from './hash'
 import { scanMediaFiles } from './scanner'
@@ -47,6 +48,12 @@ export async function previewImport(
             total += 1
             bytes += file.size
         }
+    }
+    if (total === 0) {
+        throw new AppError(
+            'BAD_REQUEST',
+            '没有找到可导入的媒体文件，请确认源路径存在且包含受支持的图片或视频',
+        )
     }
 
     const existing = new Set(

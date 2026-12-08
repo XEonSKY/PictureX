@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxButton, PxIcon } from '@picturex/ui'
+import { PxButton, PxIcon } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import { requestView } from '../../lib/navigation'
 import SettingsSection from './SettingsSection.vue'
@@ -12,7 +12,7 @@ defineProps<{
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.about')" :hint="t('settings.aboutHint')" wide>
+    <SettingsSection :title="t('settings.about')" wide>
         <p class="about__line">{{ t('settings.version', { version }) }}</p>
         <PxButton size="small" @click="requestView('license')">
             <PxIcon name="info" :size="14" />

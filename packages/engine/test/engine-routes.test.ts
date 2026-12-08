@@ -518,4 +518,31 @@ describe('关联相册导入', () => {
         }
         expect(response.error.code).toBe('CONFLICT')
     })
+
+    it('预览同样拒绝关联文件夹，且不受源校验影响', async () => {
+        root = mkdtempSync(join(tmpdir(), 'picturex-linked-preview-'))
+        const dataDir = join(root, 'data')
+        const sourceDir = join(root, 'source')
+        mkdirSync(dataDir, { recursive: true })
+        mkdirSync(sourceDir, { recursive: true })
+        engine = await createEngine({
+            dataDir,
+            logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+        })
+        const album = (await call('/albums', 'POST', {
+            name: '关联相册',
+            rootPath: sourceDir,
+            mode: 'linked',
+        })) as { id: string }
+
+        const response = await callRaw('/imports/preview', 'POST', {
+            albumId: album.id,
+            sourceRoot: join(sourceDir, '不存在'),
+        })
+        expect(response.ok).toBe(false)
+        if (response.ok) {
+            return
+        }
+        expect(response.error.code).toBe('CONFLICT')
+    })
 })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { DebugApiStatus, Settings } from '@picturex/contracts'
-import { PxSelect, PxSwitch } from '@picturex/ui'
+import { PxSelect, PxSwitch } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
@@ -114,10 +114,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <SettingsSection
-        :title="t('settings.group.developer')"
-        :hint="t('settings.card.developerHint')"
-    >
+    <SettingsSection :title="t('settings.group.developer')">
         <SettingsRow :label="t('settings.developer')" :hint="t('settings.developerHint')">
             <PxSwitch v-model="developerMode" :aria-label="t('settings.developer')" />
         </SettingsRow>
@@ -129,7 +126,7 @@ onMounted(() => {
         </SettingsRow>
     </SettingsSection>
 
-    <SettingsSection :title="t('settings.tasksAndLogs')" :hint="t('settings.tasksAndLogsHint')">
+    <SettingsSection :title="t('settings.tasksAndLogs')">
         <SettingsRow
             :label="t('settings.autoResumeTasks')"
             :hint="t('settings.autoResumeTasksHint')"

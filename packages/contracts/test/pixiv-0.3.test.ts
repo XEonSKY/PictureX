@@ -14,7 +14,13 @@ import type { EngineEvent, PixivImageEvent, PixivImagePhase } from '../src/event
 
 describe('Pixiv 0.3 缓存分区契约', () => {
     it('缓存分区固定为四个，且顺序稳定', () => {
-        expect(pixivCachePartitionSchema.options).toEqual(['thumb', 'avatar', 'cover', 'original'])
+        expect(pixivCachePartitionSchema.options).toEqual([
+            'thumb',
+            'large',
+            'avatar',
+            'cover',
+            'original',
+        ])
         expect(pixivCachePartitionSchema.safeParse('remote').success).toBe(false)
     })
 
@@ -36,7 +42,13 @@ describe('Pixiv 0.3 缓存分区契约', () => {
     })
 
     it('图片用途枚举与任务级错误码符合规格', () => {
-        expect(pixivImageUsageSchema.options).toEqual(['thumb', 'avatar', 'cover', 'original'])
+        expect(pixivImageUsageSchema.options).toEqual([
+            'thumb',
+            'large',
+            'avatar',
+            'cover',
+            'original',
+        ])
         expect(pixivTaskErrorCodeSchema.options).toEqual([
             'PIXIV_SYNC_FAILED',
             'PIXIV_CACHE_FULL',

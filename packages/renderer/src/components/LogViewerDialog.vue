@@ -10,7 +10,7 @@ import {
     PxInput,
     PxSelect,
     PxStatePanel,
-} from '@picturex/ui'
+} from '@xeonsky/app-ui'
 import { clearEngineLogs, exportEngineLogs, listLogFiles, readLogFile } from '../lib/engine'
 import { formatBytes } from '../lib/format'
 import { describeIpcError } from '../lib/ipc-error'

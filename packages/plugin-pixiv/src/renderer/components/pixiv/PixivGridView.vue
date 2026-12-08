@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
-import { PxFeedState, PxFeedTail, PxLoadBar } from '@picturex/ui'
+import { PxFeedState, PxFeedTail, PxLoadBar } from '@xeonsky/app-ui'
 import PixivWorkGrid from './PixivWorkGrid.vue'
 import type { PixivCardItem } from './pixiv-card'
 import type { AssetLayout } from '@picturex/renderer/lib/asset-layout'

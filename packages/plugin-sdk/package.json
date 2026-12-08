@@ -1,6 +1,6 @@
 {
     "name": "@picturex/plugin-sdk",
-    "version": "0.1.0",
+    "version": "0.2.0-beta.1",
     "private": true,
     "type": "module",
     "main": "./src/index.ts",
@@ -11,7 +11,7 @@
     "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/plugin-api": "workspace:*",
-        "@picturex/ui": "workspace:*"
+        "@xeonsky/app-ui": "workspace:*"
     },
     "devDependencies": {
         "@types/node": "^26.6.11",

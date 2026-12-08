@@ -145,6 +145,7 @@ describe('Pixiv 本地作品接口', () => {
         expect(envelope.query).toEqual({
             word: '風景',
             sort: 'popular',
+            target: 'tags',
             limit: '24',
             cursor: '48',
         })
@@ -153,6 +154,11 @@ describe('Pixiv 本地作品接口', () => {
     it('在线搜索省略排序时按新到旧', async () => {
         invoke.mockResolvedValue(okResponse({ items: [], nextCursor: null }))
         await searchPixivWorks({ word: 'cat' })
-        expect(envelopeAt(0).query).toEqual({ word: 'cat', sort: 'new', limit: '30' })
+        expect(envelopeAt(0).query).toEqual({
+            word: 'cat',
+            sort: 'new',
+            target: 'tags',
+            limit: '30',
+        })
     })
 })

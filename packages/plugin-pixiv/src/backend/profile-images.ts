@@ -3,10 +3,10 @@ import type { PixivImageCache } from './image-cache'
 import type { PixivClient } from './client'
 import { refreshTagProfile } from './profile'
 
-/** 单次自动同步最多处理的作者数。 */
-const MAX_AUTHORS = 60
-/** 单次自动同步最多处理的标签数。 */
-const MAX_TAGS = 12
+/** 单批处理的头像数：分批只为让出事件循环，不再限制单次补图总量。 */
+const AVATAR_BATCH = 100
+/** 单批处理的标签封面数。 */
+const COVER_BATCH = 50
 
 /** 自动同步结果。 */
 export interface ProfileImageSyncResult {
@@ -17,10 +17,14 @@ export interface ProfileImageSyncResult {
 }
 
 /**
- * 把已记录但尚未落盘的作者头像与标签推荐图同步到本地缓存。
+ * 把资料表里记录的作者头像与标签推荐图同步到本地缓存。
  *
  * 只下载资料表里已有的 URL，不额外请求 Pixiv API；服务可用时在启动与资料库同步后
  * 静默补齐，离线打开时作者头像与标签图就能直接用本地签名地址。
+ *
+ * 每条记录都会过一遍 {@link PixivImageCache.ensure}：索引表里有行不代表 pack 里还有
+ * 字节，包重建、配额淘汰或换目录都会留下指向已消失条目的记录。命中时 ensure 只读
+ * 内存索引、不联网，因此按「全部记录」遍历既便宜又能把失效条目重新落盘。
  *
  * @param options 数据库与图片缓存
  * @returns 新落盘数量
@@ -30,49 +34,60 @@ export async function syncPixivProfileImages(options: {
     readonly cache: PixivImageCache
 }): Promise<ProfileImageSyncResult> {
     const { database, cache } = options
+    // 不能按「索引表里有没有这一行」判断：缓存行可能指向已被重建或淘汰的 pack 条目。
+    // 全量走 ensure，命中时只读内存索引，真正的缺失才会回源。
     const authors = database
         .prepare(
             `SELECT DISTINCT avatar_url AS url FROM pixiv_authors
-             WHERE avatar_url IS NOT NULL AND avatar_url <> ''
-               AND NOT EXISTS (
-                   SELECT 1 FROM pixiv_image_cache cache
-                   WHERE cache.partition = 'avatar' AND cache.url = pixiv_authors.avatar_url
-               )
-             LIMIT ?`,
+             WHERE avatar_url IS NOT NULL AND avatar_url <> ''`,
         )
-        .all(MAX_AUTHORS) as unknown as { url: string }[]
+        .all() as unknown as { url: string }[]
     const tags = database
         .prepare(
             `SELECT DISTINCT cover_url AS url FROM pixiv_tags
-             WHERE cover_url IS NOT NULL AND cover_url <> ''
-               AND NOT EXISTS (
-                   SELECT 1 FROM pixiv_image_cache cache
-                   WHERE cache.partition = 'cover' AND cache.url = pixiv_tags.cover_url
-               )
-             LIMIT ?`,
+             WHERE cover_url IS NOT NULL AND cover_url <> ''`,
         )
-        .all(MAX_TAGS) as unknown as { url: string }[]
+        .all() as unknown as { url: string }[]
+
+    /**
+     * 让出事件循环，避免后台补图占满主进程与代理连接影响在线列表。
+     *
+     * @returns 让出后兑现
+     */
+    const yieldToLoop = (): Promise<void> =>
+        new Promise((resolve) => {
+            setTimeout(resolve, 0)
+        })
 
     let cachedAuthors = 0
-    let cachedTags = 0
-    for (const row of authors) {
-        try {
-            await cache.ensure({ partition: 'avatar', url: row.url })
-            cachedAuthors += 1
-        } catch {
-            // 单张失败继续处理其余图片。
+    for (let start = 0; start < authors.length; start += AVATAR_BATCH) {
+        const batch = authors.slice(start, start + AVATAR_BATCH)
+        for (const row of batch) {
+            try {
+                const entry = await cache.ensure({ partition: 'avatar', url: row.url })
+                if (!entry.hit) {
+                    cachedAuthors += 1
+                }
+            } catch {
+                // 单张失败继续处理其余图片。
+            }
         }
-        // 后台补图让出事件循环，避免占满主进程与代理连接影响在线列表。
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 20))
+        await yieldToLoop()
     }
-    for (const row of tags) {
-        try {
-            await cache.ensure({ partition: 'cover', url: row.url })
-            cachedTags += 1
-        } catch {
-            // 单张失败继续处理其余图片。
+    let cachedTags = 0
+    for (let start = 0; start < tags.length; start += COVER_BATCH) {
+        const batch = tags.slice(start, start + COVER_BATCH)
+        for (const row of batch) {
+            try {
+                const entry = await cache.ensure({ partition: 'cover', url: row.url })
+                if (!entry.hit) {
+                    cachedTags += 1
+                }
+            } catch {
+                // 单张失败继续处理其余图片。
+            }
         }
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 20))
+        await yieldToLoop()
     }
     return { authors: cachedAuthors, tags: cachedTags }
 }
@@ -103,6 +118,7 @@ export async function refreshMissingPixivTagCovers(options: {
                    SELECT 1 FROM pixiv_tags AS profile
                    JOIN pixiv_image_cache AS cache
                      ON cache.partition = 'cover' AND cache.url = profile.cover_url
+                    AND cache.source = 'profile'
                    WHERE profile.tag = tag.value
                )
              GROUP BY tag.value

@@ -11,7 +11,7 @@ import {
     PxSelect,
     PxStatePanel,
     PxSwitch,
-} from '@picturex/ui'
+} from '@xeonsky/app-ui'
 import {
     cancelTask,
     clearTasks,

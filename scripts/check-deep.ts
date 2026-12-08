@@ -18,7 +18,8 @@ const repoRoot = resolve(import.meta.dirname, '..')
 const scanRoots = [
     join(repoRoot, 'apps', 'web', 'src'),
     join(repoRoot, 'packages', 'renderer', 'src'),
-    join(repoRoot, 'packages', 'ui', 'src'),
+    join(repoRoot, 'packages', 'app-ui', 'src'),
+    join(repoRoot, 'packages', 'app-shell', 'src'),
     join(repoRoot, 'packages', 'plugin-pixiv', 'src', 'renderer'),
     join(repoRoot, 'packages', 'plugin-viewer', 'src', 'renderer'),
 ]
@@ -53,20 +54,10 @@ interface FileStat {
 /**
  * 审计登记的存量穿透：键为仓库内相对路径，值为已登记的 :deep 选择器。
  * 只允许减少；清理对应组件后用 --list 复核并删除登记项。
+ *
+ * 当前没有存量违规：相册页签与全局图库页头的窄屏样式已收进组件变体。
  */
-const AUDITED_LEGACY: Record<string, readonly string[]> = {
-    // 待办：相册页签需压过 PxTabs 默认间距，后续改为 PxTabs 变体属性。
-    'packages/renderer/src/components/home/AlbumTabNav.vue': ['.px-tabs__item'],
-    // 待办：全局相册页头需要在父级收紧间距，后续改为 PxPageHeader 的紧凑变体。
-    'packages/renderer/src/components/home/GlobalAlbumPanel.vue': [
-        '.px-page-header',
-        '.px-page-header .px-page-titles',
-        '.px-page-header .px-page-title',
-        '.px-page-header .px-page-subtitle',
-        '.px-page-header .px-page-actions',
-        '.px-tabs__item',
-    ],
-}
+const AUDITED_LEGACY: Record<string, readonly string[]> = {}
 
 /**
  * 递归收集 .vue 文件。

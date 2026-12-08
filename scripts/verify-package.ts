@@ -105,6 +105,28 @@ for (const target of targets) {
     console.log(`\n[${target.platform}] ${file}`)
     const entries = listAsarFiles(file)
 
+    // 打包后 build 目录不在 asar 内，图标必须由 extraResources 复制到 resources，
+    // 否则主进程只能回退纯色占位图标。
+    const resourcesDir = target.platform.startsWith('mac')
+        ? target.dir
+        : join(target.dir, 'resources')
+    const trayIcon = join(resourcesDir, 'icons', '32x32.png')
+    check(
+        existsSync(trayIcon),
+        `托盘图标 resources/icons/32x32.png 存在（缺失时检查 electron-builder extraResources）`,
+    )
+    const appPng = join(resourcesDir, 'icon.png')
+    const appIco = join(resourcesDir, 'icon.ico')
+    check(
+        existsSync(appPng) || existsSync(appIco),
+        '应用图标 icon.png 或 icon.ico 已复制到 resources 根目录（缺失时检查 electron-builder extraResources）',
+    )
+    if (target.platform === 'win') {
+        check(existsSync(appIco), 'Windows 安装包包含 resources/icon.ico')
+    } else {
+        check(existsSync(appPng), '安装包包含 resources/icon.png')
+    }
+
     const engine = entries.find((entry) => entry.path.endsWith('dist/out/desktop/main/engine.js'))
     check(
         engine !== undefined && engine.size > 1024,

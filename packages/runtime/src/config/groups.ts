@@ -39,9 +39,14 @@ export const configGroups = {
     },
     network: {
         proxyMode: 'proxyMode',
-        proxyUrl: 'proxyUrl',
+        proxyProtocol: 'proxyProtocol',
+        proxyHost: 'proxyHost',
+        proxyPort: 'proxyPort',
         proxyScope: 'proxyScope',
         proxyModules: 'proxyModules',
+    },
+    plugins: {
+        externalEnabled: 'externalPluginsEnabled',
     },
     pixiv: {
         enabled: 'pixivEnabled',
@@ -56,6 +61,12 @@ export const configGroups = {
         imageHost: 'pixivImageHost',
         showR18: 'pixivShowR18',
         blurSensitive: 'pixivBlurSensitive',
+        hiddenTags: 'pixivHiddenTags',
+        hiddenAuthors: 'pixivHiddenAuthors',
+        hideAiWorks: 'pixivHideAiWorks',
+    },
+    updates: {
+        channel: 'updateChannel',
     },
     window: {
         hardwareAcceleration: 'hardwareAcceleration',

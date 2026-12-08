@@ -9,7 +9,7 @@ import {
     PxPageHeader,
     PxStatePanel,
     PxSwitch,
-} from '@picturex/ui'
+} from '@xeonsky/app-ui'
 import {
     deleteSystemMessage,
     listSystemMessages,

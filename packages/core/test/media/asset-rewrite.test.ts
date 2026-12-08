@@ -109,7 +109,7 @@ async function addAsset(
         'old-hash',
     )
     db.prepare(
-        `INSERT INTO thumb_cache (album_id, asset_seq, size, state, updated_at)
+        `INSERT INTO thumbs.thumb_index (album_id, asset_seq, size, state, updated_at)
          VALUES (?, ?, 256, 'ready', 1)`,
     ).run(albumId, seq)
     db.prepare(
@@ -208,7 +208,7 @@ describe('覆盖保存图片', () => {
 
         const thumb = db
             .prepare(
-                "SELECT COUNT(*) AS total FROM thumb_cache WHERE album_id = ? AND asset_seq = 2 AND size = 256 AND state = 'ready'",
+                "SELECT COUNT(*) AS total FROM thumbs.thumb_index WHERE album_id = ? AND asset_seq = 2 AND size = 256 AND state = 'ready'",
             )
             .get(albumId) as { total: number }
         expect(thumb.total).toBe(1)

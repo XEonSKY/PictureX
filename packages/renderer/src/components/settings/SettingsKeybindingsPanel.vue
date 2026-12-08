@@ -10,7 +10,7 @@ import {
     keybindingActionIds,
     normalizeKeybindingKey,
 } from '@picturex/contracts'
-import { PxButton, PxDialog, PxSwitch } from '@picturex/ui'
+import { PxButton, PxDialog, PxSlider, PxSwitch } from '@xeonsky/app-ui'
 import { hasMessage, t } from '../../lib/i18n'
 import { keybindingLabel, scopeOf } from '../../lib/keybindings'
 import SettingsRow from './SettingsRow.vue'
@@ -252,10 +252,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <SettingsSection
-        :title="t('settings.keybindings.title')"
-        :hint="t('settings.keybindings.hint')"
-    >
+    <SettingsSection :title="t('settings.keybindings.title')">
         <SettingsRow
             v-for="actionId in actions"
             :key="actionId"
@@ -291,10 +288,7 @@ onBeforeUnmount(() => {
         </SettingsRow>
     </SettingsSection>
 
-    <SettingsSection
-        :title="t('settings.keybindings.hotzone')"
-        :hint="t('settings.keybindings.hotzoneHint')"
-    >
+    <SettingsSection :title="t('settings.keybindings.hotzone')">
         <SettingsRow
             :label="t('settings.keybindings.hotzoneEnabled')"
             :hint="t('settings.keybindings.hotzoneEnabledHint')"

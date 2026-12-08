@@ -79,11 +79,11 @@ describe('关联相册', () => {
         const { db, root } = await setup(['a.jpg', 'b.jpg'])
         await linkFolder({ database: db, albumId, root, deviceId })
         // 给消失的资产挂上关联行：硬删除必须一并清掉，否则会留下永久孤儿。
-        for (const table of ['asset_tags', 'thumb_cache', 'asset_lqip']) {
+        for (const table of ['asset_tags', 'thumbs.thumb_index', 'asset_lqip']) {
             const columns =
                 table === 'asset_tags'
                     ? "(album_id, asset_seq, tag_id, created_at) VALUES (?, ?, 'tag-1', 1)"
-                    : table === 'thumb_cache'
+                    : table === 'thumbs.thumb_index'
                       ? "(album_id, asset_seq, size, state, updated_at) VALUES (?, ?, 256, 'ready', 1)"
                       : "(album_id, asset_seq, hash, color, width, height, updated_at) VALUES (?, ?, 'h', '#fff', 1, 1, 1)"
             db.prepare(`INSERT INTO ${table} ${columns}`).run(albumId, 2)
@@ -94,7 +94,7 @@ describe('关联相册', () => {
             .prepare('SELECT storage_key FROM assets WHERE album_id = ?')
             .all(albumId) as { storage_key: string }[]
         expect(rows.map((row) => row.storage_key)).toEqual(['a.jpg'])
-        for (const table of ['asset_tags', 'thumb_cache', 'asset_lqip']) {
+        for (const table of ['asset_tags', 'thumbs.thumb_index', 'asset_lqip']) {
             const left = db
                 .prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE album_id = ? AND asset_seq = 2`)
                 .get(albumId) as { c: number }
@@ -153,6 +153,19 @@ describe('关联相册', () => {
         expect(first.created).toBe(true)
         const again = await linkSingleFile({ database: db, albumId, root, deviceId, filePath })
         expect(again).toEqual({ seq: first.seq, created: false })
+    })
+
+    it('根目录之外的单个文件被拒绝登记', async () => {
+        const { db, root } = await setup(['single.jpg'])
+        const outside = join(workDir as string, 'outside.jpg')
+        writeFileSync(outside, Buffer.from('not-an-image'))
+        await expect(
+            linkSingleFile({ database: db, albumId, root, deviceId, filePath: outside }),
+        ).rejects.toThrow('文件不在相册目录内')
+        const count = db
+            .prepare('SELECT COUNT(*) AS c FROM assets WHERE album_id = ?')
+            .get(albumId) as { c: number }
+        expect(count.c).toBe(0)
     })
 
     it('存储键统一使用正斜杠', () => {

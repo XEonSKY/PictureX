@@ -95,9 +95,9 @@ export function fail(code: AppErrorCode, message: string, details?: unknown): Er
 
 export * from './router'
 export * from './schemas'
+export * from './proxy-url'
 export * from './routes'
 export * from './plugin'
-export * from './sync'
 export * from './album'
 export type { MediaUrlKind, SignMediaUrlInput, VerifiedMediaUrl } from './media-url'
 export * from './pixiv-filename'

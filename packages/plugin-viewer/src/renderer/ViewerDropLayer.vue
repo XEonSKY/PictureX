@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '@picturex/renderer/lib/i18n'
+import { isOverDropImportZone } from '@picturex/renderer/lib/drop-import'
 
 /**
  * 窗口级拖拽投放提示层。
@@ -24,32 +25,19 @@ const emit = defineEmits<{
 /** 是否有文件正被拖拽在窗口上空。 */
 const active = ref(false)
 
-/** 指针是否正悬停在相册卡片上：卡片自己处理导入，提示层不应覆盖。 */
-const overCard = ref(false)
+/** 指针是否正悬停在导入拖放区上：该区自己处理导入，提示层不应覆盖、也不应接管投放。 */
+const overImportZone = ref(false)
 
 /** dragenter/dragleave 在子元素间会成对触发，用计数判断是否真正离开窗口。 */
 let dragDepth = 0
 
 /**
- * 判断拖拽事件的目标是否位于相册卡片内。
- *
- * 相册卡片是独立投放目标（拖入即导入），此时若仍显示整窗提示层会与卡片提示叠在一起。
- *
- * @param event 拖拽事件
- * @returns 目标在相册卡片内时返回 true
- */
-function isOverAlbumCard(event: DragEvent): boolean {
-    const target = event.target
-    return target instanceof Element && target.closest('.album-card') !== null
-}
-
-/**
- * 按拖拽深度与是否悬停在相册卡片上刷新提示层可见性。
+ * 按拖拽深度与是否悬停在导入拖放区上刷新提示层可见性。
  *
  * @returns 无
  */
 function syncActive(): void {
-    active.value = dragDepth > 0 && !overCard.value
+    active.value = dragDepth > 0 && !overImportZone.value
 }
 
 /**
@@ -74,7 +62,7 @@ function onDragEnter(event: DragEvent): void {
     }
     event.preventDefault()
     dragDepth += 1
-    overCard.value = isOverAlbumCard(event)
+    overImportZone.value = isOverDropImportZone(event.target)
     syncActive()
 }
 
@@ -92,7 +80,7 @@ function onDragOver(event: DragEvent): void {
     if (event.dataTransfer) {
         event.dataTransfer.dropEffect = 'copy'
     }
-    overCard.value = isOverAlbumCard(event)
+    overImportZone.value = isOverDropImportZone(event.target)
     syncActive()
 }
 
@@ -103,7 +91,7 @@ function onDragOver(event: DragEvent): void {
  */
 function onDragLeave(): void {
     dragDepth = Math.max(0, dragDepth - 1)
-    overCard.value = false
+    overImportZone.value = false
     syncActive()
 }
 
@@ -114,9 +102,16 @@ function onDragLeave(): void {
  * @returns 无
  */
 function onDrop(event: DragEvent): void {
+    // 落在导入拖放区内时完全让位：该区已在冒泡前接管投放，这里不再另开查看器窗口。
+    if (isOverDropImportZone(event.target)) {
+        dragDepth = 0
+        overImportZone.value = false
+        active.value = false
+        return
+    }
     event.preventDefault()
     dragDepth = 0
-    overCard.value = false
+    overImportZone.value = false
     active.value = false
     const files = Array.from(event.dataTransfer?.files ?? [])
     const paths: string[] = []

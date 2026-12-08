@@ -242,6 +242,143 @@ describe('Pixiv 在线推荐流路由', () => {
         expect(page.nextCursor).toBeNull()
     })
 
+    it('相关作品路由把上游推荐映射成在线作品分页', async () => {
+        await createFixture({ loggedIn: true })
+        const calls: Array<[string, number, number]> = []
+        vi.spyOn(PixivClient.prototype, 'relatedIllusts').mockImplementation(
+            async (illustId: string, offset = 0, limit = 30) => {
+                calls.push([illustId, offset, limit])
+                return makePage(['901', '902'], offset + limit)
+            },
+        )
+
+        const page = await call<{ items: { illustId: string }[]; nextCursor: string | null }>(
+            '/pixiv/illusts/901/related',
+            'GET',
+            undefined,
+            { limit: 30 },
+        )
+        expect(calls).toEqual([['901', 0, 30]])
+        expect(page.items.map((item) => item.illustId)).toEqual(['901', '902'])
+        expect(page.nextCursor).toBe('30')
+    })
+
+    it('排行榜模式与日期、搜索对象与联想词都按参数透传上游', async () => {
+        await createFixture({ loggedIn: true })
+        const rankingCalls: { mode?: string; date?: string }[] = []
+        vi.spyOn(PixivClient.prototype, 'illustRanking').mockImplementation(
+            async (_offset = 0, _limit = 30, mode = 'day', date?: string) => {
+                rankingCalls.push({ mode, ...(date === undefined ? {} : { date }) })
+                return makePage(['911'], null)
+            },
+        )
+        const searchCalls: { target?: string; order?: string }[] = []
+        vi.spyOn(PixivClient.prototype, 'searchIllust').mockImplementation(async (options) => {
+            searchCalls.push({ target: options.searchTarget, order: options.order })
+            return { ...makePage(['912'], null), tagTranslations: [] }
+        })
+        vi.spyOn(PixivClient.prototype, 'searchAutocomplete').mockImplementation(async (word) => [
+            `${word} 推荐`,
+        ])
+        vi.spyOn(PixivClient.prototype, 'trendingTags').mockImplementation(async () => [
+            { tag: '風景', translatedName: '风景' },
+        ])
+
+        const ranking = await call<{ items: { illustId: string }[] }>(
+            '/pixiv/feed',
+            'GET',
+            undefined,
+            { kind: 'ranking', mode: 'week', date: '2026-12-01' },
+        )
+        expect(ranking.items.map((item) => item.illustId)).toEqual(['911'])
+        expect(rankingCalls[0]).toEqual({ mode: 'week', date: '2026-12-01' })
+
+        await call('/pixiv/search', 'GET', undefined, {
+            word: '風景',
+            target: 'exact_tags',
+            sort: 'old',
+        })
+        expect(searchCalls[0]).toEqual({ target: 'exact_match_for_tags', order: 'date_asc' })
+
+        const suggest = await call<{ words: string[] }>('/pixiv/search/suggest', 'GET', undefined, {
+            word: '風',
+        })
+        expect(suggest.words).toEqual(['風 推荐'])
+
+        const trending = await call<{ items: { tag: string; translatedName: string }[] }>(
+            '/pixiv/trending-tags',
+            'GET',
+        )
+        expect(trending.items).toEqual([{ tag: '風景', translatedName: '风景' }])
+    })
+
+    it('评论、推荐画师与特辑路由映射成契约分页', async () => {
+        await createFixture({ loggedIn: true })
+        vi.spyOn(PixivClient.prototype, 'comments').mockImplementation(async () => ({
+            comments: [
+                {
+                    id: '11',
+                    content: '很好',
+                    userId: '9',
+                    userName: '评论者',
+                    avatarUrl: null,
+                    parentCommentId: null,
+                    created: '2026-01-01T00:00:00+09:00',
+                    hasReplies: false,
+                },
+            ],
+            nextOffset: 20,
+        }))
+        vi.spyOn(PixivClient.prototype, 'addComment').mockImplementation(async () => ({
+            id: '12',
+            created: '2026-01-02',
+        }))
+        vi.spyOn(PixivClient.prototype, 'usersRecommended').mockImplementation(async () => ({
+            users: [
+                {
+                    userId: '7',
+                    userName: '画师',
+                    account: '',
+                    avatarUrl: null,
+                    following: false,
+                },
+            ],
+            nextOffset: null,
+        }))
+        vi.spyOn(PixivClient.prototype, 'spotlight').mockImplementation(async () => ({
+            items: [
+                {
+                    id: '3',
+                    title: '特辑',
+                    thumbnail: null,
+                    articleUrl: 'https://article',
+                    publishDate: '2026-01-01',
+                },
+            ],
+            nextOffset: null,
+        }))
+
+        const comments = await call<{ items: { id: string }[]; nextCursor: string | null }>(
+            '/pixiv/illusts/123/comments',
+            'GET',
+            undefined,
+            { limit: 20 },
+        )
+        expect(comments.items.map((item) => item.id)).toEqual(['11'])
+        expect(comments.nextCursor).toBe('20')
+
+        const added = await call<{ id: string }>('/pixiv/illusts/123/comments', 'POST', {
+            comment: '新评论',
+        })
+        expect(added.id).toBe('12')
+
+        const users = await call<{ items: { userId: string }[] }>('/pixiv/users/recommended', 'GET')
+        expect(users.items.map((item) => item.userId)).toEqual(['7'])
+
+        const spotlight = await call<{ items: { articleUrl: string }[] }>('/pixiv/spotlight', 'GET')
+        expect(spotlight.items[0]?.articleUrl).toBe('https://article')
+    })
+
     it('未登录时抛出与其它 Pixiv 路由一致的登录引导错误', async () => {
         await createFixture({ loggedIn: false })
         const response = await raw('/pixiv/feed', 'GET', undefined, { kind: 'ranking' })

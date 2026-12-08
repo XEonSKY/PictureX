@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AlbumSummary, ProbeAlbumFolder } from '@picturex/contracts'
-import { PxDialog, PxInput } from '@picturex/ui'
+import { PxDialog, PxInput } from '@xeonsky/app-ui'
 import DirectoryField from '../DirectoryField.vue'
 import { probeAlbumFolder } from '../../lib/api/albums'
 import { createAlbum, removeAlbum, renameAlbum } from '../../lib/engine'

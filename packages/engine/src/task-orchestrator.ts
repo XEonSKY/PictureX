@@ -6,12 +6,11 @@ import { collectImportedSeqs, runImport } from '@picturex/core/import'
 import type { ComputePool, TaskCenter } from '@picturex/core/jobs'
 import { analyzeAssets, countPendingAnalysis } from '@picturex/core/media'
 import {
-    updateAlbumDataCounts,
-    syncAlbumTags,
+    readAlbumSyncState,
     syncAlbumMeta,
-    writeAlbumDataAssets,
-    manifestAssetsFromRows,
+    syncAlbumTags,
     openAlbumPackage,
+    writeAlbumSyncMeta,
 } from '@picturex/core/album'
 import { probeInference, resolveInferenceTarget, toRuntimeDevice } from './ai'
 import { indexAlbumAssets } from './ai/indexing'
@@ -20,7 +19,7 @@ import { exportVectorCache } from './vector-cache'
 import { downloadModelEntry } from './ai/models/service'
 import { warmAlbumThumbnails } from '@picturex/core/media/thumbs/warm'
 import { describeFetchError } from '@picturex/core/net/errors'
-import { albumRootPathOf } from './helpers'
+import { albumDataDirOf } from './helpers'
 import type { ConfigStore } from '@picturex/runtime'
 import type { AppDatabase } from '@picturex/core/db'
 import type { ThumbTier } from './asset-rows'
@@ -50,7 +49,6 @@ export interface TaskOrchestratorDeps {
  */
 export interface TaskOrchestrator {
     refreshAlbumCounts(albumId: string, albumRoot: string): void
-    syncManifestAssets(dataDir: string, albumId: string): void
     resolveRuntimeDeviceName(): Promise<string | null>
     launchAnalysis(task: TaskSummary): void
     launchImport(
@@ -58,7 +56,10 @@ export interface TaskOrchestrator {
         albumId: string,
         sourceRoot: string,
         sources?: readonly string[],
-        importOptions?: { onDuplicate?: 'skip' | 'rename'; autoTagIds?: readonly string[] },
+        importOptions?: {
+            onDuplicate?: 'auto' | 'overwrite' | 'skip' | 'coexist'
+            autoTagIds?: readonly string[]
+        },
     ): void
     countPendingVectors(albumId: string): number
     launchIndex(taskId: string, albumId: string): void
@@ -105,61 +106,17 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
             tags: number
             max_seq: number
         }
-        updateAlbumDataCounts(
-            dataDir,
-            {
-                assets: counts.assets,
-                tags: counts.tags,
-                pixivLinks: 0,
-            },
-            counts.max_seq,
-        )
-        syncManifestAssets(dataDir, albumId)
+        // 计数与最大序号属于机器状态：写进 index.db.meta，不写 album.json。
+        writeAlbumSyncMeta(dataDir, {
+            includedSegments: readAlbumSyncState(dataDir).includedSegments,
+            counts: { assets: counts.assets, tags: counts.tags, pixivLinks: 0 },
+            maxAssetSeq: counts.max_seq,
+        })
         syncAlbumTags(database, albumId)
         syncAlbumMeta(database, albumId)
         database
             .prepare('UPDATE albums SET last_synced_at = ? WHERE id = ?')
             .run(Date.now(), albumId)
-    }
-
-    /**
-     * 把 Pixiv 最小元数据写回相册清单。
-     *
-     * 换机后即使 app.db 丢失，清单里仍能看出每个资产对应哪件作品、哪一页；
-     * 写失败（只读盘、磁盘满）不影响主流程，下一次同步会再试。
-     *
-     * @param dataDir 相册数据目录
-     * @param albumId 相册 ID
-     * @returns 无
-     */
-    function syncManifestAssets(dataDir: string, albumId: string): void {
-        try {
-            const rows = database
-                .prepare(
-                    `SELECT a.global_id AS globalId, a.seq AS seq, a.filename AS filename,
-                        NULL AS illustId, NULL AS pageIndex,
-                        NULL AS title, NULL AS userName, NULL AS tagsJson,
-                        NULL AS xRestrict, NULL AS seriesId
-                     FROM assets AS a
-                     WHERE a.album_id = ? AND a.deleted_at IS NULL
-                     ORDER BY a.seq`,
-                )
-                .all(albumId) as {
-                globalId: string
-                seq: number
-                filename: string
-                illustId: string | null
-                pageIndex: number | null
-                title: string | null
-                userName: string | null
-                tagsJson: string | null
-                xRestrict: number | null
-                seriesId: string | null
-            }[]
-            writeAlbumDataAssets(dataDir, manifestAssetsFromRows(rows))
-        } catch {
-            // 清单写回是尽力而为：失败只影响换机可读性，不打断同步。
-        }
     }
 
     /**
@@ -252,7 +209,10 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                 }
             })
             .catch((error: unknown) => {
-                logger.error('资产分析失败', error instanceof Error ? error.message : error)
+                logger.error(
+                    'Asset analysis failed',
+                    error instanceof Error ? error.message : error,
+                )
                 taskCenter.fail(task.id, 'ANALYZE_FAILED')
             })
     }
@@ -276,7 +236,10 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
         albumId: string,
         sourceRoot: string,
         sources: readonly string[] = [],
-        importOptions: { onDuplicate?: 'skip' | 'rename'; autoTagIds?: readonly string[] } = {},
+        importOptions: {
+            onDuplicate?: 'auto' | 'overwrite' | 'skip' | 'coexist'
+            autoTagIds?: readonly string[]
+        } = {},
     ): void {
         const row = database
             .prepare('SELECT root_path, kind FROM albums WHERE id = ?')
@@ -389,7 +352,10 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                 taskCenter.progress(taskIdInUse, progress.done, progress.total)
             }
         })().catch((error: unknown) => {
-            logger.error('导入过程中分析资产失败', error instanceof Error ? error.message : error)
+            logger.error(
+                'Asset analysis failed during import',
+                error instanceof Error ? error.message : error,
+            )
             analysisStopped = true
             queue.length = 0
             if (analyzeTaskId) {
@@ -420,7 +386,7 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                 sourceRoot,
                 sources,
                 taskId,
-                onDuplicate: importOptions.onDuplicate ?? 'skip',
+                onDuplicate: importOptions.onDuplicate ?? 'auto',
                 autoTagIds: importOptions.autoTagIds ?? [],
                 onImported: (seqs) => {
                     if (analysisStopped || seqs.length === 0) {
@@ -472,7 +438,7 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                 if (isClosing()) {
                     return
                 }
-                logger.error('导入失败', error instanceof Error ? error.message : error)
+                logger.error('Import failed', error instanceof Error ? error.message : error)
                 await stopConsumer()
                 if (analyzeTaskId) {
                     taskCenter.cancel(analyzeTaskId)
@@ -564,17 +530,17 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                         }
                         const message = error instanceof Error ? error.message : String(error)
                         if (error instanceof AppError && error.code === 'CONFLICT') {
-                            logger.error('AI 索引失败：模型缺失', message)
+                            logger.error('AI indexing failed: model missing', message)
                             taskCenter.fail(taskId, 'INDEX_MODEL_MISSING')
                             return
                         }
                         // 其余异常先按设备问题处理：降级 CPU 重跑一轮，避免一次失败就整单中止。
                         if (deviceOverride === undefined) {
                             deviceOverride = 'cpu'
-                            logger.warn('AI 索引批次失败，回退 CPU 重试', message)
+                            logger.warn('AI indexing batch failed; retrying on CPU', message)
                             continue
                         }
-                        logger.error('AI 索引失败', message)
+                        logger.error('AI indexing failed', message)
                         taskCenter.fail(taskId, 'INDEX_FAILED')
                         return
                     }
@@ -583,7 +549,7 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                     taskCenter.cancel(taskId)
                 } else {
                     if (inferred && device === 'cpu') {
-                        logger.warn('AI 索引未使用 GPU，推理设备回落到 CPU', device)
+                        logger.warn('AI indexing not using GPU; inference fell back to CPU', device)
                     }
                     taskCenter.complete(taskId, {
                         indexed: indexedTotal,
@@ -591,12 +557,12 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                         gpu: device !== 'cpu',
                     })
                     if (settingsStore.get('indexing.vectorCacheExport')) {
-                        const rootPath = albumRootPathOf(database, albumId)
-                        if (rootPath) {
+                        const albumDataDir = albumDataDirOf(database, albumId)
+                        if (albumDataDir) {
                             try {
                                 await exportVectorCache({
                                     database,
-                                    albumRootPath: rootPath,
+                                    dataDir: albumDataDir,
                                     albumId,
                                     modelId: EMBEDDING_MODEL_ID,
                                     dim: EMBEDDING_DIM,
@@ -642,7 +608,7 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                 `SELECT COUNT(*) AS total FROM assets a
                  WHERE a.album_id = ? AND a.deleted_at IS NULL
                    AND NOT EXISTS (
-                       SELECT 1 FROM thumb_cache t
+                       SELECT 1 FROM thumbs.thumb_index t
                        WHERE t.album_id = a.album_id AND t.asset_seq = a.seq
                          AND t.size = ? AND t.state = 'ready'
                    )${seqFilter}`,
@@ -728,13 +694,12 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                     taskCenter.cancel(taskId)
                     return
                 }
-                logger.error('模型下载失败', describeFetchError(error))
+                logger.error('Model download failed', describeFetchError(error))
                 taskCenter.fail(taskId, 'MODEL_DOWNLOAD_FAILED')
             })
     }
     return {
         refreshAlbumCounts,
-        syncManifestAssets,
         resolveRuntimeDeviceName,
         launchAnalysis,
         launchImport,

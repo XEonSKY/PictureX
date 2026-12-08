@@ -1,10 +1,15 @@
 import { signPayload, verifyPayload } from './hmac'
 
-/** 缓存键允许的字符；可选一级子目录前缀（Pixiv 分区），禁止再多层路径。 */
-const keyPattern = /^(?:[a-z]+\/)?[a-zA-Z0-9._-]+$/
+/**
+ * 缓存键允许的字符。
+ *
+ * 三种形态：单文件名（cache/remote）、一级分区前缀（cache/pixiv/&lt;分区&gt;），
+ * 以及资料图片 pack 的 `profile/<avatar|cover>/<键>`；除此之外禁止多层路径。
+ */
+const keyPattern = /^(?:(?:[a-z]+\/)|(?:profile\/(?:avatar|cover)\/))?[a-zA-Z0-9._-]+$/
 
 /** 允许作为子目录前缀的缓存分区：只有这些目录会被协议层解析。 */
-const allowedPrefixes = new Set(['thumb', 'avatar', 'cover', 'original'])
+const allowedPrefixes = new Set(['thumb', 'large', 'avatar', 'cover', 'original'])
 
 /**
  * 生成缓存文件访问地址。
@@ -50,12 +55,20 @@ export function verifyCacheUrl(secret: string, url: string, now = Date.now()): s
         return null
     }
     const segments = parsed.pathname.split('/').filter((segment) => segment.length > 0)
-    // 允许两种形态：单文件名（cache/remote），或「分区/文件名」（cache/pixiv/<分区>）。
+    // 允许三种形态：单文件名（cache/remote）、「分区/文件名」（cache/pixiv/<分区>），
+    // 以及资料图片 pack 的「profile/<avatar|cover>/<键>」。
     const prefix = segments[0] ?? ''
+    const profilePrefix = segments[1] ?? ''
     if (segments.length === 2 && !allowedPrefixes.has(prefix)) {
         return null
     }
-    if (segments.length > 2) {
+    if (
+        segments.length === 3 &&
+        !(prefix === 'profile' && (profilePrefix === 'avatar' || profilePrefix === 'cover'))
+    ) {
+        return null
+    }
+    if (segments.length > 3) {
         return null
     }
     const key = segments.join('/')

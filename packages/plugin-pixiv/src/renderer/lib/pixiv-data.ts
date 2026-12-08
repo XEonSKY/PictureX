@@ -4,6 +4,8 @@ import type {
     PixivBookmarksResult,
     PixivFeedKind,
     PixivOnlineWork,
+    PixivRankingMode,
+    PixivSearchTarget,
     PixivTagDetail,
     PixivWorkSummary,
 } from '@picturex/contracts'
@@ -485,6 +487,10 @@ export function usePixivOnlineData(options: PixivOnlineDataOptions): PixivOnline
 export interface PixivFeedDataOptions {
     /** 当前页签：推荐 / 关注 / 热门 / 最新 */
     kind: () => PixivFeedKind
+    /** 排行榜模式，仅 kind=ranking 时生效 */
+    mode?: () => PixivRankingMode
+    /** 排行榜日期（YYYY-MM-DD），仅 kind=ranking 时生效 */
+    date?: () => string
     /** 外部刷新信号，递增即重新读取第一页 */
     revision: () => number
     /** 宿主已知的登录态：未登录时不发必然失败的请求 */
@@ -552,6 +558,8 @@ export function usePixivFeedData(options: PixivFeedDataOptions): PixivFeedData {
     const list = usePixivListData<PixivOnlineWork>('pixiv.feed.firstPage', (cursor) =>
         listPixivFeed(options.kind(), {
             limit: 30,
+            mode: options.mode?.() ?? 'day',
+            ...(options.date?.() ? { date: options.date() } : {}),
             ...(cursor ? { cursor } : {}),
         }),
     )
@@ -634,6 +642,20 @@ export function usePixivFeedData(options: PixivFeedDataOptions): PixivFeedData {
         { flush: 'sync' },
     )
 
+    // 排行榜模式或日期变化：与换页签同一套复位，避免旧页的游标继续往下翻。
+    watch(
+        () => [options.mode?.() ?? 'day', options.date?.() ?? ''] as const,
+        () => {
+            if (options.kind() !== 'ranking') {
+                return
+            }
+            list.reset()
+            options.onReset?.()
+            void start()
+        },
+        { flush: 'sync' },
+    )
+
     watch(
         () => options.revision(),
         () => {
@@ -691,6 +713,8 @@ export interface PixivSearchDataOptions {
     revision: () => number
     /** 在线搜索排序 */
     sort: () => PixivSearchSort
+    /** 在线搜索对象 */
+    target: () => PixivSearchTarget
     /** 查询条件变化前的复位（清空选择等） */
     onReset?: () => void
     /** 每次读取第一页时调用 */
@@ -736,6 +760,7 @@ export function usePixivSearchData(options: PixivSearchDataOptions): PixivSearch
             searchPixivWorks({
                 word: options.word(),
                 sort: options.sort(),
+                target: options.target(),
                 limit: 30,
                 ...(cursor ? { cursor } : {}),
             }),
@@ -811,6 +836,7 @@ export function usePixivSearchData(options: PixivSearchDataOptions): PixivSearch
 
     watch([options.word, options.source, options.revision], () => restart(), { flush: 'sync' })
     watch(options.sort, () => restart(), { flush: 'sync' })
+    watch(options.target, () => restart(), { flush: 'sync' })
     watch(
         () => options.configured(),
         (configured) => {

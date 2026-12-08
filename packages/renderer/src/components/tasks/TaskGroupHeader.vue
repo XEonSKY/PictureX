@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxIcon } from '@picturex/ui'
+import { PxIcon } from '@xeonsky/app-ui'
 import type { TaskGroupKey } from './task-format'
 
 /** 分组标题栏属性。 */

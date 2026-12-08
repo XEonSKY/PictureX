@@ -6,7 +6,13 @@ import { AppError } from '@picturex/contracts'
 import { createAlbumPackage, type AlbumPackage } from '../../src/album/index.ts'
 import { openAppDatabase, type AppDatabase } from '../../src/database/index.ts'
 import { formatSeq } from '../../src/id/index.ts'
-import { purgeAlbumTrash } from '../../src/media/trash.ts'
+import {
+    albumTrashDir,
+    albumTrashFileName,
+    deleteAssets,
+    purgeAlbumTrash,
+    restoreAssets,
+} from '../../src/media/trash.ts'
 
 /** 测试用创建来源设备 ID。 */
 const deviceId = '7a3f91c2'
@@ -85,7 +91,7 @@ function addAsset(
         'INSERT INTO asset_tags (album_id, asset_seq, tag_id, created_at) VALUES (?, ?, ?, 1)',
     ).run(albumId, seq, 'tag-1')
     db.prepare(
-        `INSERT INTO thumb_cache (album_id, asset_seq, size, state, updated_at)
+        `INSERT INTO thumbs.thumb_index (album_id, asset_seq, size, state, updated_at)
          VALUES (?, ?, 256, 'ready', 1)`,
     ).run(albumId, seq)
     db.prepare(
@@ -111,6 +117,76 @@ function countRows(db: AppDatabase, table: string, albumId: string, seq: number)
     return row.total
 }
 
+describe('回收站移动', () => {
+    it('软删把媒体移入 trash，恢复后移回原位', async () => {
+        const { album, db } = setupAlbum()
+        const key = addAsset(album, db, 1)
+        const mediaPath = join(album.mediaRootPath, key)
+        const trashPath = join(albumTrashDir(album.dataDir), albumTrashFileName(1, key))
+
+        const deleted = await deleteAssets({ database: db, albumId: album.manifest.id, seqs: [1] })
+        expect(deleted).toEqual({ deleted: 1, moved: 1 })
+        expect(existsSync(mediaPath)).toBe(false)
+        expect(existsSync(trashPath)).toBe(true)
+        const row = db
+            .prepare('SELECT deleted_at FROM assets WHERE album_id = ? AND seq = 1')
+            .get(album.manifest.id) as { deleted_at: number }
+        expect(row.deleted_at).toBeGreaterThan(0)
+
+        const restored = await restoreAssets({
+            database: db,
+            albumId: album.manifest.id,
+            seqs: [1],
+        })
+        expect(restored).toEqual({ restored: 1, moved: 1 })
+        expect(existsSync(mediaPath)).toBe(true)
+        expect(existsSync(trashPath)).toBe(false)
+        expect(
+            (
+                db
+                    .prepare('SELECT deleted_at FROM assets WHERE album_id = ? AND seq = 1')
+                    .get(album.manifest.id) as { deleted_at: number | null }
+            ).deleted_at,
+        ).toBeNull()
+    })
+
+    it('恢复时目标位置被占用则追加下划线后缀', async () => {
+        const { album, db } = setupAlbum()
+        const key = addAsset(album, db, 1)
+        await deleteAssets({ database: db, albumId: album.manifest.id, seqs: [1] })
+        const mediaPath = join(album.mediaRootPath, key)
+        writeFileSync(mediaPath, 'occupied')
+
+        const restored = await restoreAssets({
+            database: db,
+            albumId: album.manifest.id,
+            seqs: [1],
+        })
+        expect(restored).toEqual({ restored: 1, moved: 1 })
+        expect(existsSync(mediaPath)).toBe(true)
+        expect(existsSync(join(album.mediaRootPath, key.replace('.jpg', '_1.jpg')))).toBe(true)
+    })
+
+    it('彻底删除单个回收站条目时清理文件与关联行', async () => {
+        const { album, db } = setupAlbum()
+        const key = addAsset(album, db, 1)
+        await deleteAssets({ database: db, albumId: album.manifest.id, seqs: [1] })
+        const trashPath = join(albumTrashDir(album.dataDir), albumTrashFileName(1, key))
+        expect(existsSync(trashPath)).toBe(true)
+
+        const result = await purgeAlbumTrash({
+            database: db,
+            albumId: album.manifest.id,
+            seqs: [1],
+        })
+        expect(result.removed).toBe(1)
+        expect(existsSync(trashPath)).toBe(false)
+        expect(countRows(db, 'asset_tags', album.manifest.id, 1)).toBe(0)
+        expect(countRows(db, 'thumbs.thumb_index', album.manifest.id, 1)).toBe(0)
+        expect(countRows(db, 'asset_lqip', album.manifest.id, 1)).toBe(0)
+    })
+})
+
 describe('回收站物理清理', () => {
     it('删除已删除资产的文件与关联行并保留未删除资产', async () => {
         const { album, db } = setupAlbum()
@@ -135,7 +211,7 @@ describe('回收站物理清理', () => {
                 .prepare('SELECT COUNT(*) AS total FROM assets WHERE album_id = ? AND seq = 1')
                 .get(albums),
         ).toEqual({ total: 1 })
-        for (const table of ['asset_tags', 'thumb_cache', 'asset_lqip']) {
+        for (const table of ['asset_tags', 'thumbs.thumb_index', 'asset_lqip']) {
             expect(countRows(db, table, albums, 2)).toBe(0)
             expect(countRows(db, table, albums, 1)).toBe(1)
         }

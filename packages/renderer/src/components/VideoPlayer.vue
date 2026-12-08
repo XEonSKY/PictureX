@@ -10,7 +10,7 @@ import {
     PxSelect,
     PxSlider,
     PxTooltip,
-} from '@picturex/ui'
+} from '@xeonsky/app-ui'
 import { createRequest, requestData } from '../lib/api/core'
 import { getAssetVideoPlayback } from '../lib/engine'
 import { t } from '../lib/i18n'
@@ -1627,13 +1627,13 @@ defineExpose({ handleKey })
 }
 
 .video-player__row :deep(.ant-btn) {
-    color: var(--px-color-text-on-accent) !important;
-    background: transparent !important;
+    color: var(--px-color-text-on-accent);
+    background: transparent;
 }
 
 .video-player__row svg,
 .video-player__row :deep(.anticon) {
-    color: inherit !important;
+    color: inherit;
     fill: currentColor;
 }
 
@@ -1678,24 +1678,24 @@ defineExpose({ handleKey })
 
 /* 倍速改成胶囊小标签，避免默认下拉框在玻璃面板里显得又高又白。 */
 .video-player__speed :deep(.ant-select-selector) {
-    height: var(--px-space-24) !important;
-    padding: 0 var(--px-space-8) !important;
-    border-radius: var(--px-radius-full) !important;
+    height: var(--px-space-24);
+    padding: 0 var(--px-space-8);
+    border-radius: var(--px-radius-full);
 }
 
 .video-player__speed :deep(.ant-select-selection-item) {
-    line-height: var(--px-space-24) !important;
+    line-height: var(--px-space-24);
 }
 
 /* 深色玻璃上的倍速选择与音量滑杆：只改颜色，不改组件结构。 */
 .video-player__speed :deep(.ant-select-selector) {
-    border-color: var(--px-color-media-line-strong) !important;
-    background: var(--px-color-media-fill-strong) !important;
+    border-color: var(--px-color-media-line-strong);
+    background: var(--px-color-media-fill-strong);
 }
 
 .video-player__speed :deep(.ant-select-selection-item),
 .video-player__speed :deep(.ant-select-arrow) {
-    color: var(--px-color-text-on-accent) !important;
+    color: var(--px-color-text-on-accent);
 }
 
 .video-player__volume-slider :deep(.ant-slider-rail) {

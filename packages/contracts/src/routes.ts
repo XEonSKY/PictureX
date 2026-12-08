@@ -11,13 +11,6 @@ import {
 } from './plugin'
 import { z } from 'zod'
 import {
-    syncCompactSchema,
-    syncConflictClearSchema,
-    syncConflictListSchema,
-    syncRunSchema,
-    syncStatusSchema,
-} from './sync'
-import {
     aiDeviceSchema,
     albumCoverBodySchema,
     albumIdSchema,
@@ -88,10 +81,18 @@ import {
     pixivConnectionBodySchema,
     pixivConnectionTestSchema,
     pixivDownloadBodySchema,
-    pixivDownloadResultSchema,
     pixivExportResultSchema,
     pixivFeedQuerySchema,
     pixivSearchQuerySchema,
+    pixivSearchSuggestQuerySchema,
+    pixivSearchSuggestSchema,
+    pixivTrendingTagsSchema,
+    pixivCommentPageSchema,
+    pixivCommentAddBodySchema,
+    pixivCommentAddResultSchema,
+    pixivSpotlightPageSchema,
+    pixivUserSearchQuerySchema,
+    pixivBookmarkTagsSchema,
     pixivFillBodySchema,
     pixivFillResultSchema,
     pixivFollowBodySchema,
@@ -954,11 +955,13 @@ export const syncPixivLibraryRoute = defineRoute({
  * 请求带 usage 与 refresh，结果带 cacheKey、cached 与 bytes，渲染层据此画进度环；
  * 读取仍走 pxcache:// 签名协议，不另外开放按键读取的接口。
  */
-export const proxyPixivImageRoute = defineRoute({
+export const proxyPixivImageRoute = defineTimedRoute({
     method: 'POST',
     path: '/pixiv/image',
     body: pixivImageBodySchema,
     response: pixivImageResultSchema,
+    // 原图经代理可达一分钟以上，不能用 30 秒的读操作上限。
+    timeout: 'long',
 })
 
 /** Pixiv 插画详情路由。 */
@@ -1114,6 +1117,25 @@ export const searchPixivWorksRoute = defineRoute({
     response: pixivOnlineWorkPageSchema,
 })
 
+/**
+ * Pixiv 搜索联想路由。
+ *
+ * 输入中的关键词返回上游候选词；上游失败时前端只显示本地历史，不阻塞搜索。
+ */
+export const suggestPixivSearchRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/search/suggest',
+    query: pixivSearchSuggestQuerySchema,
+    response: pixivSearchSuggestSchema,
+})
+
+/** Pixiv 热门标签路由：搜索首页展示，避免空搜索没有入口。 */
+export const listPixivTrendingTagsRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/trending-tags',
+    response: pixivTrendingTagsSchema,
+})
+
 /** Pixiv 作者详情路由：作者资料 + 本地聚合，不联网。 */
 export const getPixivAuthorRoute = defineRoute({
     method: 'GET',
@@ -1175,6 +1197,93 @@ export const listPixivTagWorksRoute = defineRoute({
     response: pixivOnlineWorkPageSchema,
 })
 
+/** Pixiv 作品评论分页路由：只读上游，需要登录。 */
+export const listPixivCommentsRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/illusts/:illustId/comments',
+    params: z.object({ illustId: z.string().regex(/^\d{1,12}$/, '插画 ID 必须是数字') }),
+    query: pixivOnlineWorksQuerySchema,
+    response: pixivCommentPageSchema,
+})
+
+/** Pixiv 发表评论路由：顶层评论或回复父评论。 */
+export const addPixivCommentRoute = defineRoute({
+    method: 'POST',
+    path: '/pixiv/illusts/:illustId/comments',
+    params: z.object({ illustId: z.string().regex(/^\d{1,12}$/, '插画 ID 必须是数字') }),
+    body: pixivCommentAddBodySchema,
+    response: pixivCommentAddResultSchema,
+})
+
+/** Pixiv 评论回复分页路由。 */
+export const listPixivCommentRepliesRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/comments/:commentId/replies',
+    params: z.object({ commentId: z.string().trim().min(1).max(40) }),
+    query: pixivOnlineWorksQuerySchema,
+    response: pixivCommentPageSchema,
+})
+
+/** Pixiv 推荐画师路由。 */
+export const listPixivRecommendedUsersRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/users/recommended',
+    query: pixivOnlineWorksQuerySchema,
+    response: pixivUserPageSchema,
+})
+
+/**
+ * Pixiv 相关画师路由。
+ *
+ * 以某位作者为种子读取上游推荐；作者键必须是数字上游 ID。
+ */
+export const listPixivRelatedUsersRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/users/related',
+    query: z.object({
+        userId: z.string().trim().min(1).max(140),
+        limit: z.coerce.number().int().min(1).max(60).default(30),
+        cursor: z.string().optional(),
+    }),
+    response: pixivUserPageSchema,
+})
+
+/** Pixiv 搜索画师路由。 */
+export const searchPixivUsersRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/users/search',
+    query: pixivUserSearchQuerySchema,
+    response: pixivUserPageSchema,
+})
+
+/** Pixiv 特辑路由：官方编辑内容，登录与未登录都可用。 */
+export const listPixivSpotlightRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/spotlight',
+    query: pixivOnlineWorksQuerySchema,
+    response: pixivSpotlightPageSchema,
+})
+
+/** Pixiv 收藏标签路由：返回当前账号收藏夹里出现过的标签。 */
+export const listPixivBookmarkTagsRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/bookmark-tags',
+    response: pixivBookmarkTagsSchema,
+})
+
+/**
+ * Pixiv 相关作品路由：按作品 ID 读取上游同类推荐。
+ *
+ * 与作者/标签在线列表共用分页语义；需要登录，未登录时引擎返回 UNAUTHORIZED。
+ */
+export const listPixivRelatedRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/illusts/:illustId/related',
+    params: z.object({ illustId: z.string().regex(/^\d{1,12}$/, '插画 ID 必须是数字') }),
+    query: pixivOnlineWorksQuerySchema,
+    response: pixivOnlineWorkPageSchema,
+})
+
 /**
  * Pixiv 批量下载路由：按作品 ID 下载原图到相册或文件夹。
  *
@@ -1186,7 +1295,8 @@ export const downloadPixivWorksRoute = defineTimedRoute({
     method: 'POST',
     path: '/pixiv/download',
     body: pixivDownloadBodySchema,
-    response: pixivDownloadResultSchema,
+    // 下载进任务中心：请求只返回 taskId，进度与结果在任务中心查看。
+    response: startLongTaskSchema,
     timeout: 'long',
 })
 
@@ -1490,46 +1600,4 @@ export const updatePluginSettingsRoute = defineRoute({
     params: pluginParamsSchema,
     body: pluginSettingsUpdateBodySchema,
     response: pluginSettingsStateSchema,
-})
-
-/** 相册同步状态路由。 */
-export const getSyncStatusRoute = defineRoute({
-    method: 'GET',
-    path: '/albums/:albumId/sync',
-    params: albumParamsSchema,
-    response: syncStatusSchema,
-})
-
-/** 执行一次相册同步：读设备日志段并合并进本地索引。 */
-export const runSyncRoute = defineTimedRoute({
-    method: 'POST',
-    path: '/albums/:albumId/sync',
-    params: albumParamsSchema,
-    response: syncRunSchema,
-    timeout: 'long',
-})
-
-/** 压缩相册：生成新快照并清理已合并日志段。 */
-export const compactSyncRoute = defineTimedRoute({
-    method: 'POST',
-    path: '/albums/:albumId/sync/compact',
-    params: albumParamsSchema,
-    response: syncCompactSchema,
-    timeout: 'long',
-})
-
-/** 相册合并冲突列表。 */
-export const listSyncConflictsRoute = defineRoute({
-    method: 'GET',
-    path: '/albums/:albumId/sync/conflicts',
-    params: albumParamsSchema,
-    response: syncConflictListSchema,
-})
-
-/** 清除相册合并冲突。 */
-export const clearSyncConflictsRoute = defineRoute({
-    method: 'DELETE',
-    path: '/albums/:albumId/sync/conflicts',
-    params: albumParamsSchema,
-    response: syncConflictClearSchema,
 })

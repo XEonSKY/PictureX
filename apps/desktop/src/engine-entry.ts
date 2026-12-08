@@ -5,6 +5,7 @@
  * 引擎本身不感知 Electron 或任何具体传输层。
  */
 import { homedir } from 'node:os'
+import { mainLogger } from './main/lib/logger'
 import { join } from 'node:path'
 import {
     createEngine,
@@ -59,13 +60,13 @@ process.on('uncaughtException', (error) => {
         crashTimestamps.shift()
     }
     const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
-    console.error(
+    mainLogger.error(
         `[engine] ${timeStamp(now)} uncaughtException（${String(crashTimestamps.length)}/${String(CRASH_LIMIT)}）`,
         detail,
     )
     if (crashTimestamps.length > CRASH_LIMIT) {
         // 连续崩溃说明进程状态已不可信，主动退出并交给主进程的退避重启接管。
-        console.error(
+        mainLogger.error(
             `[engine] ${timeStamp()} ${String(CRASH_WINDOW_MS / 1000)} 秒内未捕获异常超过 ${String(CRASH_LIMIT)} 次，判定不可恢复，退出等待重启`,
         )
         void shutdown(1)
@@ -74,7 +75,7 @@ process.on('uncaughtException', (error) => {
 
 process.on('unhandledRejection', (reason) => {
     const detail = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)
-    console.error(`[engine] ${timeStamp()} unhandledRejection（仅记录）`, detail)
+    mainLogger.error(`[engine] ${timeStamp()} unhandledRejection（仅记录）`, detail)
 })
 
 let server: EngineServer | null = null
@@ -126,10 +127,10 @@ async function attachPort(port: IpcPortLike): Promise<void> {
                 target.emit(event)
             }
         } catch (error) {
-            console.error(`[engine] ${timeStamp()} 待发事件补发失败`, error)
+            mainLogger.error(`[engine] ${timeStamp()} 待发事件补发失败`, error)
         }
     } catch (error) {
-        console.error(`[engine] ${timeStamp()} 端口绑定失败`, error)
+        mainLogger.error(`[engine] ${timeStamp()} 端口绑定失败`, error)
         // 绑定失败时释放端口记录，主进程重新转交端口后可以再次尝试。
         if (activePort === port) {
             activePort = null
@@ -155,7 +156,7 @@ async function shutdown(code = 0): Promise<void> {
     try {
         await server?.close()
     } catch (error) {
-        console.error('[engine] 关闭失败', error)
+        mainLogger.error('[engine] shutdown failed', error)
     } finally {
         // 关闭失败也必须退出，否则主进程只能强杀，失去优雅关闭的机会。
         process.exit(code)
@@ -175,7 +176,7 @@ parentPort.on('message', (event) => {
         }
     } catch (error) {
         // 畸形消息不应带崩进程，记录后继续等待后续消息。
-        console.error(`[engine] ${timeStamp()} 控制消息处理失败`, error)
+        mainLogger.error(`[engine] ${timeStamp()} 控制消息处理失败`, error)
     }
 })
 

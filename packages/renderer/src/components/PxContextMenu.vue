@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { clamp } from 'es-toolkit'
-import { PxButton, PxIcon } from '@picturex/ui'
-import type { PxMenuItem } from '@picturex/ui'
+import { PxButton, PxIcon } from '@xeonsky/app-ui'
+import type { PxMenuItem } from '@xeonsky/app-ui'
 
 /** Component props. */
 const props = defineProps<{
@@ -248,13 +248,13 @@ onBeforeUnmount(removeListeners)
 .px-context-menu__item:hover,
 .px-context-menu__item:focus-visible {
     /* AntdvNext 的悬停与焦点规则特异性更高，这里压回菜单自身的扁平浅底。 */
-    border: 0 !important;
-    background: color-mix(in srgb, var(--px-color-text-1) 7%, transparent) !important;
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-text-1) 7%, transparent);
 }
 
 .px-context-menu__item:focus-visible {
-    outline: none !important;
-    box-shadow: var(--px-focus-ring) !important;
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .px-context-menu__item--danger {
@@ -263,9 +263,9 @@ onBeforeUnmount(removeListeners)
 
 .px-context-menu__item--danger:hover,
 .px-context-menu__item--danger:focus-visible {
-    border: 0 !important;
-    background: color-mix(in srgb, var(--px-color-text-1) 7%, transparent) !important;
-    color: var(--px-color-danger-fg) !important;
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-text-1) 7%, transparent);
+    color: var(--px-color-danger-fg);
 }
 
 /* 图标、勾选与分隔线：与下拉菜单共用同一套能力。 */

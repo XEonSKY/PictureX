@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Settings, SystemDiagnostics, TaskStatus } from '@picturex/contracts'
-import { PxButton, PxIcon, PxIconButton } from '@picturex/ui'
+import { PxButton, PxIcon, PxIconButton } from '@xeonsky/app-ui'
 import LogViewerDialog from '../LogViewerDialog.vue'
 import { getDiagnostics } from '../../lib/engine'
 import { formatBytes } from '../../lib/format'
@@ -154,7 +154,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <SettingsSection :title="t('diagnostics.title')" :hint="t('diagnostics.hint')" wide>
+    <SettingsSection :title="t('diagnostics.title')" wide>
         <p v-if="!props.ready" class="diag__empty" role="status">
             {{ t('diagnostics.unavailable') }}
         </p>

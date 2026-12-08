@@ -37,6 +37,18 @@ const phaseByUrl = new Map<string, PixivImagePhase>()
 /** 每次解析的字节进度：上游地址 → 0..1；无可信长度时缺省。 */
 const progressByUrl = new Map<string, number>()
 
+/** 最近一次字节采样：上游地址 → 已收字节、总字节与采样时间。 */
+const bytesByUrl = new Map<string, { received: number; total: number | null; at: number }>()
+
+/** 平滑后的下载速度（字节/秒）：上游地址 → 速度。 */
+const speedByUrl = new Map<string, number>()
+
+/** 单图作用域到上游地址的映射：引擎进度事件按 scope 精确回投。 */
+const urlByScope = new Map<string, string>()
+
+/** 引擎图片事件桥是否已安装。 */
+let imageEventBridgeInstalled = false
+
 /** 阶段订阅者：上游地址 → 回调集合。 */
 const phaseListeners = new Map<string, Set<(event: PixivImageEvent) => void>>()
 
@@ -134,12 +146,26 @@ function emitPhase(
     phase: PixivImagePhase,
     progress: number | null = null,
     error?: string,
+    bytesReceived?: number,
+    bytesTotal?: number | null,
 ): void {
     phaseByUrl.set(url, phase)
     if (progress === null) {
         progressByUrl.delete(url)
     } else {
         progressByUrl.set(url, progress)
+    }
+    const at = Date.now()
+    if (bytesReceived !== undefined) {
+        const previous = bytesByUrl.get(url)
+        const receivedDelta = previous ? bytesReceived - previous.received : 0
+        const elapsed = previous ? at - previous.at : 0
+        const instant = elapsed > 0 ? (receivedDelta * 1000) / elapsed : 0
+        if (instant > 0) {
+            const smoothed = speedByUrl.get(url) ?? instant
+            speedByUrl.set(url, smoothed * 0.7 + instant * 0.3)
+        }
+        bytesByUrl.set(url, { received: bytesReceived, total: bytesTotal ?? null, at })
     }
     const listeners = phaseListeners.get(url)
     if (!listeners || listeners.size === 0) {
@@ -154,10 +180,90 @@ function emitPhase(
         phase,
         progress,
         ...(error === undefined ? {} : { error }),
-        at: Date.now(),
+        ...(bytesReceived === undefined ? {} : { bytesReceived }),
+        ...(bytesTotal === undefined ? {} : { bytesTotal }),
+        at,
     }
     for (const listener of [...listeners]) {
         listener(event)
+    }
+}
+
+/**
+ * 读取某张在线图当前的下载速度。
+ *
+ * @param url 上游图片地址
+ * @returns 字节/秒；尚未收到字节或已清理时为 null
+ */
+export function pixivImageSpeed(url: string | null | undefined): number | null {
+    return url ? (speedByUrl.get(url) ?? null) : null
+}
+
+/**
+ * 读取某张在线图最近一次字节采样。
+ *
+ * @param url 上游图片地址
+ * @returns 已收字节与总字节；尚无采样时为 null
+ */
+export function pixivImageBytes(
+    url: string | null | undefined,
+): { received: number; total: number | null } | null {
+    const value = url ? bytesByUrl.get(url) : undefined
+    return value ? { received: value.received, total: value.total } : null
+}
+
+/**
+ * 为一次取图生成稳定的单图作用域。
+ *
+ * 后端事件只回传 scope，不回传完整 URL；用 FNV-1a 把地址与用途压成短键，
+ * 同一地址在列表与查看器里会落到同一作用域，进度可共享。
+ *
+ * @param url 上游图片地址
+ * @param usage 缓存分区
+ * @returns 作用域 ID
+ */
+function scopeFor(url: string, usage: string): string {
+    let hash = 0x811c9dc5
+    for (let index = 0; index < url.length; index += 1) {
+        hash ^= url.charCodeAt(index)
+        hash = Math.imul(hash, 0x01000193)
+    }
+    return `pixiv-image:${usage}:${(hash >>> 0).toString(16)}`
+}
+
+/**
+ * 安装引擎图片事件桥。
+ *
+ * 桌面端通过 preload 的 engine.onEvent 接收；Web 端没有引擎事件时保持静默，
+ * 前端仍可用阶段轮询兜底。
+ *
+ * @returns 无
+ */
+function installImageEventBridge(): void {
+    if (imageEventBridgeInstalled || typeof window === 'undefined') {
+        return
+    }
+    imageEventBridgeInstalled = true
+    try {
+        window.picturex.engine.onEvent((event) => {
+            if (event.type !== 'pixiv.image') {
+                return
+            }
+            const url = urlByScope.get(event.scope)
+            if (!url) {
+                return
+            }
+            emitPhase(
+                url,
+                event.phase,
+                event.progress,
+                event.error,
+                event.bytesReceived,
+                event.bytesTotal,
+            )
+        })
+    } catch {
+        // 旧壳或测试环境没有 onEvent：保留 synth 阶段，不影响取图。
     }
 }
 
@@ -177,6 +283,9 @@ export function loadPixivImageUrl(
 ): Promise<string | null> {
     const usage = options.usage ?? 'thumb'
     const refresh = options.refresh === true
+    installImageEventBridge()
+    const scope = scopeFor(url, usage)
+    urlByScope.set(scope, url)
     if (refresh) {
         failedUrls.delete(url)
         resolvedUrls.delete(url)
@@ -194,16 +303,18 @@ export function loadPixivImageUrl(
             return pending
         }
     }
+    bytesByUrl.delete(url)
+    speedByUrl.delete(url)
     emitPhase(url, 'resolving')
-    // 引擎只在收到首字节后回报 downloading；落盘后回报 decoding，因此在这两个阶段之间
-    // 用不确定态表达「还在收字节」，进度条不会假装知道百分比。
+    // 引擎会持续推送 fetching 的字节进度；这里保留一个短延时兜底，
+    // 让尚未收到首块字节时也能显示不确定态。
     const fetchingTimer = globalThis.setTimeout(() => {
         if (phaseByUrl.get(url) === 'resolving') {
             emitPhase(url, 'fetching', progressByUrl.get(url) ?? null)
         }
     }, FETCHING_HINT_MS)
     const request = acquireFetchSlot(usage === 'original')
-        .then(() => cachePixivImage({ url, usage, refresh }))
+        .then(() => cachePixivImage({ url, usage, refresh, scope }))
         .then((result) => {
             globalThis.clearTimeout(fetchingTimer)
             emitPhase(url, 'decoding', 1)
@@ -294,5 +405,8 @@ export function clearPixivImageCache(): void {
     failedUrls.clear()
     phaseByUrl.clear()
     progressByUrl.clear()
+    bytesByUrl.clear()
+    speedByUrl.clear()
+    urlByScope.clear()
     phaseListeners.clear()
 }

@@ -32,8 +32,6 @@ export interface UseHomeNavigationOptions {
     albumDialogOpen: Ref<boolean>
     /** 导出对话框是否可见 */
     exportOpen: Ref<boolean>
-    /** 导入向导是否可见 */
-    importOpen: Ref<boolean>
     /** 相册是否已完成首批加载 */
     loaded: Ref<boolean>
     /** 列表级加载状态 */
@@ -85,7 +83,6 @@ export function useHomeNavigation(options: UseHomeNavigationOptions): void {
         deleteTarget,
         albumDialogOpen,
         exportOpen,
-        importOpen,
         loaded,
         loading,
         thumbRevision,
@@ -140,8 +137,7 @@ export function useHomeNavigation(options: UseHomeNavigationOptions): void {
             contextMenu.value !== null ||
             deleteTarget.value !== null ||
             albumDialogOpen.value ||
-            exportOpen.value ||
-            importOpen.value
+            exportOpen.value
         ) {
             return false
         }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { PxIcon, PxSelectMark } from '@picturex/ui'
+import { PxIcon, PxSelectMark } from '@xeonsky/app-ui'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import type { PixivCardItem } from './pixiv-card'
 import { warmPixivCover } from './pixiv-local-covers'

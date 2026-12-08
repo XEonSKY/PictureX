@@ -157,7 +157,7 @@ describe('插件生命周期钩子', () => {
         const { manager } = createManager(dataDir)
         await manager.start()
 
-        await manager.install({ source: 'directory', path: source })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: source })
 
         const settings = JSON.parse(
             await readFile(join(dataDir, 'plugin-data', 'hooky', 'settings.json'), 'utf8'),
@@ -174,9 +174,9 @@ describe('插件生命周期钩子', () => {
         const { manager } = createManager(dataDir)
         await manager.start()
 
-        await expect(manager.install({ source: 'directory', path: source })).rejects.toThrow(
-            '插件安装钩子失败',
-        )
+        await expect(
+            manager.install({ source: 'directory', acknowledgeRisk: true, path: source }),
+        ).rejects.toThrow('插件安装钩子失败')
         expect(existsSync(join(dataDir, 'plugins', 'badhook@1.0.0'))).toBe(false)
         expect(manager.list()).toHaveLength(0)
     })
@@ -193,7 +193,7 @@ describe('插件生命周期钩子', () => {
         })
         const { manager } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: source })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: source })
 
         await manager.uninstall('leaver', false)
 
@@ -216,7 +216,7 @@ describe('插件生命周期钩子', () => {
         })
         const { manager } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: source })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: source })
         // 模拟「旧版本装过、这次换了新版本」：注册表里记着 0.9.0。
         const registry = JSON.parse(await readFile(join(dataDir, 'plugins.json'), 'utf8')) as {
             plugins: Record<string, { version?: string }>
@@ -266,8 +266,8 @@ describe('插件跨插件服务', () => {
         })
         const { manager, router } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: providerDir })
-        await manager.install({ source: 'directory', path: consumerDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: providerDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: consumerDir })
         await manager.setEnabled('provider', true)
         await manager.setEnabled('consumer', true)
 
@@ -297,7 +297,7 @@ describe('插件跨插件服务', () => {
         })
         const { manager } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: source })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: source })
 
         const summary = await manager.setEnabled('sneaky', true)
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { UgoiraMeta, UgoiraResult } from '@picturex/contracts'
-import { PxButton, PxDialog } from '@picturex/ui'
+import { PxButton, PxDialog } from '@xeonsky/app-ui'
 import { convertUgoira, getUgoiraMeta } from '../api/pixiv'
 import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'

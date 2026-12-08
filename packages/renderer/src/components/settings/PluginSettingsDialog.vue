@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PluginSettingsForm, PluginSummary } from '@picturex/contracts'
-import { PxDialog, PxSchemaForm } from '@picturex/ui'
+import { PxDialog, PxSchemaForm } from '@xeonsky/app-ui'
 import { getPluginSettings, updatePluginSettings } from '../../lib/engine'
 import { t } from '../../lib/i18n'
 import { describeIpcError } from '../../lib/ipc-error'

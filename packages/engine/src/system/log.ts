@@ -14,6 +14,7 @@ import { Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
 import pino from 'pino'
+import { formatLogValue } from '@picturex/core/utils'
 import type { Level, StreamEntry } from 'pino'
 import type { EngineLogger } from '../engine' // 仅类型引用，避免运行时循环依赖
 import {
@@ -96,6 +97,92 @@ function toLogObject(meta: unknown): Record<string, unknown> {
     }
 }
 
+/** 级别数值到可读名称。 */
+const levelLabels: Record<number, string> = {
+    10: 'TRACE',
+    20: 'DEBUG',
+    30: 'INFO ',
+    40: 'WARN ',
+    50: 'ERROR',
+    60: 'FATAL',
+}
+
+/** 级别对应的 ANSI 颜色，仅终端输出使用。 */
+const levelColors: Record<number, string> = {
+    10: '\u001b[90m',
+    20: '\u001b[90m',
+    30: '\u001b[36m',
+    40: '\u001b[33m',
+    50: '\u001b[31m',
+    60: '\u001b[35m',
+}
+
+/** 重置 ANSI 颜色。 */
+const ansiReset = '\u001b[0m'
+
+/**
+ * 控制台美化输出流。
+ *
+ * pino 往流里写的是 JSON 行；这里解析后重排成一行可读日志：
+ * `HH:mm:ss.SSS LEVEL 消息 key=value ...`，TTY 下按级别着色。
+ * 解析失败时原样输出，宁可难看也不丢日志。
+ */
+class PrettyConsoleStream extends Writable {
+    /** 是否启用颜色。 */
+    private readonly colored: boolean
+
+    /**
+     * 创建美化流。
+     *
+     * @param colored 是否输出 ANSI 颜色
+     */
+    constructor(colored: boolean) {
+        super()
+        this.colored = colored
+    }
+
+    /**
+     * 写入一条 pino 记录。
+     *
+     * @param chunk JSON 行
+     * @param _encoding 编码
+     * @param callback 完成回调
+     * @returns 无
+     */
+    override _write(
+        chunk: Buffer | string,
+        _encoding: BufferEncoding,
+        callback: (error?: Error | null) => void,
+    ): void {
+        const raw = (typeof chunk === 'string' ? chunk : chunk.toString()).trim()
+        if (raw === '') {
+            callback()
+            return
+        }
+        let line = raw
+        try {
+            const record = JSON.parse(raw) as Record<string, unknown>
+            const level = typeof record['level'] === 'number' ? record['level'] : 30
+            const time = typeof record['time'] === 'number' ? new Date(record['time']) : new Date()
+            const clock = [
+                String(time.getHours()).padStart(2, '0'),
+                String(time.getMinutes()).padStart(2, '0'),
+                String(time.getSeconds()).padStart(2, '0'),
+            ].join(':')
+            const label = levelLabels[level] ?? 'INFO '
+            const prefix = this.colored ? levelColors[level] + label + ansiReset : label
+            const extras = Object.entries(record)
+                .filter(([key]) => !['level', 'time', 'pid', 'hostname', 'msg'].includes(key))
+                .map(([key, value]) => key + '=' + formatLogValue(value))
+            const message = typeof record['msg'] === 'string' ? record['msg'] : ''
+            line = [clock, prefix, message, extras.join(' ')].filter(Boolean).join(' ')
+        } catch {
+            // 非 JSON（极少见）原样输出。
+        }
+        process.stdout.write(line + '\n')
+        callback()
+    }
+}
 /**
  * 按天与体积轮转的日志写入流。
  *
@@ -258,7 +345,7 @@ class RotatingLogSink extends Writable {
 /**
  * 创建引擎日志实现。
  *
- * 控制台以 JSON 行输出到 stdout（默认 INFO 及以上，`PX_CONSOLE_LOG_LEVEL` 可覆盖）；
+ * 控制台以单行可读格式输出（默认 INFO 及以上，`PX_CONSOLE_LOG_LEVEL` 可覆盖）；
  * 文件写入 `<dataDir>/logs/engine-YYYY-MM-DD.log`（默认 WARN 及以上，`PX_LOG_LEVEL` 可覆盖），
  * 按天分文件、单文件超过 10 MB 轮转，跨天与轮转后异步 gzip，保留最近 30 天。
  * 旧实现留下的单文件 `logs/engine.log` 属于用户数据，既不删除也不压缩。
@@ -280,7 +367,9 @@ export function createFileLogger(
         typeof options.retentionDays === 'number' && options.retentionDays > 0
             ? Math.floor(options.retentionDays)
             : 30
-    const streams: StreamEntry[] = [{ level: consoleLevel, stream: process.stdout }]
+    const streams: StreamEntry[] = [
+        { level: consoleLevel, stream: new PrettyConsoleStream(process.stdout.isTTY === true) },
+    ]
     try {
         const sink = new RotatingLogSink(join(dataDir, 'logs'), retentionDays)
         if (sink.available) {

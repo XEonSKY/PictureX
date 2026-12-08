@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxIcon } from '@picturex/ui'
+import { PxIcon } from '@xeonsky/app-ui'
 import type { PixivThumbStatus } from './use-pixiv-thumb'
 
 /**

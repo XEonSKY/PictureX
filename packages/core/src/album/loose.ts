@@ -47,9 +47,13 @@ export function ensureLooseAlbum(database: AppDatabase, appDataDir: string): str
         .prepare('SELECT id, data_dir FROM albums WHERE kind = ? AND root_path = ?')
         .get('linked', looseRootPath) as { id: string; data_dir: string } | undefined
     if (existing) {
-        if (existing.data_dir.length === 0) {
-            const dataDir = join(appDataDir, 'link', existing.id)
+        const dataDir =
+            existing.data_dir.length > 0 ? existing.data_dir : join(appDataDir, 'link', existing.id)
+        // 数据目录可能被用户整体删除：缺少 album.json 时按同一 ID 重建，避免相册变成空壳。
+        if (!existsSync(join(dataDir, 'album.json'))) {
             createAlbumData(dataDir, { name: looseAlbumName, id: existing.id }, '')
+        }
+        if (existing.data_dir !== dataDir) {
             database
                 .prepare('UPDATE albums SET data_dir = ? WHERE id = ?')
                 .run(dataDir, existing.id)
@@ -270,7 +274,6 @@ export function populateLooseThumb(options: {
                 albumId: options.albumId,
                 seq: options.seq,
                 path,
-                albumRoot: null,
                 result: analysis,
             })
         } catch (error) {

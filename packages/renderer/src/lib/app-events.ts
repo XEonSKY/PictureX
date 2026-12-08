@@ -20,6 +20,8 @@ export const APP_EVENTS = {
     navHome: 'px:nav-home',
     /** 打开相册（可带摘要，或仅靠待处理 ID） */
     openAlbum: 'px:open-album',
+    /** 相册详情打开/关闭：外壳据此隐藏移动端底栏 */
+    albumOpen: 'px:album-open',
 } as const
 
 /** 标签筛选载荷。 */
@@ -40,6 +42,7 @@ export interface AppEventDetails {
     'px:navigate': ShellView
     'px:nav-home': ShellView
     'px:open-album': AlbumSummary | undefined
+    'px:album-open': boolean
 }
 
 /**

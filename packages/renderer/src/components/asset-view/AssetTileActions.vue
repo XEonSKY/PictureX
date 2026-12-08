@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { PxIcon } from '@picturex/ui'
+import { PxIcon } from '@xeonsky/app-ui'
 import type { AssetSummary } from '@picturex/contracts'
 import { t } from '../../lib/i18n'
 
 defineProps<{
     /** 资产摘要 */
     item: AssetSummary
-    /** 是否回收站：回收站只提供恢复 */
+    /** 是否回收站：回收站提供恢复与彻底删除 */
     trash: boolean
 }>()
 
@@ -17,22 +17,34 @@ const emit = defineEmits<{
     remove: [asset: AssetSummary]
     /** 从回收站恢复 */
     restore: [asset: AssetSummary]
+    /** 从回收站彻底删除 */
+    purge: [asset: AssetSummary]
 }>()
 </script>
 
 <template>
     <!-- 瓦片动作条用原生按钮：上千个瓦片各套一层带气泡的图标按钮，等于凭空多出几千个组件实例。 -->
     <span class="tile-actions">
-        <button
-            v-if="trash"
-            type="button"
-            class="tile-actions__button"
-            :aria-label="t('asset.restore')"
-            :title="t('asset.restore')"
-            @click.stop="emit('restore', item)"
-        >
-            <PxIcon name="restore" :size="12" />
-        </button>
+        <template v-if="trash">
+            <button
+                type="button"
+                class="tile-actions__button"
+                :aria-label="t('asset.restore')"
+                :title="t('asset.restore')"
+                @click.stop="emit('restore', item)"
+            >
+                <PxIcon name="restore" :size="12" />
+            </button>
+            <button
+                type="button"
+                class="tile-actions__button tile-actions__button--danger"
+                :aria-label="t('trash.purgeItem')"
+                :title="t('trash.purgeItem')"
+                @click.stop="emit('purge', item)"
+            >
+                <PxIcon name="trash" :size="12" />
+            </button>
+        </template>
         <template v-else>
             <button
                 type="button"

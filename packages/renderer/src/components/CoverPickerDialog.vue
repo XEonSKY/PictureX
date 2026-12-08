@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { AlbumSummary, AssetSummary } from '@picturex/contracts'
-import { PxButton, PxDialog, PxEmpty } from '@picturex/ui'
+import { PxButton, PxDialog, PxEmpty } from '@xeonsky/app-ui'
 import { listAssets, setAlbumCover } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'
@@ -191,11 +191,11 @@ watch(
 .cover-tile:hover,
 .cover-tile:focus-visible {
     /* AntdvNext hover rules are more specific; keep the native tile look. */
-    border: 1px solid var(--px-color-brand) !important;
+    border: 1px solid var(--px-color-brand);
 }
 
 .cover-tile:focus-visible {
-    outline: 2px solid var(--px-color-brand) !important;
+    outline: 2px solid var(--px-color-brand);
     outline-offset: 2px;
 }
 

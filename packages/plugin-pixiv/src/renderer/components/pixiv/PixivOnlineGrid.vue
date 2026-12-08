@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PxButton, PxToolbar } from '@picturex/ui'
+import { PxButton, PxToolbar } from '@xeonsky/app-ui'
 import AssetViewSwitch from '@picturex/renderer/components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import PixivBulkBar from './PixivBulkBar.vue'

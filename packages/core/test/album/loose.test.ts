@@ -5,6 +5,7 @@ import sharp from 'sharp'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openAppDatabase, type AppDatabase } from '@picturex/core/db'
 import {
+    ensureLooseAlbum,
     linkLooseFile,
     looseAlbumName,
     looseRootPath,
@@ -49,6 +50,19 @@ async function setup(): Promise<{ db: AppDatabase; first: string; second: string
 }
 
 describe('散装媒体逻辑相册', () => {
+    it('逻辑相册数据目录被删除后重新登记时按同一 ID 重建', async () => {
+        const { db } = await setup()
+        const albumId = ensureLooseAlbum(db, workDir as string)
+        const dataDir = join(workDir as string, 'link', albumId)
+        expect(existsSync(join(dataDir, 'album.json'))).toBe(true)
+
+        rmSync(dataDir, { recursive: true, force: true })
+        const again = ensureLooseAlbum(db, workDir as string)
+
+        expect(again).toBe(albumId)
+        expect(existsSync(join(dataDir, 'album.json'))).toBe(true)
+    })
+
     it('不同目录的文件进同一个逻辑相册，存储键是绝对路径', async () => {
         const { db, first, second } = await setup()
         const one = await linkLooseFile({

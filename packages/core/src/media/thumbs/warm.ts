@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import pLimit from 'p-limit'
 import type { PurgeThumbnailsResult, WarmThumbnailsResult } from '@picturex/contracts'
 import type { AppDatabase } from '../../database'
+import { thumbsPrepare } from '../../database/thumbs'
 import { renderThumbnail } from '../image'
 import { markThumbState, putThumb, type ThumbSize } from './cache'
 import { compactThumbPacks } from './gc'
@@ -126,7 +127,7 @@ export async function warmAlbumThumbnails(
              FROM assets a
              WHERE a.album_id = ? AND a.deleted_at IS NULL
                AND NOT EXISTS (
-                   SELECT 1 FROM thumb_cache t
+                   SELECT 1 FROM thumbs.thumb_index t
                    WHERE t.album_id = a.album_id AND t.asset_seq = a.seq
                      AND t.size = ? AND t.state = 'ready'
                )${seqFilter}
@@ -166,7 +167,7 @@ export async function warmAlbumThumbnails(
                 const data = await renderThumbnail(
                     larger ?? path,
                     options.size,
-                    options.quality ?? 80,
+                    options.quality ?? 75,
                 )
                 const fingerprint =
                     row.sha256 && row.sha256 !== ''
@@ -216,7 +217,7 @@ export async function warmAlbumThumbnails(
 /**
  * 清除相册的高清缩略图索引，并回收 pack 中的死字节。
  *
- * 只删除该相册的 `thumb_cache` 行，其它相册仍在引用的条目会被保留。
+ * 只删除该相册的 `thumb_index` 行，其它相册仍在引用的条目会被保留。
  * 64 档是随相册携带的基础占位图，清空后无法从其它设备立即显示小图，
  * 因此不属于可清理缓存：它的索引行与相册包中的副本都保留，其余档位照旧删除。
  *
@@ -230,14 +231,17 @@ export async function purgeAlbumThumbnails(
     dataDir: string,
     albumId: string,
 ): Promise<PurgeThumbnailsResult> {
-    const row = database
-        .prepare('SELECT COUNT(*) AS count FROM thumb_cache WHERE album_id = ? AND size <> 64')
-        .get(albumId) as { count: number } | undefined
+    const row = thumbsPrepare(
+        database,
+        'SELECT COUNT(*) AS count FROM thumb_index WHERE album_id = ? AND size <> 64',
+    ).get(albumId) as { count: number } | undefined
     const removed = row?.count ?? 0
     if (removed === 0) {
         return { removed, reclaimedBytes: 0 }
     }
-    database.prepare('DELETE FROM thumb_cache WHERE album_id = ? AND size <> 64').run(albumId)
+    thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ? AND size <> 64').run(
+        albumId,
+    )
     const compacted = compactThumbPacks(database, dataDir)
     return { removed, reclaimedBytes: compacted.bytes }
 }

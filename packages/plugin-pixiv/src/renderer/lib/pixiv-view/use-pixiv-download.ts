@@ -1,5 +1,4 @@
 import { ref, type Ref } from 'vue'
-import type { PixivDownloadResult } from '@picturex/contracts'
 import { downloadPixivWorks } from '../../api/pixiv'
 import { getSettings } from '@picturex/renderer/lib/engine'
 import { t } from '@picturex/renderer/lib/i18n'
@@ -23,7 +22,7 @@ export interface PixivDownloadState {
     /** 发起下载：按设置直接下载或弹出目标选择 */
     requestDownload: (illustIds: string[]) => Promise<void>
     /** 下载弹窗完成回调 */
-    onDownloadDone: (result: PixivDownloadResult) => void
+    onDownloadDone: (result: { taskId: string }) => void
 }
 
 /**
@@ -45,30 +44,6 @@ export function usePixivDownload(options: UsePixivDownloadOptions): PixivDownloa
     const downloadNote = ref('')
 
     /**
-     * 把下载结果拼成一句提示。
-     *
-     * @param result 下载统计
-     * @returns 本地化文案
-     */
-    function downloadSummary(result: PixivDownloadResult): string {
-        if (result.partial && result.missingPages > 0 && result.failed === 0) {
-            return t('pixiv.download.missingPages', {
-                works: result.works,
-                pages: result.pages,
-                missing: result.missingPages,
-            })
-        }
-        if (result.failed > 0) {
-            return t('pixiv.download.partial', {
-                works: result.works,
-                pages: result.pages,
-                failed: result.failed,
-            })
-        }
-        return t('pixiv.download.done', { works: result.works, pages: result.pages })
-    }
-
-    /**
      * 按给定目标直接下载。
      *
      * @param illustIds 作品号
@@ -86,14 +61,13 @@ export function usePixivDownload(options: UsePixivDownloadOptions): PixivDownloa
         downloading.value = true
         downloadNote.value = t('pixiv.download.running')
         try {
-            const result = await downloadPixivWorks({
+            await downloadPixivWorks({
                 illustIds,
                 target,
                 ugoiraToGif,
                 bookmarkAfter,
             })
-            downloadNote.value = downloadSummary(result)
-            options.bumpData()
+            downloadNote.value = t('pixiv.download.queued')
         } catch (caught) {
             downloadNote.value =
                 caught instanceof Error && caught.message
@@ -143,8 +117,8 @@ export function usePixivDownload(options: UsePixivDownloadOptions): PixivDownloa
      * @param result 下载统计
      * @returns 无
      */
-    function onDownloadDone(result: PixivDownloadResult): void {
-        downloadNote.value = downloadSummary(result)
+    function onDownloadDone(_result: { taskId: string }): void {
+        downloadNote.value = t('pixiv.download.queued')
         options.bumpData()
     }
 

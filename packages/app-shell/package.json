@@ -1,0 +1,20 @@
+{
+    "name": "@xeonsky/app-shell",
+    "version": "0.2.0-beta.1",
+    "private": true,
+    "type": "module",
+    "main": "./src/index.ts",
+    "types": "./src/index.ts",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "dependencies": {
+        "@vueuse/core": "^15.1.0",
+        "@xeonsky/app-ui": "workspace:*",
+        "vue": "^3.5.47"
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.11",
+        "vue-tsc": "^3.4.0"
+    }
+}

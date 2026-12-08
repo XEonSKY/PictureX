@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { PixivWorkSummary } from '@picturex/contracts'
-import { PxTag } from '@picturex/ui'
+import { PxTag } from '@xeonsky/app-ui'
 import PixivCollectionPage from './PixivCollectionPage.vue'
 import { cardFromWork, type PixivCardItem } from './pixiv-card'
 import { orderSeriesWorks } from './pixiv-masonry'

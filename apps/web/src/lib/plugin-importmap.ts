@@ -18,6 +18,8 @@ export function installPluginImportMap(): void {
     map.textContent = JSON.stringify({
         imports: {
             '@picturex/plugin-sdk': url,
+            '@xeonsky/app-ui': url,
+            // 旧外部插件仍可能引用旧包名，保留为兼容别名。
             '@picturex/ui': url,
             vue: url,
         },

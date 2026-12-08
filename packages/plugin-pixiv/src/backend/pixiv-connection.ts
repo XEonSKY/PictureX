@@ -7,7 +7,8 @@ import { describeProxy, moduleFetch } from '@picturex/core/net/proxy'
  * 固定地址表。
  *
  * 对齐 PIXEZ 的 compat 增强连接：API / OAuth / 账号指向 Pixiv 源站地址，
- * 图床指向 pximg 源站地址。连接时关闭 SNI 与证书校验，避开按域名进行的阻断。
+ * 图床指向 pximg 源站地址。固定 IP 只替换 DNS 解析，TLS 仍按原始 hostname
+ * 发送 SNI 并校验证书，避免域名阻断的同时不放弃中间人防护。
  */
 const pixivFixedAddresses: Readonly<Record<string, readonly string[]>> = {
     'app-api.pixiv.net': ['210.140.139.155'],
@@ -140,17 +141,20 @@ export function createPixivLookup(
 export interface PixivEnhancedConnectOptions {
     /** 固定 IP 的 DNS 解析函数 */
     readonly lookup: PixivLookup
-    /** 关闭 SNI，避免按域名阻断 */
-    readonly servername: string
-    /** 源站证书与直连地址不匹配，增强连接不校验证书 */
+    /**
+     * 是否校验证书。
+     *
+     * 固定 IP 只是 DNS 层的替换，TLS 握手仍使用请求 URL 的 hostname，
+     * 因此必须保持校验；关闭它会让人冒充 pixiv.net 与 pximg.net。
+     */
     readonly rejectUnauthorized: boolean
 }
 
 /**
  * 创建增强连接的 connect 选项。
  *
- * 与 PIXEZ compat 模式一致：固定源站 IP、关闭 SNI、不校验证书。
- * 这是直连增强，不经过本地代理进程。
+ * 只替换 DNS 解析地址；SNI 与证书主机名由 undici 按原始 hostname 生成，
+ * 这里不覆盖 servername。这是直连增强，不经过本地代理进程。
  *
  * @param lookup DNS 解析函数，默认固定地址 lookup
  * @returns connect 选项
@@ -158,7 +162,7 @@ export interface PixivEnhancedConnectOptions {
 export function createPixivConnectOptions(
     lookup: PixivLookup = createPixivLookup(),
 ): PixivEnhancedConnectOptions {
-    return { lookup, servername: '', rejectUnauthorized: false }
+    return { lookup, rejectUnauthorized: true }
 }
 
 /**

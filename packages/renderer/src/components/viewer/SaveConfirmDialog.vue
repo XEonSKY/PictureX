@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxDialog } from '@picturex/ui'
+import { PxDialog } from '@xeonsky/app-ui'
 import { formatBytes } from '../../lib/format'
 import { t } from '../../lib/i18n'
 

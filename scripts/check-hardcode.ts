@@ -6,7 +6,8 @@ const repoRoot = resolve(import.meta.dirname, '..')
 const targets = [
     join(repoRoot, 'apps', 'web', 'src'),
     join(repoRoot, 'packages', 'renderer', 'src'),
-    join(repoRoot, 'packages', 'ui', 'src'),
+    join(repoRoot, 'packages', 'app-ui', 'src'),
+    join(repoRoot, 'packages', 'app-shell', 'src'),
     join(repoRoot, 'packages', 'plugin-pixiv', 'src', 'renderer'),
     join(repoRoot, 'packages', 'plugin-viewer', 'src', 'renderer'),
 ]

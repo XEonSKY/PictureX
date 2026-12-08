@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '@picturex/ui'
+import { PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '@xeonsky/app-ui'
 import { getAssetTags, setAssetTags } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'

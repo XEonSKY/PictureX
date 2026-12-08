@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, renameSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { baselineFingerprint, baselineSql, baselineVersion } from './schema'
+import { ensureThumbsAttached } from './thumbs'
 
 /** 结构指纹在 `kv` 表里的键。 */
 const SCHEMA_FINGERPRINT_KEY = 'schema_fingerprint'
@@ -16,10 +17,16 @@ class IncompatibleSchemaError extends Error {
 
 /** 打开数据库参数。 */
 export interface OpenDatabaseOptions {
-    /** 是否启用 WAL，默认 true */
-    wal?: boolean
     /** 忙等待毫秒，默认 5000 */
     busyTimeoutMs?: number
+    /**
+     * 日志模式，默认 `wal`。
+     *
+     * `app.db` 只在本机 `userData` 内、且由写入队列串行写，WAL 不会遇到共享盘上的
+     * 共享内存问题，同时省掉每次提交的 fsync（实测 320 次单行提交：WAL 5ms，
+     * DELETE 2680ms）。相册包里的 index/sync/vectors 可能位于共享盘，固定用 DELETE。
+     */
+    journalMode?: 'wal' | 'delete'
 }
 
 /** 应用数据库。 */
@@ -180,6 +187,49 @@ function discardOrphanJournals(path: string): void {
 }
 
 /**
+ * 从备份库恢复相册登记。
+ *
+ * 结构不符时整库会备份重建，新库是空的：相册登记一旦丢失，后续启动就找不到
+ * 已存在的相册包。这里只搬回相册身份（id / 根目录 / 名称 / 形态），
+ * 资产与索引仍在各相册包内，由打开相册时重建。
+ *
+ * @param backupPath 备份库路径前缀（不含扩展名）
+ * @param database 新的应用数据库
+ * @returns 恢复的相册数
+ */
+function restoreAlbumRegistry(backupPath: string, database: AppDatabase): number {
+    if (!existsSync(backupPath)) {
+        return 0
+    }
+    let legacy: DatabaseSync | undefined
+    try {
+        legacy = new DatabaseSync(backupPath, { readOnly: true })
+        const rows = legacy.prepare('SELECT id, root_path, name FROM albums').all() as unknown as {
+            id: string
+            root_path: string
+            name: string
+        }[]
+        const insert = database.prepare(
+            `INSERT OR IGNORE INTO albums (id, root_path, name, format_version, kind)
+             VALUES (?, ?, ?, 0, 'owned')`,
+        )
+        let restored = 0
+        for (const row of rows) {
+            if (typeof row.id !== 'string' || typeof row.root_path !== 'string') {
+                continue
+            }
+            insert.run(row.id, row.root_path, typeof row.name === 'string' ? row.name : row.id)
+            restored += 1
+        }
+        return restored
+    } catch {
+        // 备份库读不出来时保持空库：应用仍可用，用户可以重新登记相册。
+        return 0
+    } finally {
+        legacy?.close()
+    }
+}
+/**
  * 打开应用数据库。
  *
  * 旧结构的库不做迁移：整体备份后按当前结构重建。
@@ -199,7 +249,13 @@ export function openAppDatabase(path: string, options: OpenDatabaseOptions = {})
         if (error instanceof IncompatibleSchemaError) {
             const backup = moveDatabaseFiles(path, 'incompatible')
             console.warn(`[database] 本地库属于其它结构版本，已备份为 ${backup} 并按当前结构重建`)
-            return createDatabaseConnection(path, options)
+            const rebuilt = createDatabaseConnection(path, options)
+            // 只搬回相册身份，避免重建后相册列表整个消失。
+            const restored = restoreAlbumRegistry(backup, rebuilt)
+            if (restored > 0) {
+                console.warn(`[database] 已从备份恢复 ${String(restored)} 个相册登记`)
+            }
+            return rebuilt
         }
         if (!isCorruptDatabaseError(error)) {
             throw error
@@ -225,9 +281,7 @@ function createDatabaseConnection(path: string, options: OpenDatabaseOptions): A
     try {
         db.exec(`PRAGMA busy_timeout = ${String(options.busyTimeoutMs ?? 5000)}`)
         db.exec('PRAGMA foreign_keys = ON')
-        if (options.wal !== false) {
-            db.exec('PRAGMA journal_mode = WAL')
-        }
+        db.exec(`PRAGMA journal_mode = ${(options.journalMode ?? 'wal').toUpperCase()}`)
         db.exec('PRAGMA synchronous = NORMAL')
         ensureSchema(db)
         db.exec(runtimeIndexSql)
@@ -240,7 +294,7 @@ function createDatabaseConnection(path: string, options: OpenDatabaseOptions): A
     const statements = new Map<string, StatementSync>()
     let inTransaction = false
 
-    return {
+    const database: AppDatabase = {
         handle: db,
         path,
         prepare: (sql) => {
@@ -278,4 +332,6 @@ function createDatabaseConnection(path: string, options: OpenDatabaseOptions): A
             db.close()
         },
     }
+    ensureThumbsAttached(database)
+    return database
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { PxIcon, PxIconButton, PxSelectMark, PxSpin } from '@picturex/ui'
+import { PxIcon, PxIconButton, PxSelectMark, PxSpin } from '@xeonsky/app-ui'
 import type { AssetSummary } from '@picturex/contracts'
 import { matchedAssetBadges } from '../../lib/plugin-registry'
 import {
@@ -63,6 +63,8 @@ const emit = defineEmits<{
     favorite: [asset: AssetSummary]
     remove: [asset: AssetSummary]
     restore: [asset: AssetSummary]
+    /** 从回收站彻底删除 */
+    purge: [asset: AssetSummary]
     'selection-change': [ids: string[]]
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
@@ -475,6 +477,7 @@ onBeforeUnmount(() => {
                             @favorite="emit('favorite', $event)"
                             @remove="emit('remove', $event)"
                             @restore="emit('restore', $event)"
+                            @purge="emit('purge', $event)"
                         />
                     </span>
                 </div>
@@ -747,8 +750,8 @@ onBeforeUnmount(() => {
 }
 
 .matrix__zoom .matrix__zoom-button:hover {
-    background: transparent !important;
-    color: var(--px-color-text-1) !important;
+    background: transparent;
+    color: var(--px-color-text-1);
 }
 
 .matrix__zoom-value {

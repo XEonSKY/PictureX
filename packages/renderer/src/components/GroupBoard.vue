@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AssetGroup, AssetSummary } from '@picturex/contracts'
-import { PxButton, PxDialog, PxEmpty, PxStatePanel } from '@picturex/ui'
+import { PxButton, PxDialog, PxEmpty, PxStatePanel } from '@xeonsky/app-ui'
 import ViewerOverlay from './viewer/ViewerOverlay.vue'
 import AssetThumb from './asset-view/AssetThumb.vue'
 import {

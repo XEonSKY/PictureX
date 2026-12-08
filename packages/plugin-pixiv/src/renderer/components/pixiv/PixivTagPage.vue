@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxButton, PxIcon, PxTag } from '@picturex/ui'
+import { PxButton, PxIcon, PxTag } from '@xeonsky/app-ui'
 import PixivCollectionPage from './PixivCollectionPage.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import type { PixivWorkOpenRequest } from '../../lib/pixiv-viewer'

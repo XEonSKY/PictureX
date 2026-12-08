@@ -9,5 +9,5 @@ export {
     parseAssetId,
 } from './ids'
 export { getOrCreateMachineId } from './machine'
-export { allocateSequence, readSequenceState } from './sequence'
+export { allocateSequence, allocateSequenceLocked } from './sequence'
 export type { AllocateOptions, SequenceRange, SequenceState } from './sequence'

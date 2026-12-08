@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { AssetSummary } from '@picturex/contracts'
-import { PxButton } from '@picturex/ui'
+import { PxButton } from '@xeonsky/app-ui'
 import { findSimilarAssets } from '../../lib/engine'
 import { t } from '../../lib/i18n'
 
@@ -276,16 +276,16 @@ onBeforeUnmount(() => {
     padding: var(--px-space-4);
     border: 1px solid transparent;
     border-radius: var(--px-radius-12);
-    background: var(--px-color-media-fill) !important;
-    color: var(--px-color-media-ink-1) !important;
+    background: var(--px-color-media-fill);
+    color: var(--px-color-media-ink-1);
     line-height: 1.2;
     text-align: start;
 }
 
 .similar-panel__tile:hover {
-    border: 1px solid var(--px-color-media-line-strong) !important;
-    background: var(--px-color-media-fill-hover) !important;
-    color: var(--px-color-text-on-accent) !important;
+    border: 1px solid var(--px-color-media-line-strong);
+    background: var(--px-color-media-fill-hover);
+    color: var(--px-color-text-on-accent);
 }
 
 .similar-panel__shot {

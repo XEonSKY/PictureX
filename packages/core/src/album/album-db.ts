@@ -2,30 +2,37 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { AppDatabase } from '@picturex/core/db'
-import { isNetworkPath } from '../utils/network-path'
 
 /**
- * 相册级便携数据库。
+ * 相册包内的便携数据库集合。
  *
- * 位于相册数据目录（普通相册为 `.px`，关联相册为数据根 `link/<相册ID>`），
- * 保存资产索引、标签与 LQIP。`app.db` 仍是运行时索引：写操作后增量同步到
- * 相册库；打开相册时若 `app.db` 中该册为空，则从相册库恢复。
+ * 相册数据目录（普通相册为 `.px`，关联相册为数据根 `link/<相册ID>`）下有三个库：
+ * - `index.db`：权威索引（资产、标签、LQIP、设置镜像）；
+ * - `sync.db` 已移除：序号、快照指针与计数改存 `index.db.meta`；
+ * - `vectors.db`：向量索引缓存。
+ *
+ * `app.db` 仍是运行时索引：写操作后增量同步到 `index.db`；打开相册时若 `app.db`
+ * 中该册为空，则从 `index.db` 恢复。`vectors.db` 是派生数据，
+ * 允许重建，不参与跨库事务。
  */
 
-/** 相册库文件名。 */
-const ALBUM_DB_NAME = 'album.db'
+/** 权威索引库文件名。 */
+const INDEX_DB_NAME = 'index.db'
 
-/** 同时保持打开的相册库上限；超出后按最近最少使用关闭最旧的连接。 */
+/** 向量缓存库文件名。 */
+const VECTORS_DB_NAME = 'vectors.db'
+
+/** 同时保持打开的相册库连接上限；超出后按最近最少使用关闭最旧的连接。 */
 const MAX_OPEN_ALBUMS = 16
 
 /** 写锁等待上限：共享目录上另一个设备的写入可能持续数秒。 */
 const BUSY_TIMEOUT_MS = 5000
 
-/** 已打开的相册库缓存，按数据目录去重，迭代顺序即最近使用顺序。 */
+/** 已打开的相册库缓存，键为数据库绝对路径，迭代顺序即最近使用顺序。 */
 const connections = new Map<string, DatabaseSync>()
 
-/** 相册库结构。 */
-const albumDatabaseSchema = `
+/** 权威索引库结构（迁移与短连接复用）。 */
+export const indexDatabaseSchema = `
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -87,6 +94,25 @@ CREATE INDEX IF NOT EXISTS assets_added_idx ON assets (added_at DESC);
 CREATE INDEX IF NOT EXISTS asset_tags_tag_idx ON asset_tags (tag_id);
 `
 
+/** 向量缓存库结构。 */
+const vectorsDatabaseSchema = `
+CREATE TABLE IF NOT EXISTS vector_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vectors (
+    seq INTEGER PRIMARY KEY,
+    model_id TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    quant TEXT NOT NULL,
+    vec BLOB NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS vectors_model_idx ON vectors (model_id, dim, quant);
+`
+
 /** app.db 资产行。 */
 interface AssetRow {
     seq: number
@@ -126,42 +152,91 @@ interface TagRow {
 }
 
 /**
- * 相册库路径。
+ * 权威索引库路径。
  *
  * @param dataDir 相册数据目录
- * @returns `album.db` 绝对路径
+ * @returns `index.db` 绝对路径
  */
-export function albumDatabasePath(dataDir: string): string {
-    return join(dataDir, ALBUM_DB_NAME)
+export function albumIndexDatabasePath(dataDir: string): string {
+    return join(dataDir, INDEX_DB_NAME)
 }
 
 /**
- * 打开（必要时创建）相册库并确保结构。
+ * 向量缓存库路径。
  *
  * @param dataDir 相册数据目录
- * @returns 相册库连接
+ * @returns `vectors.db` 绝对路径
  */
-export function openAlbumDatabase(dataDir: string): DatabaseSync {
-    const cached = connections.get(dataDir)
+export function albumVectorsDatabasePath(dataDir: string): string {
+    return join(dataDir, VECTORS_DB_NAME)
+}
+
+/**
+ * 打开（必要时创建）相册数据目录下的某个数据库，并确保结构。
+ *
+ * 所有相册库统一关闭 WAL、设定忙等待上限；写入由相册写入锁在应用层串行化。
+ *
+ * @param dataDir 相册数据目录
+ * @param name 数据库文件名
+ * @param schema 建表语句
+ * @returns 数据库连接
+ */
+function openAlbumDatabaseFile(dataDir: string, name: string, schema: string): DatabaseSync {
+    const path = join(dataDir, name)
+    const cached = connections.get(path)
     if (cached) {
         // 触碰一次，把它移到 LRU 队列末尾。
-        connections.delete(dataDir)
-        connections.set(dataDir, cached)
+        connections.delete(path)
+        connections.set(path, cached)
         return cached
     }
     if (!existsSync(dataDir)) {
         mkdirSync(dataDir, { recursive: true })
     }
-    const db = new DatabaseSync(albumDatabasePath(dataDir))
-    // 多设备可能同时写同一相册库，先设定等待上限，再谈锁策略。
-    db.exec(`PRAGMA busy_timeout = ${String(BUSY_TIMEOUT_MS)}`)
-    // WAL 不适合网络文件系统：SQLite 依赖共享内存协调，跨机器会阻塞甚至损坏。
-    db.exec(isNetworkPath(dataDir) ? 'PRAGMA journal_mode = DELETE' : 'PRAGMA journal_mode = WAL')
-    db.exec('PRAGMA synchronous = NORMAL')
-    db.exec(albumDatabaseSchema)
-    connections.set(dataDir, db)
+    const db = new DatabaseSync(path)
+    try {
+        db.exec(`PRAGMA busy_timeout = ${String(BUSY_TIMEOUT_MS)}`)
+        db.exec('PRAGMA journal_mode = DELETE')
+        db.exec('PRAGMA synchronous = NORMAL')
+        db.exec(schema)
+    } catch (error) {
+        // 建表失败时先关闭句柄，避免占用文件导致后续备份或清理失败。
+        db.close()
+        throw error
+    }
+    connections.set(path, db)
     evictAlbumDatabases()
     return db
+}
+
+/**
+ * 打开（必要时创建）相册权威索引库并确保结构。
+ *
+ * @param dataDir 相册数据目录
+ * @returns 索引库连接
+ */
+export function openAlbumDatabase(dataDir: string): DatabaseSync {
+    return openAlbumDatabaseFile(dataDir, INDEX_DB_NAME, indexDatabaseSchema)
+}
+
+/**
+ * 打开（必要时创建）相册向量缓存库并确保结构。
+ *
+ * @param dataDir 相册数据目录
+ * @returns 向量库连接
+ */
+export function openAlbumVectorsDatabase(dataDir: string): DatabaseSync {
+    return openAlbumDatabaseFile(dataDir, VECTORS_DB_NAME, vectorsDatabaseSchema)
+}
+
+/**
+ * 判断相册数据目录下是否已有权威索引库。
+ *
+ * @param dataDir 相册数据目录
+ * @returns 存在返回 true
+ */
+export function albumIndexDatabaseExists(dataDir: string): boolean {
+    return existsSync(albumIndexDatabasePath(dataDir))
 }
 
 /**
@@ -175,12 +250,12 @@ function evictAlbumDatabases(): void {
         if (oldest === undefined) {
             return
         }
-        closeAlbumDatabase(oldest)
+        closeAlbumDatabaseByPath(oldest)
     }
 }
 
 /**
- * 当前保持打开的相册库数量，供诊断与测试观察缓存水位。
+ * 当前保持打开的相册库连接数量，供诊断与测试观察缓存水位。
  *
  * @returns 连接数量
  */
@@ -191,16 +266,32 @@ export function albumDatabaseConnectionCount(): number {
 /**
  * 关闭并移除一个相册库连接。
  *
+ * @param path 数据库绝对路径
+ * @returns 无
+ */
+function closeAlbumDatabaseByPath(path: string): void {
+    const db = connections.get(path)
+    if (!db) {
+        return
+    }
+    try {
+        db.close()
+    } catch {
+        // 关闭失败不影响后续流程。
+    }
+    connections.delete(path)
+}
+
+/**
+ * 关闭并移除相册的全部库连接（索引、同步、向量）。
+ *
  * @param dataDir 相册数据目录
  * @returns 无
  */
 export function closeAlbumDatabase(dataDir: string): void {
-    const db = connections.get(dataDir)
-    if (!db) {
-        return
+    for (const path of [albumIndexDatabasePath(dataDir), albumVectorsDatabasePath(dataDir)]) {
+        closeAlbumDatabaseByPath(path)
     }
-    db.close()
-    connections.delete(dataDir)
 }
 
 /**
@@ -209,12 +300,8 @@ export function closeAlbumDatabase(dataDir: string): void {
  * @returns 无
  */
 export function closeAllAlbumDatabases(): void {
-    for (const db of connections.values()) {
-        try {
-            db.close()
-        } catch {
-            // 关闭失败不影响退出流程。
-        }
+    for (const path of [...connections.keys()]) {
+        closeAlbumDatabaseByPath(path)
     }
     connections.clear()
 }
@@ -484,7 +571,7 @@ export function syncAlbumTags(database: AppDatabase, albumId: string): void {
  */
 export function importAlbumDatabase(database: AppDatabase, albumId: string): number {
     const dataDir = albumDataDirOfId(database, albumId)
-    if (!dataDir || !existsSync(albumDatabasePath(dataDir))) {
+    if (!dataDir || !albumIndexDatabaseExists(dataDir)) {
         return 0
     }
     const existing = database

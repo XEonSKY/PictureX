@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { PxButton, PxSelect, PxTag } from '@picturex/ui'
+import { PxButton, PxSelect, PxTag } from '@xeonsky/app-ui'
 import { exportPixivData, getPixivStatus, syncPixivLibrary } from '../../api/pixiv'
 import { getSettings, saveSettings } from '@picturex/renderer/lib/engine'
 import { formatBytes } from '@picturex/renderer/lib/format'
@@ -35,10 +35,10 @@ const notice = ref<string | null>(null)
 /** 一行错误提示。 */
 const error = ref<string | null>(null)
 
-/** 收藏可见性选项。 */
+/** 收藏可见性选项：行标签已说明是「收藏可见性」，选项只给值本身，不再重复前缀。 */
 const restrictOptions = [
-    { label: t('pixiv.menu.restrictPrivate'), value: 'private' },
-    { label: t('pixiv.menu.restrictPublic'), value: 'public' },
+    { label: t('pixiv.me.private'), value: 'private' },
+    { label: t('pixiv.me.public'), value: 'public' },
 ]
 
 /**
@@ -134,10 +134,7 @@ onMounted(() => {
             </PxButton>
         </SettingsRow>
 
-        <SettingsRow
-            :label="t('pixiv.menu.restrictPrivate')"
-            :hint="t('pixiv.maintenance.restrictHint')"
-        >
+        <SettingsRow :label="t('pixiv.me.restrict')" :hint="t('pixiv.maintenance.restrictHint')">
             <PxSelect
                 :model-value="restrict"
                 :options="restrictOptions"

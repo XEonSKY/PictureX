@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Settings } from '@picturex/contracts'
-import { PxButton, PxSelect, PxSwitch } from '@picturex/ui'
+import { PxCheckbox, PxIcon, PxIconButton, PxSelect } from '@xeonsky/app-ui'
 import { createRequest, requestData } from '../../lib/api/core'
 import { t } from '../../lib/i18n'
 import SettingsRow from './SettingsRow.vue'
@@ -39,11 +39,37 @@ const proxyScopeOptions = computed(() => [
     { label: t('settings.network.scope.modules'), value: 'modules' },
 ])
 
+/** 代理协议下拉选项：协议名为专有名词，不翻译。 */
+const proxyProtocolOptions = [
+    { label: 'HTTP', value: 'http' },
+    { label: 'HTTPS', value: 'https' },
+    { label: 'SOCKS5', value: 'socks5' },
+]
+
+/** 代理协议双向绑定。 */
+const proxyProtocol = computed<'http' | 'https' | 'socks5'>({
+    get: () => props.settings.proxyProtocol,
+    set: (value) => {
+        emit('change', { proxyProtocol: value })
+    },
+})
+
 /** 代理地址双向绑定。 */
-const proxyUrl = computed({
-    get: () => props.settings.proxyUrl,
+const proxyHost = computed({
+    get: () => props.settings.proxyHost,
     set: (value: string) => {
-        emit('change', { proxyUrl: value })
+        emit('change', { proxyHost: value })
+    },
+})
+
+/** 代理端口双向绑定：输入按十进制解析，越界或非数字不提交。 */
+const proxyPort = computed({
+    get: () => String(props.settings.proxyPort),
+    set: (value: string) => {
+        const port = Number.parseInt(value, 10)
+        if (Number.isFinite(port) && port >= 1 && port <= 65535) {
+            emit('change', { proxyPort: port })
+        }
     },
 })
 
@@ -83,8 +109,8 @@ async function testSource(): Promise<void> {
     }
 }
 
-/** 代理地址的禁用原因：只有全局代理才需要地址。 */
-const proxyUrlDisabledReason = computed<string>(() => {
+/** 代理地址三段控件的禁用原因：只有全局代理才需要填协议/地址/端口。 */
+const proxyAddressDisabledReason = computed<string>(() => {
     if (props.settings.proxyMode === 'none') {
         return t('settings.locked.proxyNone')
     }
@@ -131,17 +157,6 @@ function moduleDisabledReasonOf(key: keyof Settings['proxyModules']): string {
 
 /** Pixiv 模块开关的实际生效值：走代理恒为开，直连恒为关。 */
 const pixivModuleValue = computed<boolean>(() => !pixivDirect.value)
-
-/** 联动说明：告诉用户 Pixiv 与代理当前的真实关系。 */
-const pixivLinkNote = computed<{ text: string; tone: 'ok' | 'warn' } | null>(() => {
-    if (props.settings.pixivConnection !== 'proxy') {
-        return { text: t('settings.network.pixivLink.direct'), tone: 'ok' }
-    }
-    if (props.settings.proxyMode === 'none') {
-        return { text: t('settings.network.pixivLink.conflict'), tone: 'warn' }
-    }
-    return { text: t('settings.network.pixivLink.proxy'), tone: 'ok' }
-})
 
 /**
  * 应用镜像模式选择。
@@ -202,22 +217,21 @@ const proxyModuleRows = computed<{ key: keyof Settings['proxyModules']; label: s
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.card.mirror')" :hint="t('settings.network.mirrorHint')">
-        <SettingsRow :label="t('settings.network.mirror')">
+    <SettingsSection :title="t('settings.card.mirror')">
+        <SettingsRow :label="t('settings.network.mirror')" control="grow">
             <PxSelect
                 :model-value="settings.hfMirrorMode"
                 :options="mirrorOptions"
                 :max-width="200"
                 @update:model-value="onMirrorModeChange"
             />
-        </SettingsRow>
-        <SettingsRow
-            :label="t('settings.network.sourceTest')"
-            :hint="t('settings.network.sourceTestHint')"
-        >
-            <PxButton size="small" :loading="sourceTesting" @click="testSource">
-                {{ t('settings.network.sourceTestAction') }}
-            </PxButton>
+            <PxIconButton
+                :label="t('settings.network.sourceTestAction')"
+                :loading="sourceTesting"
+                @click="testSource"
+            >
+                <PxIcon name="refresh" :size="16" />
+            </PxIconButton>
         </SettingsRow>
         <p v-if="sourceResult" class="network__source" role="status">
             <span>{{ t('settings.network.sourceEffective', { base: sourceResult.current }) }}</span>
@@ -246,7 +260,7 @@ const proxyModuleRows = computed<{ key: keyof Settings['proxyModules']; label: s
         </p>
     </SettingsSection>
 
-    <SettingsSection :title="t('settings.card.proxy')" :hint="t('settings.network.proxyHint')">
+    <SettingsSection :title="t('settings.card.proxy')">
         <SettingsRow :label="t('settings.network.proxy')">
             <PxSelect
                 :model-value="settings.proxyMode"
@@ -256,14 +270,27 @@ const proxyModuleRows = computed<{ key: keyof Settings['proxyModules']; label: s
             />
         </SettingsRow>
         <SettingsRow
-            :label="t('settings.network.proxyUrl')"
-            :hint="t('settings.network.proxyUrlHint')"
-            :disabled-reason="proxyUrlDisabledReason"
+            :label="t('settings.network.proxyAddress')"
+            :disabled-reason="proxyAddressDisabledReason"
+            control="grow"
         >
-            <SettingsTextField
-                v-model="proxyUrl"
+            <PxSelect
+                v-model="proxyProtocol"
+                :options="proxyProtocolOptions"
+                :max-width="120"
                 :disabled="settings.proxyMode !== 'global'"
-                placeholder="http://127.0.0.1:7890"
+            />
+            <SettingsTextField
+                v-model="proxyHost"
+                :disabled="settings.proxyMode !== 'global'"
+                placeholder="127.0.0.1"
+                :max-width="220"
+            />
+            <SettingsTextField
+                v-model="proxyPort"
+                :disabled="settings.proxyMode !== 'global'"
+                placeholder="10808"
+                :max-width="120"
             />
         </SettingsRow>
         <SettingsRow
@@ -278,13 +305,8 @@ const proxyModuleRows = computed<{ key: keyof Settings['proxyModules']; label: s
                 @update:model-value="onProxyScopeChange"
             />
         </SettingsRow>
-        <SettingsRow
-            v-for="row in proxyModuleRows"
-            :key="row.key"
-            :label="row.label"
-            :disabled-reason="moduleDisabledReasonOf(row.key)"
-        >
-            <PxSwitch
+        <SettingsRow v-for="row in proxyModuleRows" :key="row.key" :label="row.label">
+            <PxCheckbox
                 :model-value="
                     row.key === 'pixiv' ? pixivModuleValue : settings.proxyModules[row.key]
                 "
@@ -293,14 +315,6 @@ const proxyModuleRows = computed<{ key: keyof Settings['proxyModules']; label: s
                 @update:model-value="setProxyModule(row.key, $event)"
             />
         </SettingsRow>
-        <p
-            v-if="pixivLinkNote"
-            class="network__link"
-            :class="{ 'network__link--warn': pixivLinkNote.tone === 'warn' }"
-            :role="pixivLinkNote.tone === 'warn' ? 'alert' : 'status'"
-        >
-            {{ pixivLinkNote.text }}
-        </p>
     </SettingsSection>
 </template>
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { RendererBatchActionContribution } from '@picturex/plugin-api'
-import { PxBulkBar, PxDialog, PxIcon, PxIconButton } from '@picturex/ui'
+import { PxBulkBar, PxDialog, PxIcon, PxIconButton } from '@xeonsky/app-ui'
 import { batchAssets } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'

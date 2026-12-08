@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { configureMainLogger, mainLogger } from './lib/logger'
 import { clamp } from 'es-toolkit'
 import {
     app,
@@ -51,8 +52,9 @@ import { isSameAppUrl } from './lib/app-url'
 import { appConfigPath } from './lib/app-config'
 import { menuText, setMenuLanguage } from './lib/menu-labels'
 import { createConfigStore, createPluginHost, getConfigStore } from '@picturex/runtime'
-import { defaultEngineDataDir } from './lib/data-dirs'
-import { resolveDataDir } from './lib/data-location'
+import { resolveEngineDataLocation } from './lib/data-location'
+import { defaultEngineDataDir, legacyEngineDataDirs } from './lib/data-dirs'
+import { resolveIconFile, type IconPathContext, trayIconPlan } from './lib/tray-icon'
 import { readWindowBounds, saveWindowBounds, type WindowBoundsSlot } from './lib/window-bounds'
 import { shouldDeliverEnginePort } from './lib/engine-handshake'
 import {
@@ -202,7 +204,9 @@ function archiveUnreadableCredentialKey(path: string): void {
  */
 async function resolveCredentialKey(dataDir: string): Promise<string | null> {
     if (!(await safeStorage.isAsyncEncryptionAvailable())) {
-        console.warn('[security] 系统安全存储不可用，Pixiv 令牌将以明文保存')
+        mainLogger.warn(
+            '[security] OS secure storage unavailable; Pixiv tokens will be stored in plaintext',
+        )
         return null
     }
     const path = join(dataDir, 'credentials.key')
@@ -230,13 +234,16 @@ async function resolveCredentialKey(dataDir: string): Promise<string | null> {
         } catch (writeError) {
             if (!credentialKeyWarningShown) {
                 credentialKeyWarningShown = true
-                console.warn('[security] 凭据密钥无法解密且无法重建：', writeError)
+                mainLogger.warn(
+                    '[security] Credential key cannot be decrypted or rebuilt:',
+                    writeError,
+                )
             }
             return null
         }
         if (!credentialKeyWarningShown) {
             credentialKeyWarningShown = true
-            console.warn(
+            mainLogger.warn(
                 '[security] 凭据密钥无法解密（可能来自其它设备或账户），已重新生成，Pixiv 需要重新登录。原因：',
                 error,
             )
@@ -257,17 +264,32 @@ function resolveConfigDir(): string {
 /**
  * 解析引擎数据目录。
  *
- * 用户迁移过数据目录时以 `config.json` 的 `dataDir` 指针为准，指针缺失或损坏时回退到默认目录：
- * 正式版为 `<文档>/XEonSKY/Picture`，开发版为 `<repo>/.dev/data`。
+ * 用户迁移过数据目录时以 `config.json` 的 `dataDir` 指针为准；
+ * 指针缺失时优先使用非空的新默认目录（`<文档>/XEonSKY/Picture X`），
+ * 否则原地接管旧版 `<文档>/XEonSKY/Picture` 等旧目录，并把指针写过去。
+ * 开发版固定使用 `<repo>/.dev/data`，不参与旧目录探测。
  *
  * @returns 数据目录绝对路径
  */
 function resolveEngineDataDir(): string {
     const userDataDir = app.getPath('userData')
-    return resolveDataDir(
-        userDataDir,
-        defaultEngineDataDir(app.getPath('documents'), resolveDevRepoRoot()),
-    )
+    const documentsDir = app.getPath('documents')
+    const devRepoRoot = resolveDevRepoRoot()
+    const defaultDir = defaultEngineDataDir(documentsDir, devRepoRoot)
+    const legacyDirs = devRepoRoot === null ? legacyEngineDataDirs(documentsDir, userDataDir) : []
+    const resolution = resolveEngineDataLocation(userDataDir, defaultDir, legacyDirs)
+    if (resolution.source === 'legacy') {
+        if (resolution.persisted) {
+            mainLogger.warn(
+                `[data] 检测到旧版数据目录，已原地接管并写入数据目录指针：${resolution.dir}`,
+            )
+        } else {
+            mainLogger.warn(
+                `[data] 检测到旧版数据目录，配置不可写，本次运行直接使用：${resolution.dir}`,
+            )
+        }
+    }
+    return resolution.dir
 }
 
 /** 启动阶段需要读取的设置子集。 */
@@ -299,7 +321,9 @@ function readStartupSettings(): StartupSettings {
         followSystemScale: store.get('window.followSystemScale'),
         network: {
             proxyMode: store.get('network.proxyMode'),
-            proxyUrl: store.get('network.proxyUrl'),
+            proxyProtocol: store.get('network.proxyProtocol'),
+            proxyHost: store.get('network.proxyHost'),
+            proxyPort: store.get('network.proxyPort'),
             proxyScope: store.get('network.proxyScope'),
             proxyModules: {
                 models: modules.models !== false,
@@ -320,14 +344,24 @@ function readStartupSettings(): StartupSettings {
 
 const startupSettings = readStartupSettings()
 setMenuLanguage(startupSettings.language)
+// 日志目录随数据目录确定：之后的控制台输出同时落盘，早于此时的行会补写。
+configureMainLogger(join(resolveEngineDataDir(), 'logs'))
 /** 主进程 Cordis 插件宿主：窗口、协议、更新等能力后续以插件形式装载。 */
 const pluginHost = createPluginHost({
     config: getConfigStore(appConfigPath(resolveConfigDir())),
+    logger: mainLogger,
 })
 
 // 关闭硬件加速必须在 app ready 之前执行，因此只能读取持久化设置决定。
 if (!startupSettings.hardwareAcceleration) {
     app.disableHardwareAcceleration()
+}
+
+// Windows 任务栏与通知按 AppUserModelID 归组：打包版由安装器注册，开发版没有安装器，
+// 若不显式设置就会沿用 electron.exe 的默认图标（窗口 icon 选项对任务栏归组不生效）。
+// 取值与 electron-builder.yml 的 appId 保持一致，使开发版与安装版图标与通知归属统一。
+if (process.platform === 'win32') {
+    app.setAppUserModelId('com.xeonsky.picturex')
 }
 
 /** 当前是否跟随系统显示缩放，运行期可被设置页即时更新。 */
@@ -492,6 +526,12 @@ function handleEnginePortRequest(event: Electron.IpcMainEvent): void {
  * @param dataDir 显式数据目录，缺省按数据目录指针解析
  * @returns 无
  */
+/** 首帧就绪信号：窗口 ready-to-show 后兑现，供引擎启动等待。 */
+let resolveWindowReady: () => void = () => {}
+const windowReady = new Promise<void>((resolve) => {
+    resolveWindowReady = resolve
+})
+
 async function startEngine(dataDir: string = resolveEngineDataDir()): Promise<void> {
     const credentialKey = await resolveCredentialKey(dataDir)
     const child = utilityProcess.fork(join(__dirname, 'engine.js'), [], {
@@ -535,11 +575,11 @@ async function startEngine(dataDir: string = resolveEngineDataDir()): Promise<vo
         if (quitting) {
             return
         }
-        console.warn(`[engine] utilityProcess exited code=${String(code ?? 'null')}`)
+        mainLogger.warn(`[engine] utilityProcess exited code=${String(code ?? 'null')}`)
         engineRestartAttempt += 1
         if (engineRestartAttempt > maxEngineRestartAttempt) {
             // 连续启动失败通常意味着数据损坏或运行库缺失，继续重启只会刷屏并拖慢整机。
-            console.error(
+            mainLogger.error(
                 `[engine] 连续启动失败 ${String(engineRestartAttempt)} 次，已停止自动重启，请查看日志后重启应用`,
             )
             setEngineState('unavailable')
@@ -740,7 +780,7 @@ async function runSmoke(): Promise<void> {
     if (outputPath) {
         writeFileSync(outputPath, `${JSON.stringify(summary, null, 4)}\n`)
     }
-    console.log(`[p1] ${JSON.stringify(summary)}`)
+    mainLogger.info(`[p1] ${JSON.stringify(summary)}`)
     setTimeout(() => {
         app.exit(0)
     }, 100)
@@ -897,13 +937,16 @@ function watchViewerDiagnostics(target: BrowserWindow): void {
     }
     target.webContents.on('console-message', (event) => {
         const detail = event as unknown as { level?: string; message?: string }
-        console.log('[viewer:console]', detail.level ?? '', detail.message ?? String(event))
+        mainLogger.info('[viewer:console]', {
+            level: detail.level ?? '',
+            message: detail.message ?? String(event),
+        })
     })
     target.webContents.on('did-fail-load', (_event, code, description, url) => {
-        console.log('[viewer:fail-load]', code, description, url)
+        mainLogger.info('[viewer:fail-load]', { code, description, url })
     })
     target.webContents.on('preload-error', (_event, path, error) => {
-        console.log('[viewer:preload]', path, error.message)
+        mainLogger.info('[viewer:preload]', { path, message: error.message })
     })
 }
 
@@ -951,6 +994,8 @@ function createWindow(): void {
         if (!smokeMode && !startMinimized) {
             mainWindow?.show()
         }
+        // 首帧已就绪：放行引擎启动与首次数据同步。
+        resolveWindowReady()
     })
     // 首帧前先按保存的位置摆好，避免用户看到窗口先出现在默认位置再跳。
     ensureWindowVisible(mainWindow)
@@ -1020,20 +1065,20 @@ function createWindow(): void {
 /**
  * 解析图标文件路径。
  *
- * 依次尝试应用目录（开发态为 `apps/desktop`，打包后为 asar）与构建输出目录，
- * 兼容 electron-vite 从仓库根输出与打包后的两种布局。
+ * 打包后优先查 `process.resourcesPath`（extraResources 复制到 resources 根目录），
+ * 开发态沿用应用目录与构建输出目录的候选，兼容 electron-vite 的两种布局。
  *
  * @param relative `build` 目录内的相对路径
  * @returns 存在的绝对路径；均不存在时返回首选路径
  */
 function resolveIconPath(relative: string): string {
-    const candidates = [
-        join(app.getAppPath(), 'build', relative),
-        join(app.getAppPath(), 'apps', 'desktop', 'build', relative),
-        join(__dirname, '../../../..', 'apps', 'desktop', 'build', relative),
-        join(__dirname, '../../../..', 'build', relative),
-    ]
-    return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0] ?? ''
+    const context: IconPathContext = {
+        packaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+        mainDir: __dirname,
+    }
+    return resolveIconFile(relative, context)
 }
 
 /**
@@ -1152,20 +1197,24 @@ function showAbout(): void {
 }
 
 /**
- * 创建托盘图标：使用 32×32 PNG，避免 ICO 内嵌 PNG 条目在部分环境解析失败。
+ * 创建托盘图标。
+ *
+ * 按平台选择合适的小尺寸：Windows 用 32×32 PNG 或多尺寸 ICO，
+ * macOS 用 16×16 PNG（彩色图标，不设置 template），Linux 缩放到 24×24。
+ * 大尺寸 icon.png 只作为最后回退，并且同样缩放到托盘尺寸。
  *
  * @returns 原生图像
  */
 function createTrayIcon(): Electron.NativeImage {
-    const candidates = [resolveIconPath('icons/32x32.png'), resolveIconPath('icon.png')]
-    for (const candidate of candidates) {
-        const image = nativeImage.createFromPath(candidate)
+    const plan = trayIconPlan(process.platform)
+    for (const relative of plan.candidates) {
+        const image = nativeImage.createFromPath(resolveIconPath(relative))
         if (!image.isEmpty()) {
-            return process.platform === 'darwin' ? image.resize({ width: 18, height: 18 }) : image
+            return plan.size ? image.resize(plan.size) : image
         }
     }
-    console.warn('[tray] 未找到可用的托盘图标，回退到纯色占位图标')
-    const size = 16
+    mainLogger.warn('[tray] No usable tray icon found; falling back to a solid placeholder')
+    const size = plan.fallbackSize
     const buffer = Buffer.alloc(size * size * 4)
     for (let index = 0; index < size * size; index += 1) {
         buffer[index * 4] = 0xf7
@@ -1345,6 +1394,7 @@ const ipcContext: MainIpcContext = {
         quitting = value
     },
     readNetworkSettings: () => readStartupSettings().network,
+    log: (message: string, detail?: unknown) => mainLogger.warn('[pixiv] ' + message, detail),
 }
 
 const hasLock = app.requestSingleInstanceLock()
@@ -1439,125 +1489,147 @@ if (!hasLock) {
         )
         await pluginHost.use(
             createMainPlugin({
-                id: 'menu',
-                name: '应用菜单',
-                setup: () => createApplicationMenu(),
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'file-association',
-                name: '文件关联',
-                setup: () => registerFileAssociation(),
-            }),
-        )
-        await pluginHost.use(createViewerPlugin({ controller: viewerController, isTrustedSender }))
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'network',
-                name: '网络代理',
-                description: '启动时应用系统代理设置',
-                setup: () => applySessionProxy(startupSettings.network),
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'login-item',
-                name: '开机启动',
-                setup: () => applyLoginItem(startupSettings.window.launchAtLogin),
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
                 id: 'window',
                 name: '主窗口',
                 setup: () => createWindow(),
             }),
         )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'tray',
-                name: '系统托盘',
-                setup: () => createTray(),
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'engine-lifecycle',
-                name: '引擎生命周期',
-                description: '启动并守护引擎进程',
-                setup: () => {
-                    void startEngine()
-                },
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'updates',
-                name: '自动更新',
-                setup: () => setupAutoUpdates(),
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'system-events',
-                name: '系统事件',
-                description: '休眠恢复、解锁与显示器变化',
-                setup: () => {
-                    // 休眠恢复与显示器变化后把窗口拉回可见区域，并通知渲染层重新拉取数据。
-                    powerMonitor.on('resume', () => {
-                        ensureWindowVisible(mainWindow)
-                        mainWindow?.webContents.send('app:resume')
-                    })
-                    powerMonitor.on('unlock-screen', () => {
-                        mainWindow?.webContents.send('app:resume')
-                    })
-                    screen.on('display-removed', () => {
-                        for (const window of BrowserWindow.getAllWindows()) {
-                            ensureWindowVisible(window)
+
+        // 窗口已经创建：剩余组件放到后台装载，首帧不再等待菜单、托盘与更新。
+        void (async () => {
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'menu',
+                    name: '应用菜单',
+                    setup: () => createApplicationMenu(),
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'file-association',
+                    name: '文件关联',
+                    setup: () => registerFileAssociation(),
+                }),
+            )
+            await pluginHost.use(
+                createViewerPlugin({ controller: viewerController, isTrustedSender }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'network',
+                    name: '网络代理',
+                    description: '启动时应用系统代理设置',
+                    setup: () => applySessionProxy(startupSettings.network),
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'login-item',
+                    name: '开机启动',
+                    setup: () => applyLoginItem(startupSettings.window.launchAtLogin),
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'tray',
+                    name: '系统托盘',
+                    setup: () => createTray(),
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'engine-lifecycle',
+                    name: '引擎生命周期',
+                    description: '启动并守护引擎进程',
+                    setup: () => {
+                        // 首帧优先：窗口 ready-to-show 之后才启动引擎与数据同步。
+                        void windowReady
+                            .then(() => startEngine())
+                            .catch((error: unknown) => {
+                                mainLogger.error('Engine start failed', error)
+                            })
+                    },
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'updates',
+                    name: '自动更新',
+                    setup: () => {
+                        const updateConfig = getConfigStore(appConfigPath(resolveConfigDir()))
+                        setupAutoUpdates({
+                            channel: () => updateConfig.get('updates.channel'),
+                        })
+                    },
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'system-events',
+                    name: '系统事件',
+                    description: '休眠恢复、解锁与显示器变化',
+                    setup: () => {
+                        // 休眠恢复与显示器变化后把窗口拉回可见区域，并通知渲染层重新拉取数据。
+                        powerMonitor.on('resume', () => {
+                            ensureWindowVisible(mainWindow)
+                            mainWindow?.webContents.send('app:resume')
+                        })
+                        powerMonitor.on('unlock-screen', () => {
+                            mainWindow?.webContents.send('app:resume')
+                        })
+                        screen.on('display-removed', () => {
+                            for (const window of BrowserWindow.getAllWindows()) {
+                                ensureWindowVisible(window)
+                            }
+                        })
+                        screen.on('display-metrics-changed', () => {
+                            ensureWindowVisible(mainWindow)
+                            for (const window of BrowserWindow.getAllWindows()) {
+                                applyWindowScale(window)
+                            }
+                        })
+                    },
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'developer',
+                    name: '开发者设置',
+                    description: '命令行与持久化开发者选项',
+                    setup: () => {
+                        const persistedDeveloper =
+                            readPersistedDeveloperSettings(resolveConfigDir())
+                        forcedDeveloperSettings = parseDeveloperArgs(process.argv.slice(1))
+                        applyDeveloperSettings({
+                            developerMode:
+                                forcedDeveloperSettings.developerMode ??
+                                persistedDeveloper.developerMode,
+                            debugApiPort:
+                                forcedDeveloperSettings.debugApiPort === undefined
+                                    ? persistedDeveloper.debugApiPort
+                                    : forcedDeveloperSettings.debugApiPort,
+                        })
+                    },
+                }),
+            )
+            await pluginHost.use(
+                createMainPlugin({
+                    id: 'open-files',
+                    name: '系统打开文件',
+                    setup: () => {
+                        const initialPaths = parseMediaPaths(process.argv)
+                        if (
+                            initialPaths.length > 0 &&
+                            !viewerController.openFromSystem(initialPaths)
+                        ) {
+                            focusMainWindow()
                         }
-                    })
-                    screen.on('display-metrics-changed', () => {
-                        ensureWindowVisible(mainWindow)
-                        for (const window of BrowserWindow.getAllWindows()) {
-                            applyWindowScale(window)
-                        }
-                    })
-                },
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'developer',
-                name: '开发者设置',
-                description: '命令行与持久化开发者选项',
-                setup: () => {
-                    const persistedDeveloper = readPersistedDeveloperSettings(resolveConfigDir())
-                    forcedDeveloperSettings = parseDeveloperArgs(process.argv.slice(1))
-                    applyDeveloperSettings({
-                        developerMode:
-                            forcedDeveloperSettings.developerMode ??
-                            persistedDeveloper.developerMode,
-                        debugApiPort:
-                            forcedDeveloperSettings.debugApiPort === undefined
-                                ? persistedDeveloper.debugApiPort
-                                : forcedDeveloperSettings.debugApiPort,
-                    })
-                },
-            }),
-        )
-        await pluginHost.use(
-            createMainPlugin({
-                id: 'open-files',
-                name: '系统打开文件',
-                setup: () => {
-                    const initialPaths = parseMediaPaths(process.argv)
-                    if (initialPaths.length > 0 && !viewerController.openFromSystem(initialPaths)) {
-                        focusMainWindow()
-                    }
-                },
-            }),
-        )
+                    },
+                }),
+            )
+        })().catch((error: unknown) => {
+            mainLogger.error('Background component setup failed', error)
+        })
 
         app.on('activate', () => {
             if (BrowserWindow.getAllWindows().length === 0) {

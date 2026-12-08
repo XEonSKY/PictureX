@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { PixivOnlineWork, PixivWorkSummary } from '@picturex/contracts'
-import { PxButton, PxEmpty, PxSelect, PxToolbar } from '@picturex/ui'
+import { PxButton, PxEmpty, PxSelect, PxToolbar } from '@xeonsky/app-ui'
 import AssetViewSwitch from '@picturex/renderer/components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import { usePixivSelection } from '../../lib/pixiv-selection'
@@ -9,7 +9,7 @@ import { queueItemFromOnline, queueItemFromWork, useViewerQueue } from '../../li
 import type { PixivWorkOpenRequest } from '../../lib/pixiv-viewer'
 import { cardFromOnline, cardFromWork, type PixivCardItem } from './pixiv-card'
 import { useAssetLayout, type AssetLayout } from '@picturex/renderer/lib/asset-layout'
-import type { PixivSearchSort } from '../../api/pixiv'
+import type { PixivSearchSort, PixivSearchTarget } from '../../api/pixiv'
 import { usePixivSearchData } from '../../lib/pixiv-data'
 import { t } from '@picturex/renderer/lib/i18n'
 
@@ -49,6 +49,8 @@ const emit = defineEmits<{
 const resetToken = ref(0)
 /** 在线搜索排序：默认新到旧。 */
 const sort = ref<PixivSearchSort>('new')
+/** 在线搜索对象：默认部分匹配标签。 */
+const target = ref<PixivSearchTarget>('tags')
 /** 已选中的作品号：多选只服务批量下载。 */
 /** 三个布局共用同一偏好。 */
 const layout = useAssetLayout()
@@ -71,6 +73,7 @@ const {
     configured: () => props.configured,
     revision: () => props.revision,
     sort: () => sort.value,
+    target: () => target.value,
     onReset: () => clear(),
     onReload: () => {
         resetToken.value += 1
@@ -93,9 +96,33 @@ const busy = computed<boolean>(() => loading.value || loadingMore.value)
 /** 排序选项：只在在线象限出现。 */
 const sortOptions = computed<{ label: string; value: string }[]>(() => [
     { label: t('pixiv.search.sort.new'), value: 'new' },
+    { label: t('pixiv.search.sort.old'), value: 'old' },
     { label: t('pixiv.search.sort.popular'), value: 'popular' },
+    { label: t('pixiv.search.sort.popularMale'), value: 'popular_male' },
+    { label: t('pixiv.search.sort.popularFemale'), value: 'popular_female' },
     { label: t('pixiv.search.sort.related'), value: 'related' },
 ])
+
+/** 搜索对象选项：与上游 search_target 一一对应。 */
+const targetOptions = computed<{ label: string; value: string }[]>(() => [
+    { label: t('pixiv.search.target.tags'), value: 'tags' },
+    { label: t('pixiv.search.target.exactTags'), value: 'exact_tags' },
+    { label: t('pixiv.search.target.titleAndCaption'), value: 'title_and_caption' },
+])
+
+/**
+ * 切换搜索对象。
+ *
+ * @param value 目标搜索对象
+ * @returns 无
+ */
+function onTargetChange(value: string): void {
+    const next: PixivSearchTarget =
+        value === 'exact_tags' || value === 'title_and_caption' ? value : 'tags'
+    if (next !== target.value) {
+        target.value = next
+    }
+}
 
 /**
  * 读取当前来源的第一页并回到顶部。
@@ -115,7 +142,17 @@ function reload(): void {
  * @returns 无
  */
 function onSortChange(value: string): void {
-    const next: PixivSearchSort = value === 'popular' || value === 'related' ? value : 'new'
+    const allowed: PixivSearchSort[] = [
+        'new',
+        'old',
+        'popular',
+        'popular_male',
+        'popular_female',
+        'related',
+    ]
+    const next: PixivSearchSort = allowed.includes(value as PixivSearchSort)
+        ? (value as PixivSearchSort)
+        : 'new'
     if (next === sort.value) {
         return
     }
@@ -187,6 +224,13 @@ function onSelectCard(item: PixivCardItem): void {
                 <span class="search__word">{{
                     t('pixiv.search.keyword', { word: props.word })
                 }}</span>
+                <PxSelect
+                    v-if="online"
+                    :model-value="target"
+                    :options="targetOptions"
+                    :max-width="140"
+                    @update:model-value="onTargetChange"
+                />
                 <PxSelect
                     v-if="online"
                     :model-value="sort"

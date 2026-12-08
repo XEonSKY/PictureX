@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { PxIcon, PxIconButton, PxInput, PxSpin, PxSwitch, PxTooltip } from '@picturex/ui'
+import { PxIcon, PxIconButton, PxInput, PxSpin, PxSwitch, PxTooltip } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 
 /** 组件属性：受控关键词与语义开关。 */

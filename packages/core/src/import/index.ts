@@ -4,7 +4,7 @@ export { hashFile, hashFiles } from './hash'
 export { probeImageSize } from './probe'
 export type { ImageSize } from './probe'
 export { writeAsset } from './writer'
-export type { WriteAssetOptions, WrittenAsset } from './writer'
+export type { PreparedAssetRow, WriteAssetOptions, WrittenAsset } from './writer'
 export { collectImportedSeqs, runImport } from './service'
 export { previewImport } from './preview'
 export type {

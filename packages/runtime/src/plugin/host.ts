@@ -134,14 +134,14 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
             definitions.set(definition.id, definition)
             fibers.set(definition.id, fiber)
             registry.mark(definition.id, 'active')
-            ctx.pxLogger.info(`插件已加载：${definition.name}`)
+            ctx.pxLogger.info(`Plugin loaded: ${definition.name}`)
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             registry.mark(definition.id, 'failed', message)
             if (definition.mandatory) {
                 throw error
             }
-            ctx.pxLogger.error(`插件加载失败：${definition.name}`, error)
+            ctx.pxLogger.error(`Plugin failed to load: ${definition.name}`, error)
         }
     }
 
@@ -208,7 +208,7 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
             }
             ctx.pxPlugins.mark(id, 'disabled')
             if (definition) {
-                ctx.pxLogger.info(`插件已卸载：${definition.name}`)
+                ctx.pxLogger.info(`Plugin unloaded: ${definition.name}`)
             }
             return true
         },

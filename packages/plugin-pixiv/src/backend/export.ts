@@ -11,10 +11,10 @@ import {
 } from '@picturex/contracts'
 import type { AppDatabase } from '@picturex/core/db'
 import { collectPixivExport } from './works'
+import { pixivExportDir } from './paths'
 import { createZip } from '@picturex/core/utils/zip'
 
 /** 导出目录名，位于数据目录下。 */
-const EXPORT_DIR = 'exports'
 
 /** 导出清单版本号。 */
 const MANIFEST_VERSION = 1
@@ -209,7 +209,7 @@ export function exportPixivData(
         'No image files are included. Timestamps are milliseconds since the Unix epoch.',
         '',
     ].join('\n')
-    const directory = join(dataDir, EXPORT_DIR)
+    const directory = pixivExportDir(dataDir)
     mkdirSync(directory, { recursive: true })
     const stamp = timestampOf(now)
     const tempDatabase = join(directory, `.pixiv-export-${stamp}.sqlite`)

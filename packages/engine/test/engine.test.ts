@@ -405,6 +405,7 @@ describe('engine 骨架', () => {
         }
 
         const removed = await created.handle(request('/albums/0a1b2c3d4e5f/assets/1', 'DELETE'))
+
         expect(removed.ok).toBe(true)
 
         const active = await created.handle(request('/albums/0a1b2c3d4e5f/assets'))

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '@picturex/contracts'
-import { PxSelect, PxSwitch } from '@picturex/ui'
+import { PxSelect, PxSwitch } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
@@ -82,7 +82,7 @@ function onTaggingModeChange(value: string): void {
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.group.index')" :hint="t('settings.card.indexHint')">
+    <SettingsSection :title="t('settings.group.index')">
         <SettingsRow :label="t('settings.taggingMode')" :hint="t('settings.taggingModeHint')">
             <PxSelect
                 :model-value="settings.taggingMode"

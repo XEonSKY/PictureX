@@ -87,7 +87,16 @@ describe('插件管理器', () => {
         })
         await manager.start()
         const source = resolve(import.meta.dirname, '../../../../examples/plugin-hello')
-        const installed = await manager.install({ source: 'directory', path: source })
+        await expect(manager.install({ source: 'directory', path: source })).rejects.toThrow(
+            '安装前必须确认风险',
+        )
+        expect(manager.list()).toHaveLength(0)
+
+        const installed = await manager.install({
+            source: 'directory',
+            acknowledgeRisk: true,
+            path: source,
+        })
         expect(installed.id).toBe('hello')
         expect(installed.dirName).toBe('hello@1.0.0')
         expect(installed.enabled).toBe(false)
@@ -160,7 +169,7 @@ describe('插件管理器', () => {
         expect(existsSync(join(dataDir, 'plugins', 'hello@1.0.0'))).toBe(false)
         expect(manager.list()).toHaveLength(0)
 
-        await manager.install({ source: 'directory', path: source })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: source })
         expect(manager.list()[0]?.permissions.engine).toEqual(['routes', 'tasks'])
     })
 

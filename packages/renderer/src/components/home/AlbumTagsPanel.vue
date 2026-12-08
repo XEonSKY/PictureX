@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { TagSummary } from '@picturex/contracts'
-import { PxButton, PxDialog, PxEmpty, PxIcon, PxIconButton, PxInput, PxTag } from '@picturex/ui'
+import { PxButton, PxDialog, PxEmpty, PxIcon, PxIconButton, PxInput, PxTag } from '@xeonsky/app-ui'
 import { deleteAlbumTag, renameAlbumTag } from '../../lib/api/tags'
 import { t } from '../../lib/i18n'
 import { describeIpcError } from '../../lib/ipc-error'

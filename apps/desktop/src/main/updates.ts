@@ -1,9 +1,16 @@
-import { app, BrowserWindow, dialog } from 'electron'
+import { app, BrowserWindow, dialog, shell } from 'electron'
+import { mainLogger } from './lib/logger'
 import { autoUpdater } from 'electron-updater'
 import type { UpdateStatus } from '@picturex/contracts'
 import { menuText } from './lib/menu-labels'
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+
+/** 当前更新通道来源；由主进程注入设置读取器。 */
+let channelSetting: () => UpdateChannelSetting = () => 'stable'
+
+/** 更新通道设置值。 */
+export type UpdateChannelSetting = 'stable' | 'prerelease'
 
 /** 自动更新策略需要触及的最小接口。 */
 export interface UpdatePolicyTarget {
@@ -13,16 +20,22 @@ export interface UpdatePolicyTarget {
     allowPrerelease?: boolean
 }
 
-/** Windows 更新器可替换的安装包签名校验函数。 */
-interface SignatureVerifiableTarget {
-    /** 自定义校验函数；返回 null 表示通过 */
-    verifyUpdateCodeSignature?: (publishers: string[], file: string) => Promise<string | null>
-}
+/** 发布页地址：未签名安装包的唯一下载入口。 */
+const RELEASES_URL = 'https://github.com/XEonSKY/PictureX/releases'
+
+/**
+ * 是否已配置 Windows 安装包代码签名证书。
+ *
+ * 未配置时必须保留 electron-updater 的默认签名校验并关闭自动下载：
+ * 自动下载后无法验证发布者，等同于接受任意来源的安装包。
+ * 接入证书后改为 true，自动下载与默认校验一起生效。
+ */
+const UPDATE_SIGNING_CONFIGURED = false
 
 const status: UpdateStatus = {
     phase: app.isPackaged ? 'idle' : 'unsupported',
     currentVersion: app.getVersion(),
-    channel: updateChannel(app.getVersion()),
+    channel: statusChannel(),
     supported: app.isPackaged,
     version: null,
     percent: null,
@@ -38,12 +51,11 @@ let manualCheck = false
 let promptedVersion: string | null = null
 
 /**
- * 判断版本所属更新通道。
- * @param version 版本号
+ * 把设置里的通道映射成状态里的通道。
  * @returns 预发行版返回 pre，正式版返回 latest
  */
-function updateChannel(version: string): 'latest' | 'pre' {
-    return version.includes('-') ? 'pre' : 'latest'
+function statusChannel(): 'latest' | 'pre' {
+    return channelSetting() === 'prerelease' ? 'pre' : 'latest'
 }
 
 /**
@@ -98,43 +110,75 @@ async function promptInstall(version: string): Promise<void> {
  * 运行期不再改写地址；发布者名称与安装包签名校验也随包写入。
  * verifyUpdateCodeSignature 在 electron-updater 里是
  * (publishers, file) => Promise<string | null> 函数，写入布尔值会让安装在调用时抛 TypeError。
- * 这里只关闭降级，避免更新源被替换成旧版本后把用户降级。
+ * 这里只关闭降级，不改写签名校验函数：未签名安装包必须被默认校验拒绝。
  *
  * @param updater 自动更新器实例
  * @returns 无
  */
 export function applyUpdatePolicy(updater: UpdatePolicyTarget): void {
     updater.allowDowngrade = false
-    // GitHub Releases 里正式版与预发行版共存，流水线按版本号决定是否接受 rc/beta。
-    updater.allowPrerelease = status.channel === 'pre'
+    // 通道由设置决定：预发行版通道同时接受 rc/beta，正式版通道只收正式版。
+    updater.allowPrerelease = statusChannel() === 'pre'
 }
 
 /**
- * 启动自动更新：安装版启动即检查，后台预下载，下载完成后询问安装。
+ * 提示用户手动下载未签名的新版本。
+ *
+ * 未配置证书时不自动下载，也不安装任何未验证的安装包；这里只提供发布页入口。
+ *
+ * @param version 新版本号
  * @returns 无
  */
-export function setupAutoUpdates(): void {
+async function promptManualDownload(version: string): Promise<void> {
+    const result = await dialog.showMessageBox({
+        type: 'info',
+        title: menuText('update.available'),
+        message: `PictureX ${version} — ${menuText('update.available')}`,
+        detail: menuText('update.unsigned.detail'),
+        buttons: [menuText('update.openReleases'), menuText('update.later')],
+        defaultId: 0,
+        cancelId: 1,
+    })
+    if (result.response === 0) {
+        await shell.openExternal(RELEASES_URL)
+    }
+}
+
+/**
+ * 启动自动更新：安装版启动即检查；已签名时后台预下载，未签名时只提示手动下载。
+ * @returns 无
+ */
+export function setupAutoUpdates(
+    options: {
+        /** 读取设置里的更新通道 */
+        channel?: () => UpdateChannelSetting
+    } = {},
+): void {
+    if (options.channel) {
+        channelSetting = options.channel
+    }
+    publish({ channel: statusChannel() })
     if (!app.isPackaged) {
         publish({ phase: 'unsupported', supported: false })
         return
     }
 
-    autoUpdater.autoDownload = true
+    autoUpdater.autoDownload = UPDATE_SIGNING_CONFIGURED
     autoUpdater.autoInstallOnAppQuit = false
     applyUpdatePolicy(autoUpdater)
 
-    // 正式包暂未配置 Windows 代码签名证书；默认的发布者校验会拒绝未签名安装包，
-    // 使自动更新停在下载完成之后。证书接入后删除这段，恢复 electron-updater 默认校验。
-    const signatureTarget = autoUpdater as typeof autoUpdater & SignatureVerifiableTarget
-    signatureTarget.verifyUpdateCodeSignature = async () => null
-
     autoUpdater.on('error', (error: Error) => {
-        console.error(`[update] ${error.message}`)
+        mainLogger.error(`[update] ${error.message}`)
         publish({ phase: 'error', error: error.message, percent: null })
     })
 
     autoUpdater.on('update-available', (info: { version: string }) => {
-        console.info(`[update] available ${info.version}`)
+        mainLogger.info(`[update] available ${info.version}`)
+        if (!UPDATE_SIGNING_CONFIGURED) {
+            publish({ phase: 'idle', version: info.version, percent: null, error: null })
+            void promptManualDownload(info.version)
+            return
+        }
         publish({ phase: 'downloading', version: info.version, percent: 0, error: null })
     })
 
@@ -214,11 +258,11 @@ async function checkForUpdates(manual: boolean): Promise<void> {
 
     try {
         const result = await autoUpdater.checkForUpdates()
-        console.info(`[update] checked ${result?.updateInfo.version ?? 'no update'}`)
+        mainLogger.info(`[update] checked ${result?.updateInfo.version ?? 'no update'}`)
         publish({ checkedAt: new Date().toISOString() })
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        console.error(`[update] check failed: ${message}`)
+        mainLogger.error(`[update] check failed: ${message}`)
         publish({
             phase: 'error',
             error: message,
@@ -253,6 +297,9 @@ export function getUpdateStatus(): UpdateStatus {
  * @returns 检查后的状态
  */
 export async function checkForUpdatesForUi(): Promise<UpdateStatus> {
+    // 设置页刚切过通道时立即生效，不必等下一轮定时检查。
+    publish({ channel: statusChannel() })
+    applyUpdatePolicy(autoUpdater)
     await checkForUpdates(false)
     return getUpdateStatus()
 }
@@ -262,7 +309,7 @@ export async function checkForUpdatesForUi(): Promise<UpdateStatus> {
  * @returns 是否触发安装
  */
 export function installDownloadedUpdate(): boolean {
-    if (status.phase !== 'ready') {
+    if (!UPDATE_SIGNING_CONFIGURED || status.phase !== 'ready') {
         return false
     }
     autoUpdater.quitAndInstall()

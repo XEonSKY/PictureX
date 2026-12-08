@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { GlobalTag } from '@picturex/contracts'
-import { PxSelect } from '@picturex/ui'
+import { PxSelect } from '@xeonsky/app-ui'
 import { listGlobalTags } from '../lib/api/tags'
 import { t } from '../lib/i18n'
 

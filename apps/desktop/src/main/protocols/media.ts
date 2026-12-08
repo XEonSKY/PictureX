@@ -363,7 +363,7 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
                 }
                 return new Response(thumb.buffer, {
                     headers: {
-                        'Content-Type': 'image/jpeg',
+                        'Content-Type': 'image/webp',
                         'Cache-Control': thumb.fallback
                             ? 'private, max-age=300'
                             : 'private, max-age=86400, immutable',

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '@picturex/contracts'
-import { PxButton, PxEmpty, PxSegmented, PxStatePanel, PxTag } from '@picturex/ui'
-import type { PxSegmentedItem } from '@picturex/ui'
+import { PxButton, PxEmpty, PxSegmented, PxStatePanel, PxTag } from '@xeonsky/app-ui'
+import type { PxSegmentedItem } from '@xeonsky/app-ui'
 import AlbumGrid from '@picturex/renderer/components/AlbumGrid.vue'
 import AssetTagEditor from '@picturex/renderer/components/AssetTagEditor.vue'
 import AssetToolbar from '@picturex/renderer/components/AssetToolbar.vue'
@@ -10,7 +10,6 @@ import BatchActionBar from '@picturex/renderer/components/BatchActionBar.vue'
 import BatchRenameDialog from '@picturex/renderer/components/BatchRenameDialog.vue'
 import BatchTagDialog from '@picturex/renderer/components/BatchTagDialog.vue'
 import GroupBoard from '@picturex/renderer/components/GroupBoard.vue'
-import ImportWizard from '@picturex/renderer/components/ImportWizard.vue'
 import ExportDialog from '@picturex/renderer/components/ExportDialog.vue'
 import PxContextMenu from '@picturex/renderer/components/PxContextMenu.vue'
 import AlbumAssetPanel from '@picturex/renderer/components/home/AlbumAssetPanel.vue'
@@ -28,9 +27,12 @@ import type { AlbumTab } from '@picturex/renderer/components/home/types'
 import ViewerOverlay from '@picturex/renderer/components/viewer/ViewerOverlay.vue'
 import { useAssetPages, type AssetLayout } from '@picturex/renderer/lib/asset-layout'
 import { useAssetSort } from '@picturex/renderer/lib/asset-sort'
-import { APP_EVENTS, appEventDetail } from '@picturex/renderer/lib/app-events'
-import { verifyLinkedAlbum } from '@picturex/renderer/lib/engine'
+import { APP_EVENTS, appEventDetail, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
+import { importableMediaExtensions } from '@picturex/contracts'
+import { startImport, verifyLinkedAlbum } from '@picturex/renderer/lib/engine'
 import { ensureGlobalTags, invalidateGlobalTags } from '@picturex/renderer/lib/global-tags'
+import { useAssetDrop } from '@picturex/renderer/lib/home/use-asset-drop'
+import { isWebImportUnavailable } from '@picturex/renderer/lib/import-source'
 import { registerHistoryInterceptor } from '@picturex/renderer/lib/history'
 import { useHomeAssetActions } from '@picturex/renderer/lib/home/use-home-actions'
 import { useHomeAlbums } from '@picturex/renderer/lib/home/use-home-albums'
@@ -42,7 +44,8 @@ import { useHomeSelection } from '@picturex/renderer/lib/home/use-home-selection
 import { useHomeTags } from '@picturex/renderer/lib/home/use-home-tags'
 import { useHomeTrash } from '@picturex/renderer/lib/home/use-home-trash'
 import { t } from '@picturex/renderer/lib/i18n'
-import { notifySuccess } from '@picturex/renderer/lib/notify'
+import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
+import { notifyError, notifySuccess } from '@picturex/renderer/lib/notify'
 import { usePreferences } from '@picturex/renderer/lib/preferences'
 
 /** 相册内容页签，按固定顺序展示。 */
@@ -71,11 +74,11 @@ const loadingMore = ref(false)
 const activeAlbum = ref<AlbumSummary | null>(null)
 /** 相册详情打开时通知外壳隐藏移动端底栏，把内容区完整让出来。 */
 watch(activeAlbum, (album) => {
-    document.documentElement.dataset['albumOpen'] = album === null ? 'false' : 'true'
+    dispatchAppEvent(APP_EVENTS.albumOpen, album !== null)
 })
 
 onBeforeUnmount(() => {
-    delete document.documentElement.dataset['albumOpen']
+    dispatchAppEvent(APP_EVENTS.albumOpen, false)
     window.removeEventListener(APP_EVENTS.navHome, onNavHome)
 })
 
@@ -309,7 +312,7 @@ const { contextMenu, menuItems, openAssetMenu, openAlbumMenu, handleMenuSelect }
 })
 
 /** 导入、导出与拖放导入组合式。 */
-const { importOpen, exportOpen, openImport, onImportStarted, onAlbumDropImported } = useHomeDrop({
+const { exportOpen, onImportStarted, onAlbumDropImported } = useHomeDrop({
     loadAlbums,
     onImportStarted: () => {
         emit('import-started')
@@ -317,14 +320,76 @@ const { importOpen, exportOpen, openImport, onImportStarted, onAlbumDropImported
 })
 
 /**
- * 关闭导入向导并刷新首页内容分区。
+ * 直连导入：直接弹出系统选择器，不再经过导入向导。
+ *
+ * 先尝试多选文件（按可导入扩展名过滤）；用户清空选择时再弹一次目录选择，
+ * 这样「选文件」与「选文件夹」都不需要额外步骤。选到的多个路径合成一个导入任务，
+ * 重复策略取默认的「自动」，与拖拽导入保持一致。
  *
  * @returns 无
  */
-function closeImport(): void {
-    importOpen.value = false
-    discoverRef.value?.refresh()
+async function importDirect(mode: 'files' | 'folder'): Promise<void> {
+    const album = activeAlbum.value
+    if (!album) {
+        return
+    }
+    if (isWebImportUnavailable()) {
+        notifyError(t('assets.dropUnsupported'))
+        return
+    }
+    try {
+        let sources: string[] = []
+        if (mode === 'folder') {
+            const directory = await window.picturex.app.pickDirectory()
+            sources = directory ? [directory] : []
+        } else {
+            sources = await window.picturex.app.pickFiles({
+                extensions: [...importableMediaExtensions],
+            })
+        }
+        if (sources.length === 0) {
+            return
+        }
+        const [primary, ...rest] = sources
+        if (!primary) {
+            return
+        }
+        await startImport(album.id, primary, rest, { onDuplicate: 'auto' })
+        onImportStarted()
+    } catch (caught) {
+        notifyError(describeIpcError(caught, t('common.error')))
+    }
 }
+
+/** 只有自有相册的媒体页接受拖放导入：关联相册与全局相册的源目录不可写。 */
+const assetDropEnabled = computed<boolean>(() => {
+    const album = activeAlbum.value
+    return album !== null && tab.value === 'assets' && album.kind !== 'linked'
+})
+
+/** 投放高亮文案；Web 模式直接说明不支持本地导入。 */
+const assetDropText = computed<string>(() =>
+    t(isWebImportUnavailable() ? 'assets.dropUnsupported' : 'assets.dropRelease'),
+)
+
+/** 媒体页拖放导入。 */
+const {
+    dragging: assetDropActive,
+    onDragEnter: onAssetDragEnter,
+    onDragOver: onAssetDragOver,
+    onDragLeave: onAssetDragLeave,
+    onDrop: onAssetDrop,
+} = useAssetDrop({
+    album: activeAlbum,
+    enabled: assetDropEnabled,
+    onError: showActionError,
+    onQueued: (count) => {
+        notifySuccess(t('album.dropQueued', { count }))
+    },
+    onImported: async () => {
+        await refreshAssets()
+    },
+})
 
 /** 分组模式的分段控件选项。 */
 const groupModeItems = computed<PxSegmentedItem[]>(() => [
@@ -761,7 +826,6 @@ useHomeNavigation({
     deleteTarget,
     albumDialogOpen,
     exportOpen,
-    importOpen,
     loaded,
     loading,
     thumbRevision,
@@ -812,7 +876,7 @@ useHomeNavigation({
             @home="goHome"
             @create="openCreateAlbum"
             @export="exportOpen = true"
-            @import="openImport"
+            @import="importDirect"
             @tag="runAiTagging"
             @search="onAlbumSearch"
             @sort-change="onAlbumSortChange"
@@ -904,7 +968,15 @@ useHomeNavigation({
                 <div
                     v-if="tab === 'assets' || tab === 'favorites'"
                     class="asset-page"
-                    :class="{ 'asset-page--enter': pageEntering }"
+                    :class="{
+                        'asset-page--enter': pageEntering,
+                        'asset-page--drop': assetDropActive,
+                    }"
+                    :data-px-drop-import="assetDropEnabled ? 'true' : undefined"
+                    @dragenter="onAssetDragEnter"
+                    @dragover="onAssetDragOver"
+                    @dragleave="onAssetDragLeave"
+                    @drop="onAssetDrop"
                 >
                     <PxStatePanel v-if="loading" tone="grid" :title="t('common.loading')" />
                     <AlbumAssetPanel
@@ -930,6 +1002,15 @@ useHomeNavigation({
                         @context-menu="openAssetMenu"
                         @load-more="tab === 'favorites' ? loadMoreFavorites() : loadMoreAssets()"
                     />
+                    <!-- 拖放高亮覆盖层：不拦截指针，投放仍由 asset-page 处理。 -->
+                    <div
+                        v-if="assetDropActive"
+                        class="asset-page__drop"
+                        :title="t('assets.dropHint')"
+                        aria-hidden="true"
+                    >
+                        {{ assetDropText }}
+                    </div>
                 </div>
                 <!-- 检索页签与资产页签共用同一个当前页面，切换同样走页面切换器。 -->
                 <div
@@ -1103,14 +1184,6 @@ useHomeNavigation({
             @close="exportOpen = false"
         />
 
-        <ImportWizard
-            v-if="activeAlbum"
-            :album-id="activeAlbum.id"
-            :open="importOpen"
-            @close="closeImport"
-            @started="onImportStarted"
-        />
-
         <ViewerOverlay
             v-if="viewerIndex !== null"
             :items="tab === 'favorites' ? favorites : assets"
@@ -1228,11 +1301,29 @@ useHomeNavigation({
 
 /* 资产页面容器：三个页面共用同一块内容区，切换时整块淡入并上移 6px。 */
 .asset-page {
+    position: relative;
     display: flex;
     flex: 1;
     min-width: 0;
     min-height: 0;
     flex-direction: column;
+}
+
+/* 拖放高亮：只覆盖资产区域，不改动卡片自身的投放态。 */
+.asset-page__drop {
+    position: absolute;
+    inset: var(--px-space-8);
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--px-color-brand);
+    border-radius: var(--px-radius-16);
+    background: color-mix(in srgb, var(--px-color-brand) 10%, var(--px-color-bg-1));
+    color: var(--px-color-brand);
+    font-size: var(--px-font-size-14);
+    font-weight: 500;
+    pointer-events: none;
 }
 
 .asset-page--enter {

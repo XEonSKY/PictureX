@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { PxButton, PxIcon, PxPixivLogo } from '@picturex/ui'
+import { PxButton, PxIcon, PxPixivLogo } from '@xeonsky/app-ui'
 
 /** 分类图标：按设置分区 ID 取，未知分类回落到设置齿轮。 */
 const categoryIcons = {
@@ -12,7 +12,6 @@ const categoryIcons = {
     storage: 'storage',
     window: 'window',
     keybindings: 'key',
-    extensions: 'extension',
     plugins: 'extension',
     viewer: 'viewer',
     developer: 'developer',
@@ -260,9 +259,9 @@ function onGroupClick(item: NavItem): void {
 
 .catnav__tab:hover {
     /* AntdvNext 的 text 按钮自带 hover 底色，这里统一压回本组件的导航样式。 */
-    border: 1px solid transparent !important;
-    background: color-mix(in srgb, var(--px-color-text-1) 6%, transparent) !important;
-    color: var(--px-color-text-1) !important;
+    border: 1px solid transparent;
+    background: color-mix(in srgb, var(--px-color-text-1) 6%, transparent);
+    color: var(--px-color-text-1);
 }
 
 .catnav__tab--active {
@@ -271,14 +270,14 @@ function onGroupClick(item: NavItem): void {
 }
 
 .catnav__tab--active:hover {
-    border: 1px solid transparent !important;
-    background: color-mix(in srgb, var(--px-color-brand) 12%, transparent) !important;
-    color: var(--px-color-brand) !important;
+    border: 1px solid transparent;
+    background: color-mix(in srgb, var(--px-color-brand) 12%, transparent);
+    color: var(--px-color-brand);
 }
 
 .catnav__tab:focus-visible {
-    outline: none !important;
-    box-shadow: var(--px-focus-ring) !important;
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 @media (min-width: 840px) {

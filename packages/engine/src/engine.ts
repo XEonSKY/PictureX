@@ -1,7 +1,7 @@
 import { mkdirSync, existsSync, rmSync, statSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { availableParallelism } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import {
     AppError,
     createRouter,
@@ -13,23 +13,10 @@ import {
 import type { EnginePluginContext, ExternalEnginePlugin } from '@picturex/plugin-api'
 import type { PluginManifest } from '@picturex/contracts'
 import { createPluginManager, type BuiltinPluginHandle } from './plugins/manager'
-import { createSyncService } from './sync/service'
 import { createPluginHost, type PluginHost } from '@picturex/runtime'
-import {
-    buildMediaUrl,
-    buildThumbUrls,
-    toAlbumStatus,
-    type AlbumRow,
-    type AlbumStatusValue,
-    type ThumbTier,
-} from './asset-rows'
-import { linkFolder, linkedMediaRoot, unlinkMissingAssets } from '@picturex/core/album/linked'
-import {
-    ensureLooseAlbum,
-    isLooseAlbum,
-    populateLooseThumb,
-    unbindLooseAssets,
-} from '@picturex/core/album/loose'
+import { type ThumbTier } from './asset-rows'
+import { linkFolder } from '@picturex/core/album/linked'
+import { ensureLooseAlbum, populateLooseThumb } from '@picturex/core/album/loose'
 import { openAppDatabase } from '@picturex/core/db'
 import { createFileLogger } from './system/log'
 import { createSystemMessage } from './system/messages'
@@ -44,7 +31,7 @@ import {
     syncAlbumMeta,
 } from '@picturex/core/album'
 import { generateAlbumId, getOrCreateMachineId } from '@picturex/core/id'
-import { cleanupStaleImportLocks, cleanupStaleLocks } from '@picturex/core/locks'
+import { cleanupStaleLocks, cleanupStaleWriteLocks } from '@picturex/core/locks'
 import { hashFile } from '@picturex/core/import'
 import { createComputePool, createTaskCenter, isTerminalTaskStatus } from '@picturex/core/jobs'
 import { type ComputeTask } from '@picturex/core/jobs'
@@ -81,6 +68,10 @@ import { createRoutePlugin } from './plugins/route-plugin'
 import { registerTagRoutes } from './routes/tags'
 import { registerSettingsRoutes } from './routes/settings'
 import { createTaskOrchestrator } from './task-orchestrator'
+import { createEngineReader, type AlbumSummaryView } from './engine-read'
+import { configureInferenceLogging } from './ai/device'
+import { resolveAssetFile, toGroupSummary } from './engine-media'
+import { migrateLegacyAlbumData } from './system/migrate'
 import {
     albumRootPathOf,
     containsControlCharacter,
@@ -90,11 +81,12 @@ import {
     escapeLike,
     LIBRARY_CURSOR_VERSION,
     parseTagIds,
+    readDuplicateMode,
     seedSampleData,
 } from './helpers'
 
-/** 慢请求告警阈值（毫秒）：超过该耗时的请求记一条告警日志。 */
-const slowRequestThresholdMs = 500
+/** 慢请求告警阈值（毫秒）：超过该耗时的请求记一条告警日志；设 5s 避免把代理超时当慢请求。 */
+const slowRequestThresholdMs = 5000
 
 /** 引擎日志接口。 */
 export interface EngineLogger {
@@ -173,6 +165,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             fileLevel: settingsStore.get('system.logLevel'),
             retentionDays: settingsStore.get('system.logRetentionDays'),
         })
+    // 引擎内其它模块（如显卡探测）不再直接写控制台，统一走日志。
+    configureInferenceLogging((message) => logger.warn(message))
     configureNetwork(initialSettings)
     configureMirror(initialSettings)
     // 宿主不承载业务：只提供上下文、配置、日志与插件注册表，具体能力由插件装载。
@@ -200,18 +194,29 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     }
     // 逻辑相册始终存在：即使还没有散装文件，相册列表里也能看到入口。
     ensureLooseAlbum(database, options.dataDir)
+    // 0.1.0 → 当前结构的就地迁移：多库布局、回收站文件、向量库。幂等且不阻断启动。
+    const migration = migrateLegacyAlbumData({
+        database,
+        warn: (message, detail) => logger.warn(message, detail),
+    })
+    if (migration.migratedAlbums > 0) {
+        logger.info('Migrated 0.1.0 album data', migration)
+    }
+    if (migration.failed > 0) {
+        logger.warn(`有 ${String(migration.failed)} 个相册迁移失败，已跳过`, migration)
+    }
     const registeredAlbums = database
         .prepare("SELECT id, root_path, data_dir FROM albums WHERE root_path <> ''")
         .all() as { id: string; root_path: string; data_dir: string }[]
-    // 进程崩溃后残留的导入锁会让后续写入永久超时，启动时先清理可判定的陈旧锁。
-    // 锁现在写在相册数据目录内，因此按数据目录清理，不再触碰媒体根。
-    const cleanedImportLocks = cleanupStaleImportLocks(
+    // 进程崩溃后残留的写入锁会让后续写入永久超时，启动时先清理可判定的陈旧锁。
+    // 锁写在相册数据目录内，因此按数据目录清理，不再触碰媒体根。
+    const cleanedWriteLocks = cleanupStaleWriteLocks(
         registeredAlbums.map((album) =>
             album.data_dir.length > 0 ? album.data_dir : join(album.root_path, '.px'),
         ),
     )
-    if (cleanedImportLocks > 0) {
-        logger.warn(`已清理 ${String(cleanedImportLocks)} 个陈旧导入锁`)
+    if (cleanedWriteLocks > 0) {
+        logger.warn(`已清理 ${String(cleanedWriteLocks)} 个陈旧相册写入锁`)
     }
     for (const album of registeredAlbums) {
         try {
@@ -227,7 +232,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             )
         } catch (error) {
             saveAlbumStatus(database, album.id, 'error')
-            logger.warn('相册状态刷新失败', { albumId: album.id, error })
+            logger.warn('Album status refresh failed', { albumId: album.id, error })
         }
     }
     const mediaSecret = process.env['PX_MEDIA_SECRET'] ?? randomBytes(32).toString('hex')
@@ -285,7 +290,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             )
         })
         .catch((error: unknown) => {
-            logger.warn('视频编码器检测失败，使用软件编码', error)
+            logger.warn('Video encoder detection failed; using software encoding', error)
         })
     // 转码进度轮询会重复请求同一路由，探测结果按「路径 + 大小 + 修改时间」缓存，避免反复起 ffmpeg。
     /** 浏览器原生可直接播放的容器：探测不可用时按原文件直出。 */
@@ -315,12 +320,12 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             }),
         label: '资产分析',
     })
-    logger.info('app.db 已打开', { dbPath })
+    logger.info('app.db opened', { dbPath })
 
     // 路由内抛出的非 AppError 异常由 router 统一兜底并降级为 INTERNAL，无需逐路由重复 try/catch。
     const router = createRouter({
         onUnknownError: (error, request) => {
-            logger.error('未处理的请求异常', {
+            logger.error('Unhandled request error', {
                 method: request.method,
                 path: request.path,
                 error: error instanceof Error ? (error.stack ?? error.message) : String(error),
@@ -329,15 +334,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             })
         },
     })
-    // 多设备同步：本地变更写本机日志段，手动同步时读其他设备的段并合并进本地索引。
-    const syncService = createSyncService({
-        database,
-        deviceId: getOrCreateMachineId(options.dataDir),
-        logger,
-    })
-    syncService.start()
-    syncService.registerRoutes(router)
-
     // 任务编排抽成独立工厂：导入/分析/索引/预热/模型下载只依赖显式注入的资源，
     // 引擎主体不再用巨型闭包承载后台流水线。
     const {
@@ -360,126 +356,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         isClosing: () => closing,
     })
 
-    /**
-     * 读取单个相册摘要。
-     *
-     * @param albumId 相册 ID
-     * @returns 相册摘要
-     * @throws {AppError} 相册不存在时抛出
-     */
-    function readAlbumSummary(albumId: string): {
-        id: string
-        name: string
-        assetCount: number
-        imageCount: number
-        videoCount: number
-        coverAssetId: string | null
-        coverSeq: number | null
-        coverUrl: string | null
-        coverUrls: Partial<Record<number, string>> | null
-        updatedAt: number
-        status: AlbumStatusValue
-        pixivMode: boolean
-        kind: 'owned' | 'linked'
-        rootPath: string | null
-    } {
-        const row = database
-            .prepare(
-                `SELECT a.id, a.name, a.status, a.pixiv_mode, a.kind, a.root_path,
-                    COALESCE(a.last_synced_at, a.last_opened_at, 0) AS updated_at,
-                    (SELECT COUNT(*) FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL) AS asset_count,
-                    (SELECT COUNT(*) FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
-                       AND x.kind <> 'video') AS image_count,
-                    (SELECT COUNT(*) FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
-                       AND x.kind = 'video') AS video_count,
-                    (SELECT x.global_id FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
-                     AND x.seq = COALESCE(
-                         (SELECT z.seq FROM assets z
-                          WHERE z.album_id = a.id AND z.seq = a.cover_seq
-                            AND z.deleted_at IS NULL),
-                         (SELECT y.seq FROM assets y
-                          WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                          ORDER BY y.taken_at DESC, y.seq DESC LIMIT 1))
-                     LIMIT 1) AS cover_asset_id,
-                    COALESCE(
-                        (SELECT z.seq FROM assets z
-                         WHERE z.album_id = a.id AND z.seq = a.cover_seq
-                           AND z.deleted_at IS NULL),
-                        (SELECT y.seq FROM assets y
-                         WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                         ORDER BY y.taken_at DESC, y.seq DESC LIMIT 1)) AS cover_seq
-                 FROM albums a WHERE a.id = ?`,
-            )
-            .get(albumId) as AlbumRow | undefined
-        if (!row) {
-            throw new AppError('NOT_FOUND', '相册不存在')
-        }
-        if (isLooseAlbum(row.kind, row.root_path)) {
-            // 全局相册即全局图库：计数与封面取全部相册的资产，打开后也是全库列表。
-            const totals = database
-                .prepare(
-                    `SELECT COUNT(*) AS assets,
-                        COALESCE(SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END), 0) AS images,
-                        COALESCE(SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END), 0) AS videos
-                     FROM assets WHERE deleted_at IS NULL`,
-                )
-                .get() as { assets: number; images: number; videos: number }
-            const cover = database
-                .prepare(
-                    `SELECT album_id, seq, global_id FROM assets
-                     WHERE deleted_at IS NULL
-                     ORDER BY taken_at DESC, album_id ASC, seq DESC LIMIT 1`,
-                )
-                .get() as { album_id: string; seq: number; global_id: string } | undefined
-            return {
-                id: row.id,
-                name: row.name,
-                assetCount: totals.assets,
-                imageCount: totals.images,
-                videoCount: totals.videos,
-                coverAssetId: cover?.global_id ?? null,
-                coverSeq: cover?.seq ?? null,
-                coverUrl:
-                    cover === undefined
-                        ? null
-                        : buildMediaUrl(mediaSecret, cover.album_id, cover.seq, 'thumb'),
-                coverUrls:
-                    cover === undefined
-                        ? null
-                        : buildThumbUrls(mediaSecret, cover.album_id, cover.seq),
-                updatedAt: row.updated_at,
-                status: linkedStatusOf(row.id, row.kind, row.root_path, row.status),
-                pixivMode: false,
-                kind: 'linked',
-                rootPath: row.root_path,
-            }
-        }
-        return {
-            id: row.id,
-            name: row.name,
-            assetCount: row.asset_count,
-            imageCount: row.image_count,
-            videoCount: row.video_count,
-            coverAssetId: row.cover_asset_id,
-            coverSeq: row.cover_seq,
-            coverUrl:
-                row.cover_seq === null
-                    ? null
-                    : buildMediaUrl(mediaSecret, row.id, row.cover_seq, 'thumb'),
-            coverUrls:
-                row.cover_seq === null ? null : buildThumbUrls(mediaSecret, row.id, row.cover_seq),
-            updatedAt: row.updated_at,
-            status: linkedStatusOf(row.id, row.kind, row.root_path, row.status),
-            pixivMode: row.pixiv_mode === 1,
-            kind: row.kind === 'linked' ? ('linked' as const) : ('owned' as const),
-            rootPath: row.root_path,
-        }
-    }
-
+    const reader = createEngineReader({ database, mediaSecret, logger })
     /**
      * 创建「关联本地文件夹」相册。
      *
@@ -492,7 +369,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     async function createLinkedAlbum(body: {
         name: string
         rootPath?: string
-    }): Promise<ReturnType<typeof readAlbumSummary>> {
+    }): Promise<AlbumSummaryView> {
         const raw = body.rootPath?.trim() ?? ''
         if (raw === '') {
             throw new AppError('BAD_REQUEST', '关联相册需要指定文件夹')
@@ -525,8 +402,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 deviceId: getOrCreateMachineId(options.dataDir),
             })
             importAlbumDatabase(database, registered.id)
-            logger.info('已重新关联已有相册', { albumId: registered.id, root: target })
-            return readAlbumSummary(registered.id)
+            logger.info('Re-linked existing album', { albumId: registered.id, root: target })
+            return reader.readAlbumSummary(registered.id)
         }
         const albumId = generateAlbumId()
         const now = Date.now()
@@ -563,217 +440,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             }
             throw error
         }
-        logger.info('已创建关联相册', { albumId, root: target, dataDir })
-        return readAlbumSummary(albumId)
-    }
-
-    /** 本轮扫描中源目录树读不到内容的关联相册；只存在于内存，下次成功扫描即清除。 */
-    const unreadableLinkedAlbums = new Set<string>()
-
-    /**
-     * 关联相册按源目录是否仍存在决定在线状态。
-     *
-     * 文件被移走或删除时相册自动转为离线（数据仍留在本地库，目录恢复后自动回到在线），
-     * 挂载点还在但内容读不到的相册报错而不是离线，提示用户去检查网络盘，
-     * 相册包保持引擎记录的原始状态。
-     *
-     * @param albumId 相册 ID
-     * @param kind 相册形态
-     * @param rootPath 相册根目录
-     * @param stored 引擎记录的状态
-     * @returns 生效状态
-     */
-    function linkedStatusOf(
-        albumId: string,
-        kind: string,
-        rootPath: string,
-        stored: string,
-    ): AlbumStatusValue {
-        if (kind !== 'linked') {
-            return toAlbumStatus(stored)
-        }
-        // 散装媒体没有源目录：记录各自带绝对路径，不存在整册离线。
-        if (isLooseAlbum(kind, rootPath)) {
-            return 'online'
-        }
-        if (unreadableLinkedAlbums.has(albumId)) {
-            return 'error'
-        }
-        try {
-            return statSync(rootPath).isDirectory() ? 'online' : 'offline'
-        } catch {
-            return 'offline'
-        }
-    }
-
-    /** 全局库首次读取时的失效关联清理是否已执行。 */
-    let linkedSweepDone = false
-
-    /**
-     * 清理所有关联相册中已消失文件的记录。
-     *
-     * 只在每个引擎进程第一次读取全局图库时执行一次：用户删掉/移走文件后，
-     * 全局库里那几条记录会在下一次进入图库时自动消失，无需手动刷新相册。
-     *
-     * @returns 无
-     */
-    async function sweepLinkedAlbums(): Promise<void> {
-        if (linkedSweepDone) {
-            return
-        }
-        linkedSweepDone = true
-        const rows = database
-            .prepare("SELECT id, root_path FROM albums WHERE kind = 'linked'")
-            .all() as { id: string; root_path: string }[]
-        for (const row of rows) {
-            // 散装媒体逐条校验绝对路径：文件不在了、或已被别的相册收录，就解绑。
-            if (isLooseAlbum('linked', row.root_path)) {
-                try {
-                    const removed = unbindLooseAssets(database, row.id).removed
-                    if (removed > 0) {
-                        logger.info('散装媒体已解绑失效记录', { albumId: row.id, removed })
-                    }
-                } catch (error) {
-                    logger.warn('散装媒体清理失败', {
-                        albumId: row.id,
-                        error: error instanceof Error ? error.message : String(error),
-                    })
-                }
-                continue
-            }
-            if (!existsSync(row.root_path)) {
-                continue
-            }
-            try {
-                const result = unlinkMissingAssets(database, row.id, row.root_path)
-                if (result.skipped) {
-                    // 读不到内容或待删比例过大：保留记录，只把相册标成异常，等用户确认。
-                    unreadableLinkedAlbums.add(row.id)
-                    logger.warn('关联相册本轮跳过清理', { albumId: row.id })
-                    continue
-                }
-                unreadableLinkedAlbums.delete(row.id)
-            } catch (error) {
-                logger.warn('关联相册清理失败', {
-                    albumId: row.id,
-                    error: error instanceof Error ? error.message : String(error),
-                })
-            }
-        }
-    }
-
-    /**
-     * 计算资产对应的文件绝对路径，并做越界校验。
-     *
-     * 逻辑相册的存储键是文件绝对路径，没有统一的媒体根可比：
-     * 这里改用文件所在目录作为「根」返回，主进程的符号链接校验仍然有效。
-     *
-     * @param rootPath 相册根目录
-     * @param kind 相册形态
-     * @param storageKey 存储键
-     * @returns 校验用根目录与文件绝对路径
-     * @throws {AppError} 相对路径越出媒体根时抛出
-     */
-    function resolveAssetFile(
-        rootPath: string,
-        kind: string,
-        storageKey: string,
-    ): { base: string; path: string } {
-        if (isLooseAlbum(kind, rootPath)) {
-            const filePath = resolve(storageKey)
-            return { base: dirname(filePath), path: filePath }
-        }
-        const base = albumMediaRootPath(rootPath, kind)
-        const filePath = resolve(base, storageKey)
-        // 相册包内相对路径不得越出媒体根。
-        if (!filePath.startsWith(`${base}${sep}`)) {
-            throw new AppError('NOT_FOUND', '媒体文件不存在')
-        }
-        return { base, path: filePath }
-    }
-
-    function albumMediaRootPath(rootPath: string, kind: string): string {
-        if (isLooseAlbum(kind, rootPath)) {
-            return ''
-        }
-        // 相册包与关联相册的媒体都直接位于相册文件夹里。
-        return linkedMediaRoot(rootPath)
-    }
-
-    /**
-     * 把分组资产行转换为资产摘要。
-     *
-     * @param row 分组资产行
-     * @returns 资产摘要
-     */
-    function toGroupSummary(row: {
-        albumId: string
-        seq: number
-        globalId: string
-        kind: string
-        width: number
-        height: number
-        size: number
-        takenAt: number | null
-        addedAt: number
-    }): {
-        id: string
-        albumId: string
-        seq: number
-        filename: string
-        kind: 'image' | 'video'
-        width: number
-        height: number
-        size: number
-        takenAt: number | null
-        addedAt: number | null
-        favorite: boolean
-        thumbUrl: string
-        thumbUrls: Partial<Record<number, string>>
-        originalUrl: string
-        previewUrl: string | null
-    } {
-        return {
-            id: row.globalId,
-            albumId: row.albumId,
-            seq: row.seq,
-            filename: '',
-            kind: row.kind === 'video' ? 'video' : 'image',
-            width: row.width,
-            height: row.height,
-            size: row.size,
-            takenAt: row.takenAt,
-            addedAt: row.addedAt,
-            favorite: false,
-            thumbUrl: buildMediaUrl(mediaSecret, row.albumId, row.seq, 'thumb'),
-            thumbUrls: buildThumbUrls(
-                mediaSecret,
-                row.albumId,
-                row.seq,
-                Math.max(row.width, row.height),
-            ),
-            originalUrl: buildMediaUrl(mediaSecret, row.albumId, row.seq, 'original'),
-            // 分组行不带文件名，无法判定是否 HEIC；查看器会按序号另取资产详情。
-            previewUrl: null,
-        }
-    }
-
-    /** 关联相册状态扫描节流：避免每次翻页对网络盘做多次 stat。 */
-    let lastLinkedSweepAt = 0
-    const linkedSweepIntervalMs = 30_000
-
-    /**
-     * 节流扫描关联相册的在线状态。
-     *
-     * @returns 无
-     */
-    async function sweepLinkedAlbumsThrottled(): Promise<void> {
-        const now = Date.now()
-        if (now - lastLinkedSweepAt < linkedSweepIntervalMs) {
-            return
-        }
-        lastLinkedSweepAt = now
-        await sweepLinkedAlbums()
+        logger.info('Linked album created', { albumId, root: target, dataDir })
+        return reader.readAlbumSummary(albumId)
     }
 
     /** 相册资产计数缓存：翻页时避免对全表 assets 反复做 GROUP BY。 */
@@ -860,7 +528,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 `SELECT a.seq, a.storage_key FROM assets a
                  WHERE a.album_id = ? AND a.deleted_at IS NULL
                    AND NOT EXISTS (
-                       SELECT 1 FROM thumb_cache t
+                       SELECT 1 FROM thumbs.thumb_index t
                        WHERE t.album_id = a.album_id AND t.asset_seq = a.seq
                          AND t.size = 256 AND t.state = 'ready'
                    )
@@ -1077,7 +745,10 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 link: 'tasks',
             })
         } catch (error) {
-            logger.warn('写入系统消息失败', error instanceof Error ? error.message : error)
+            logger.warn(
+                'Failed to write system message',
+                error instanceof Error ? error.message : error,
+            )
         }
     }
 
@@ -1097,15 +768,18 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         try {
             interrupted = taskCenter.list({ status: 'interrupted', limit: 100 }).items
         } catch (error) {
-            logger.warn('读取待恢复任务失败', error instanceof Error ? error.message : error)
+            logger.warn(
+                'Failed to read resumable tasks',
+                error instanceof Error ? error.message : error,
+            )
             return
         }
         for (const task of interrupted) {
             try {
                 launchExistingTask(task)
-                logger.info('已自动恢复任务', { taskId: task.id, type: task.type })
+                logger.info('Resumed task automatically', { taskId: task.id, type: task.type })
             } catch (error) {
-                logger.warn('自动恢复任务失败', {
+                logger.warn('Auto-resume failed', {
                     taskId: task.id,
                     type: task.type,
                     error: error instanceof Error ? error.message : String(error),
@@ -1162,7 +836,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 ? payload.sources.filter((item): item is string => typeof item === 'string')
                 : []
             const resumeOptions = {
-                onDuplicate: payload?.options?.onDuplicate === 'rename' ? 'rename' : 'skip',
+                onDuplicate: readDuplicateMode(payload?.options?.onDuplicate),
                 autoTagIds: Array.isArray(payload?.options?.autoTagIds)
                     ? payload.options.autoTagIds.filter(
                           (item): item is string => typeof item === 'string',
@@ -1268,12 +942,12 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                     mediaSecret,
                     options,
                     logger,
-                    readAlbumSummary,
+                    readAlbumSummary: reader.readAlbumSummary,
                     readAlbumCounts,
-                    linkedStatusOf,
+                    linkedStatusOf: reader.linkedStatusOf,
                     createLinkedAlbum,
                     backfillLooseThumbs,
-                    unreadableLinkedAlbums,
+                    unreadableLinkedAlbums: reader.unreadableAlbums,
                     decodeAlbumCursor,
                     escapeLike,
                 })
@@ -1298,7 +972,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                     videoTranscodeQueue,
                     resolveAssetFile,
                     readCachedTotal,
-                    sweepLinkedAlbumsThrottled,
+                    sweepLinkedAlbumsThrottled: reader.sweepLinkedAlbumsThrottled,
                     refreshAlbumCounts,
                     tagAssetsInBatch,
                     renameAssetsInBatch,
@@ -1321,7 +995,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 registerGroupRoutes(router, {
                     database,
                     options,
-                    toGroupSummary,
+                    toGroupSummary: (row) => toGroupSummary(row, mediaSecret),
                 })
             },
         }),
@@ -1379,7 +1053,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                     launchIndex,
                     launchAnalysis,
                     launchModelDownload,
-                    albumRootPathOf,
                     launchWarm,
                 })
             },
@@ -1499,11 +1172,22 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             }
         },
         builtins: builtinPluginHandles,
+        // 第三方插件默认禁用：安装入口必须由用户设置显式放行。
+        canInstallExternal: () => settingsStore.snapshot().externalPluginsEnabled,
     })
     await pluginManager.start()
+    // 能力审计：把每个外部插件实际获得的权限写进日志，便于用户核对授权范围。
+    for (const plugin of pluginManager.list().filter((item) => item.source !== 'builtin')) {
+        logger.info('External plugin capabilities', {
+            pluginId: plugin.id,
+            version: plugin.version,
+            enginePermissions: plugin.permissions.engine,
+            rendererPermissions: plugin.permissions.renderer,
+        })
+    }
     const unsubscribeExternalPlugins = settingsStore.subscribe((settings) => {
         void syncExternalPlugins(settings).catch((error: unknown) => {
-            logger.error('外部插件热切换失败', error)
+            logger.error('External plugin hot-swap failed', error)
         })
     })
 
@@ -1532,7 +1216,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         },
         close: () => {
             closing = true
-            syncService.stop()
             unsubscribeExternalPlugins()
             // 必须先停止任务再关库：取消信号会让导入/分析流水线在下一个检查点退出，
             // 避免回调在数据库关闭后继续写库导致异常或 WAL 未落盘。
@@ -1543,7 +1226,10 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                     }
                 }
             } catch (error) {
-                logger.warn('关闭前停止任务失败', error instanceof Error ? error.message : error)
+                logger.warn(
+                    'Failed to stop tasks before shutdown',
+                    error instanceof Error ? error.message : error,
+                )
             }
             // 冻结任务快照后再关库：后台流水线的收尾只会读快照，不会写已关闭的数据库。
             taskCenter.close()
@@ -1554,7 +1240,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             void analyzePool.close()
             closeAllAlbumDatabases()
             database.close()
-            logger.info('app.db 已关闭')
+            logger.info('app.db closed')
             void pluginHost.dispose()
         },
     }

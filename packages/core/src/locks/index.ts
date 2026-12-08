@@ -7,4 +7,9 @@ export {
     withAlbumLock,
 } from './locks'
 export type { AcquireLockInput, AlbumLock, CleanupLocksOptions } from './locks'
-export { acquireFileLock, cleanupStaleImportLocks, importLockPath } from './file-lock'
+export {
+    acquireFileLock,
+    albumWriteLockPath,
+    cleanupStaleWriteLocks,
+    withAlbumWriteLock,
+} from './file-lock'

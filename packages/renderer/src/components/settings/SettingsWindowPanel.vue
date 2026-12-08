@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '@picturex/contracts'
-import { PxSwitch } from '@picturex/ui'
+import { PxSwitch } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
@@ -44,7 +44,7 @@ const startMinimized = computed({
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.group.window')" :hint="t('settings.card.windowHint')">
+    <SettingsSection :title="t('settings.group.window')">
         <SettingsRow :label="t('settings.closeToTray')" :hint="t('settings.closeToTrayHint')">
             <PxSwitch v-model="closeToTray" :aria-label="t('settings.closeToTray')" />
         </SettingsRow>

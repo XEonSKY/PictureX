@@ -1,7 +1,7 @@
 /**
  * 导入选项的回归测试：预览统计、重复保留策略与自动标签。
  */
-import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -46,6 +46,22 @@ async function call(
         throw new Error('路由失败 ' + JSON.stringify(response.error))
     }
     return response.data
+}
+
+/**
+ * 调用引擎路由并返回原始响应，用于断言错误码。
+ *
+ * @param path 路由路径
+ * @param method 请求方法
+ * @param body 请求体
+ * @returns 原始响应
+ */
+async function callRaw(
+    path: string,
+    method: 'GET' | 'POST' | 'DELETE' = 'GET',
+    body?: unknown,
+): Promise<Awaited<ReturnType<Engine['handle']>>> {
+    return engine!.handle({ id: 'r', method, path, params: {}, query: {}, body })
 }
 
 /**
@@ -135,7 +151,7 @@ describe('导入预览与策略', () => {
         expect(after.duplicates).toBe(3)
     })
 
-    it('重复内容默认跳过，rename 时另存为新文件', async () => {
+    it('重复内容默认只留一份，共存时另存为新文件', async () => {
         const { albumId, sourceRoot } = await setup(2)
         await call('/imports', 'POST', { albumId, sourceRoot })
         const first = await waitImport(albumId)
@@ -149,7 +165,7 @@ describe('导入预览与策略', () => {
         await call('/imports', 'POST', {
             albumId,
             sourceRoot,
-            options: { onDuplicate: 'rename' },
+            options: { onDuplicate: 'coexist' },
         })
         const renamed = await waitImport(albumId)
         expect(renamed.result?.imported).toBe(2)
@@ -163,6 +179,161 @@ describe('导入预览与策略', () => {
         const names = page.items.map((item) => item.filename).sort()
         expect(names).toContain('img-0 (2).jpg')
         expect(names).toContain('img-1 (2).jpg')
+    })
+
+    it('自动模式同名冲突追加下划线，覆盖模式替换旧文件', async () => {
+        const { albumId, sourceRoot } = await setup(1)
+        const target = join(sourceRoot, 'img-0.jpg')
+
+        await call('/imports', 'POST', { albumId, sourceRoot })
+        const first = await waitImport(albumId)
+        expect(first.result?.imported).toBe(1)
+
+        // 同名但内容不同：自动模式不覆盖，改为 img-0_1.jpg。
+        writeFileSync(
+            target,
+            await sharp({
+                create: {
+                    width: 320,
+                    height: 240,
+                    channels: 3,
+                    background: { r: 200, g: 10, b: 10 },
+                },
+            })
+                .jpeg()
+                .toBuffer(),
+        )
+        await call('/imports', 'POST', { albumId, sourceRoot })
+        const renamed = await waitImport(albumId)
+        expect(renamed.result?.imported).toBe(1)
+
+        const afterAuto = (await call('/albums/' + albumId + '/assets?limit=20')) as {
+            items: { filename: string }[]
+            total: number
+        }
+        expect(afterAuto.total).toBe(2)
+        expect(afterAuto.items.map((item) => item.filename).sort()).toEqual([
+            'img-0.jpg',
+            'img-0_1.jpg',
+        ])
+
+        // 覆盖模式：旧 img-0.jpg 进回收站，新文件接管同名位置，总数不增加。
+        writeFileSync(
+            target,
+            await sharp({
+                create: {
+                    width: 320,
+                    height: 240,
+                    channels: 3,
+                    background: { r: 10, g: 10, b: 210 },
+                },
+            })
+                .jpeg()
+                .toBuffer(),
+        )
+        await call('/imports', 'POST', {
+            albumId,
+            sourceRoot,
+            options: { onDuplicate: 'overwrite' },
+        })
+        const overwritten = await waitImport(albumId)
+        expect(overwritten.result?.imported).toBe(1)
+
+        const afterOverwrite = (await call('/albums/' + albumId + '/assets?limit=20')) as {
+            items: { filename: string }[]
+            total: number
+        }
+        expect(afterOverwrite.total).toBe(2)
+        expect(afterOverwrite.items.map((item) => item.filename).sort()).toEqual([
+            'img-0.jpg',
+            'img-0_1.jpg',
+        ])
+
+        const trash = (await call('/albums/' + albumId + '/assets?trash=true&limit=20')) as {
+            items: { filename: string }[]
+            total: number
+        }
+        expect(trash.total).toBe(1)
+        expect(trash.items[0]?.filename).toBe('img-0.jpg')
+    })
+
+    it('单个文件可作为预览与导入源', async () => {
+        const { albumId, sourceRoot } = await setup(2)
+        const single = join(sourceRoot, 'img-0.jpg')
+
+        const preview = (await call('/imports/preview', 'POST', {
+            albumId,
+            sourceRoot: single,
+        })) as { total: number; duplicates: number | null }
+        expect(preview.total).toBe(1)
+        expect(preview.duplicates).toBe(0)
+
+        await call('/imports', 'POST', { albumId, sourceRoot: single })
+        const task = await waitImport(albumId)
+        expect(task.result?.imported).toBe(1)
+        const page = (await call('/albums/' + albumId + '/assets?limit=20')) as {
+            items: { filename: string }[]
+            total: number
+        }
+        expect(page.total).toBe(1)
+        expect(page.items[0]?.filename).toBe('img-0.jpg')
+    })
+
+    it('混合目录与文件按源一起扫描', async () => {
+        const { albumId, sourceRoot } = await setup(1)
+        const extra = join(root as string, 'extra.png')
+        await sharp({ create: { width: 48, height: 48, channels: 3, background: '#909090' } })
+            .png()
+            .toFile(extra)
+
+        const preview = (await call('/imports/preview', 'POST', {
+            albumId,
+            sourceRoot,
+            sources: [extra],
+        })) as { total: number }
+        expect(preview.total).toBe(2)
+
+        await call('/imports', 'POST', { albumId, sourceRoot, sources: [extra] })
+        const task = await waitImport(albumId)
+        expect(task.result?.imported).toBe(2)
+        const page = (await call('/albums/' + albumId + '/assets?limit=20')) as {
+            items: { filename: string }[]
+        }
+        expect(page.items.map((item) => item.filename).sort()).toEqual(
+            ['extra.png', 'img-0.jpg'].sort(),
+        )
+    })
+
+    it('空源、非媒体文件与不存在的路径返回明确错误', async () => {
+        const { albumId } = await setup(1)
+        const empty = join(root as string, 'empty')
+        mkdirSync(empty, { recursive: true })
+        const text = join(root as string, 'note.txt')
+        writeFileSync(text, 'not media')
+
+        for (const source of [empty, text, join(root as string, 'missing')]) {
+            const preview = await callRaw('/imports/preview', 'POST', {
+                albumId,
+                sourceRoot: source,
+            })
+            expect(preview.ok).toBe(false)
+            if (!preview.ok) {
+                expect(preview.error.code).toBe('BAD_REQUEST')
+            }
+        }
+        // 非媒体文件与不存在的路径在路由层立即拒绝。
+        for (const source of [text, join(root as string, 'missing')]) {
+            const started = await callRaw('/imports', 'POST', { albumId, sourceRoot: source })
+            expect(started.ok).toBe(false)
+            if (!started.ok) {
+                expect(started.error.code).toBe('BAD_REQUEST')
+            }
+        }
+        // 空目录在任务启动后扫描不到媒体，任务以失败收尾。
+        const started = await callRaw('/imports', 'POST', { albumId, sourceRoot: empty })
+        expect(started.ok).toBe(true)
+        const failed = await waitImport(albumId)
+        expect(failed.status).toBe('failed')
     })
 
     it('导入成功后追加自动标签', async () => {

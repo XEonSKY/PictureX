@@ -237,8 +237,8 @@ describe('插件依赖与生命周期', () => {
         const appDir = await writePlugin(sourceRoot, { id: 'app', dependsOn: ['dep'] }, noopCode)
         const { manager, active } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: depDir })
-        await manager.install({ source: 'directory', path: appDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: depDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: appDir })
 
         await expect(manager.setEnabled('app', true)).rejects.toThrow('依赖插件 dep 未启用')
         expect(active.has('app')).toBe(false)
@@ -255,8 +255,8 @@ describe('插件依赖与生命周期', () => {
         const appDir = await writePlugin(sourceRoot, { id: 'child', dependsOn: ['base'] }, noopCode)
         const { manager } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: depDir })
-        await manager.install({ source: 'directory', path: appDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: depDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: appDir })
         await manager.setEnabled('base', true)
         await manager.setEnabled('child', true)
 
@@ -282,7 +282,7 @@ describe('插件依赖与生命周期', () => {
         )
         const { manager, router } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: boomDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: boomDir })
 
         const summary = await manager.setEnabled('boom', true)
 
@@ -320,8 +320,8 @@ describe('插件依赖与生命周期', () => {
         )
         const { manager } = createManager(dataDir)
         await manager.start()
-        await manager.install({ source: 'directory', path: deniedDir })
-        await manager.install({ source: 'directory', path: allowedDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: deniedDir })
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: allowedDir })
 
         const denied = await manager.setEnabled('denied', true)
         expect(denied.status).toBe('failed')

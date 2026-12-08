@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { KeybindingOverrides } from '@picturex/contracts'
-import { PxIcon, PxIconButton } from '@picturex/ui'
+import { PxIcon, PxIconButton } from '@xeonsky/app-ui'
 import { hasMessage, t } from '../../lib/i18n'
 import { keybindingLabel } from '../../lib/keybindings'
 import { buildViewerHelp } from '../../lib/viewer/help'

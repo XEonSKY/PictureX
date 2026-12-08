@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSyn
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import type { AppDatabase } from '@picturex/core/db'
-import { isNetworkPath } from '../utils/network-path'
+import { albumProbeDir } from './layout'
 
 /** 相册能力。 */
 export interface AlbumCapabilities {
@@ -21,7 +21,7 @@ export interface AlbumCapabilities {
     /** 探测往返延迟，毫秒 */
     readonly latencyMs: number
     /** IO 画像 */
-    readonly ioProfile: 'local-ssd' | 'local-hdd' | 'network' | 'readonly'
+    readonly ioProfile: 'local-ssd' | 'local-hdd' | 'readonly'
 }
 
 /** 相册状态。 */
@@ -63,7 +63,7 @@ export function probeAlbumCapabilities(
             ioProfile: 'readonly',
         }
     }
-    const probeDir = join(dataDir, 'metadata', '.probe')
+    const probeDir = albumProbeDir(dataDir)
     const token = randomBytes(4).toString('hex')
     let writable = false
     let appendable = false
@@ -93,9 +93,7 @@ export function probeAlbumCapabilities(
     }
 
     const latencyMs = Math.max(0, Math.round(performance.now() - started))
-    const ioProfile =
-        options.ioProfile ??
-        (!writable ? 'readonly' : isNetworkPath(root) ? 'network' : 'local-ssd')
+    const ioProfile = options.ioProfile ?? (!writable ? 'readonly' : 'local-ssd')
 
     return {
         writable,

@@ -10,14 +10,18 @@ import type {
     PixivConnectionMode,
     PixivConnectionTest,
     PixivDownloadBody,
-    PixivDownloadResult,
     PixivExportResult,
     PixivFeedKind,
     PixivIllustDetail,
     PixivImageBody,
     PixivImageResult,
     PixivMe,
+    PixivCommentPage,
     PixivOnlineWorkPage,
+    PixivRankingMode,
+    PixivSpotlightPage,
+    PixivSearchSort,
+    PixivSearchTarget,
     PixivStatus,
     PixivTagDetail,
     PixivTagPage,
@@ -49,6 +53,7 @@ import {
     listPixivFollowersRoute,
     listPixivFollowingRoute,
     listPixivTagWorksRoute,
+    listPixivRelatedRoute,
     listPixivTagsRoute,
     listPixivWorksRoute,
     loginPixivCodeRoute,
@@ -59,6 +64,15 @@ import {
     refreshPixivAuthorRoute,
     refreshPixivTagRoute,
     searchPixivWorksRoute,
+    suggestPixivSearchRoute,
+    listPixivCommentsRoute,
+    addPixivCommentRoute,
+    listPixivBookmarkTagsRoute,
+    listPixivRelatedUsersRoute,
+    searchPixivUsersRoute,
+    listPixivRecommendedUsersRoute,
+    listPixivSpotlightRoute,
+    listPixivTrendingTagsRoute,
     setPixivBookmarkRoute,
     setPixivBookmarksRoute,
     setPixivConnectionRoute,
@@ -324,6 +338,8 @@ export function listPixivWorks(options: ListPixivWorksOptions = {}): Promise<Pix
  */
 export function listMyPixivBookmarks(options: {
     restrict: 'public' | 'private'
+    /** 收藏标签筛选；省略表示全部 */
+    tag?: string
     cursor?: string
     limit?: number
 }): Promise<PixivOnlineWorkPage> {
@@ -331,10 +347,22 @@ export function listMyPixivBookmarks(options: {
         createRequest('GET', listMyBookmarksRoute.path, {
             query: {
                 restrict: options.restrict,
+                ...(options.tag ? { tag: options.tag } : {}),
                 ...(options.cursor ? { cursor: options.cursor } : {}),
                 ...(options.limit ? { limit: String(options.limit) } : {}),
             },
         }),
+    )
+}
+
+/**
+ * 读取当前账号的收藏标签，用于收藏页签的筛选条。
+ *
+ * @returns 标签名与收藏数
+ */
+export function listPixivBookmarkTags(): Promise<{ items: { name: string; count: number }[] }> {
+    return requestData<{ items: { name: string; count: number }[] }>(
+        createRequest('GET', listPixivBookmarkTagsRoute.path),
     )
 }
 
@@ -531,20 +559,21 @@ export function getPixivIllust(illustId: string): Promise<PixivIllustDetail> {
  */
 export function listPixivFeed(
     kind: PixivFeedKind,
-    options: PixivOnlineOptions = {},
+    options: PixivOnlineOptions & { mode?: PixivRankingMode; date?: string } = {},
 ): Promise<PixivOnlineWorkPage> {
     const query = buildQueryObject({
         kind,
+        mode: options.mode ?? 'day',
         limit: options.limit ?? 30,
         cursor: options.cursor,
+        date: options.date,
     })
     return requestData<PixivOnlineWorkPage>(
         createRequest('GET', listPixivFeedRoute.path, { query }),
     )
 }
 
-/** 在线搜索排序：新到旧、热门或相关度。 */
-export type PixivSearchSort = 'new' | 'popular' | 'related'
+export type { PixivSearchSort, PixivSearchTarget } from '@picturex/contracts'
 
 /** 在线搜索参数。 */
 export interface SearchPixivWorksOptions {
@@ -552,6 +581,8 @@ export interface SearchPixivWorksOptions {
     word: string
     /** 排序方式，缺省按新到旧 */
     sort?: PixivSearchSort
+    /** 搜索对象，缺省部分匹配标签 */
+    target?: PixivSearchTarget
     /** 单批数量，契约上限 60 */
     limit?: number
     /** 上游分页游标 */
@@ -572,11 +603,39 @@ export function searchPixivWorks(options: SearchPixivWorksOptions): Promise<Pixi
         // 搜索词前后空白没有语义，先裁掉再发，避免上游按带空格的字面量搜索。
         word: options.word.trim(),
         sort: options.sort ?? 'new',
+        target: options.target ?? 'tags',
         limit: options.limit ?? 30,
         cursor: options.cursor,
     })
     return requestData<PixivOnlineWorkPage>(
         createRequest('GET', searchPixivWorksRoute.path, { query }),
+    )
+}
+
+/**
+ * 读取搜索联想词。
+ *
+ * @param word 输入中的关键词
+ * @returns 候选词列表
+ */
+export function suggestPixivSearch(word: string): Promise<{ words: string[] }> {
+    return requestData<{ words: string[] }>(
+        createRequest('GET', suggestPixivSearchRoute.path, {
+            query: buildQueryObject({ word: word.trim() }),
+        }),
+    )
+}
+
+/**
+ * 读取插画热门标签。
+ *
+ * @returns 标签原文与译名
+ */
+export function listPixivTrendingTags(): Promise<{
+    items: { tag: string; translatedName: string }[]
+}> {
+    return requestData<{ items: { tag: string; translatedName: string }[] }>(
+        createRequest('GET', listPixivTrendingTagsRoute.path),
     )
 }
 
@@ -747,13 +806,140 @@ export function listPixivTagOnlineWorks(
 }
 
 /**
+ * 读取与指定作品相关的插画分页。
+ *
+ * 相关作品由上游推荐，需要登录；未登录时错误原样抛给调用方。
+ *
+ * @param illustId 作品号
+ * @param options 上游偏移游标与单批数量
+ * @returns 在线作品分页
+ */
+export function listPixivRelated(
+    illustId: string,
+    options: PixivOnlineOptions = {},
+): Promise<PixivOnlineWorkPage> {
+    const query = buildQueryObject({ limit: options.limit ?? 30, cursor: options.cursor })
+    return requestData<PixivOnlineWorkPage>(
+        createRequest('GET', buildPath(listPixivRelatedRoute, { illustId }), { query }),
+    )
+}
+
+/**
  * 批量下载作品到相册或文件夹。
  *
  * @param body 作品号列表、目标位置与两个开关
- * @returns 下载统计
+ * @returns 任务 ID
  */
-export function downloadPixivWorks(body: PixivDownloadBody): Promise<PixivDownloadResult> {
-    return requestData<PixivDownloadResult>(
+export function downloadPixivWorks(body: PixivDownloadBody): Promise<{ taskId: string }> {
+    return requestData<{ taskId: string }>(
         createRequest('POST', downloadPixivWorksRoute.path, { body: { ...body } }),
     )
+}
+
+/**
+ * 读取作品评论分页。
+ *
+ * @param illustId 作品号
+ * @param options 上游偏移游标与单批数量
+ * @returns 评论分页
+ */
+export function listPixivComments(
+    illustId: string,
+    options: PixivOnlineOptions = {},
+): Promise<PixivCommentPage> {
+    const query = buildQueryObject({ limit: options.limit ?? 20, cursor: options.cursor })
+    return requestData<PixivCommentPage>(
+        createRequest('GET', buildPath(listPixivCommentsRoute, { illustId }), { query }),
+    )
+}
+
+/**
+ * 发表评论或回复。
+ *
+ * @param illustId 作品号
+ * @param comment 评论正文
+ * @param parentCommentId 回复的父评论号；顶层评论省略
+ * @returns 新评论 ID 与时间
+ */
+export function addPixivComment(
+    illustId: string,
+    comment: string,
+    parentCommentId?: string,
+): Promise<{ id: string; created: string }> {
+    return requestData<{ id: string; created: string }>(
+        createRequest('POST', buildPath(addPixivCommentRoute, { illustId }), {
+            body: {
+                comment,
+                ...(parentCommentId === undefined ? {} : { parentCommentId }),
+            },
+        }),
+    )
+}
+
+/**
+ * 读取推荐画师分页。
+ *
+ * @param options 上游偏移游标与单批数量
+ * @returns 用户分页
+ */
+export function listPixivRecommendedUsers(
+    options: PixivOnlineOptions = {},
+): Promise<PixivUserPage> {
+    const query = buildQueryObject({ limit: options.limit ?? 20, cursor: options.cursor })
+    return requestData<PixivUserPage>(
+        createRequest('GET', listPixivRecommendedUsersRoute.path, { query }),
+    )
+}
+
+/**
+ * 读取官方特辑分页。
+ *
+ * @param options 上游偏移游标与单批数量
+ * @returns 特辑分页
+ */
+export function listPixivSpotlight(options: PixivOnlineOptions = {}): Promise<PixivSpotlightPage> {
+    const query = buildQueryObject({ limit: options.limit ?? 12, cursor: options.cursor })
+    return requestData<PixivSpotlightPage>(
+        createRequest('GET', listPixivSpotlightRoute.path, { query }),
+    )
+}
+
+/**
+ * 读取相关画师分页。
+ *
+ * @param userId 种子画师 ID
+ * @param options 上游偏移游标与单批数量
+ * @returns 用户分页
+ */
+export function listPixivRelatedUsers(
+    userId: string,
+    options: PixivOnlineOptions = {},
+): Promise<PixivUserPage> {
+    const query = buildQueryObject({
+        userId,
+        limit: options.limit ?? 20,
+        cursor: options.cursor,
+    })
+    return requestData<PixivUserPage>(
+        createRequest('GET', listPixivRelatedUsersRoute.path, { query }),
+    )
+}
+
+/**
+ * 搜索画师分页。
+ *
+ * @param word 搜索词
+ * @param options 上游偏移游标与单批数量
+ * @returns 用户分页
+ */
+export function searchPixivUsers(
+    word: string,
+    options: PixivOnlineOptions = {},
+): Promise<PixivUserPage> {
+    const query = buildQueryObject({
+        word: word.trim(),
+        limit: options.limit ?? 20,
+        cursor: options.cursor,
+    })
+    return requestData<PixivUserPage>(createRequest('GET', searchPixivUsersRoute.path, { query }))
 }

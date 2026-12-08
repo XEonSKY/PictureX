@@ -41,6 +41,8 @@ type MenuMessageKey =
     | 'update.later'
     | 'update.install'
     | 'update.error'
+    | 'update.unsigned.detail'
+    | 'update.openReleases'
 
 /** 中文文案。 */
 const zhMessages: Record<MenuMessageKey, string> = {
@@ -75,6 +77,9 @@ const zhMessages: Record<MenuMessageKey, string> = {
     'update.later': '稍后',
     'update.install': '立即重启安装',
     'update.error': '检查更新失败',
+    'update.unsigned.detail':
+        '当前版本未配置代码签名，不再自动下载。请前往 GitHub Releases 手动下载并安装。',
+    'update.openReleases': '打开发布页',
 }
 
 /** 英文文案。 */
@@ -110,6 +115,9 @@ const enMessages: Record<MenuMessageKey, string> = {
     'update.later': 'Later',
     'update.install': 'Restart and Install',
     'update.error': 'Update check failed',
+    'update.unsigned.detail':
+        'This build is not code-signed, so the update is not downloaded automatically. Download and install it manually from GitHub Releases.',
+    'update.openReleases': 'Open releases',
 }
 
 /** 当前生效的语言；主进程启动时按配置初始化。 */

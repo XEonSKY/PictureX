@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PixivWork, PixivWorkTag } from '@picturex/contracts'
-import { PxButton, PxEmpty, PxIcon, PxIconButton, PxInput, PxTag } from '@picturex/ui'
+import { PxButton, PxEmpty, PxIcon, PxIconButton, PxInput, PxTag } from '@xeonsky/app-ui'
 import ViewerDetailSection from '@picturex/renderer/components/viewer/ViewerDetailSection.vue'
 import {
     getAssetPixiv,

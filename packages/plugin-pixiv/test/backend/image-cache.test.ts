@@ -1,15 +1,9 @@
-import {
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    rmSync,
-    utimesSync,
-    writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import sharp from 'sharp'
+import { pixivDataDir } from '../../src/backend/paths.ts'
 import type { PixivImageEvent } from '@picturex/contracts'
 import {
     PIXIV_IMAGE_PARTITION_QUOTA_BYTES,
@@ -45,8 +39,28 @@ function createDataDir(): string {
  * @param status 状态码
  * @returns 响应
  */
-function imageResponse(body: string, contentType = 'image/jpeg', status = 200): Response {
+function imageResponse(body: string | Buffer, contentType = 'image/jpeg', status = 200): Response {
     return new Response(body, { status, headers: { 'content-type': contentType } })
+}
+
+/**
+ * 生成一张真实 PNG；头像/封面会经 sharp 重新编码，假字节无法通过解码。
+ *
+ * @param width 宽度
+ * @param height 高度
+ * @returns PNG 字节
+ */
+async function realImage(width = 160, height = 120): Promise<Buffer> {
+    return sharp({
+        create: {
+            width,
+            height,
+            channels: 3,
+            background: { r: 100, g: 120, b: 140 },
+        },
+    })
+        .png()
+        .toBuffer()
 }
 
 /**
@@ -93,18 +107,13 @@ describe('pixiv 图片缓存命中与未命中', () => {
         const first = await cache.ensure({ partition: 'thumb', url, scope: 'grid-1' })
         expect(first.hit).toBe(false)
         expect(first.partition).toBe('thumb')
+        // 无法解码的上游字节按原样入 pack，扩展名沿用上游类型。
         expect(first.ext).toBe('jpg')
         expect(first.bytes).toBe('image-bytes'.length)
         expect(first.cacheKey).toBe(pixivImageCacheKey(url))
-        expect(first.path).toBe(
-            join(dataDir, 'cache', 'pixiv', 'thumb', `${pixivImageCacheKey(url)}.jpg`),
-        )
+        expect(first.path).toBe(join(pixivDataDir(dataDir), 'thumbs', 'medium.pack'))
         expect(existsSync(first.path)).toBe(true)
-        expect(
-            readdirSync(join(dataDir, 'cache', 'pixiv', 'thumb')).some((name) =>
-                name.endsWith('.tmp'),
-            ),
-        ).toBe(false)
+        expect(first.urlKey).toBe('thumb/' + pixivImageCacheKey(url))
 
         const second = await cache.ensure({ partition: 'thumb', url, scope: 'grid-1' })
         expect(second.hit).toBe(true)
@@ -112,9 +121,10 @@ describe('pixiv 图片缓存命中与未命中', () => {
         expect(calls).toHaveLength(1)
     })
 
-    it('四个分区各自落盘互不干扰', async () => {
+    it('四个分区各自落盘互不干扰：头像/封面进 profile pack', async () => {
         const dataDir = createDataDir()
-        const { fetchImpl } = countingFetch(() => imageResponse('x'))
+        const png = await realImage()
+        const { fetchImpl } = countingFetch(() => imageResponse(png, 'image/png'))
         const cache = createPixivImageCache({ dataDir, fetchImpl })
 
         for (const partition of ['thumb', 'avatar', 'cover', 'original'] as const) {
@@ -122,9 +132,17 @@ describe('pixiv 图片缓存命中与未命中', () => {
                 partition,
                 url: `https://i.pximg.net/${partition}.jpg`,
             })
-            expect(entry.path.startsWith(join(dataDir, 'cache', 'pixiv', partition))).toBe(true)
+            const root =
+                partition === 'avatar' || partition === 'cover'
+                    ? join(pixivDataDir(dataDir), 'profile')
+                    : join(pixivDataDir(dataDir), partition === 'original' ? 'original' : 'thumbs')
+            expect(entry.path.startsWith(root)).toBe(true)
+            if (partition === 'avatar' || partition === 'cover') {
+                expect(entry.ext).toBe('webp')
+            }
+            expect(entry.urlKey.startsWith(`${partition}/`)).toBe(true)
         }
-        expect(cache.stats().map((item) => item.entries)).toEqual([1, 1, 1, 1])
+        expect(cache.stats().map((item) => item.entries)).toEqual([1, 0, 1, 1, 1])
     })
 
     it('probe 只查本地，onlyCached 未命中直接报错且不发请求', async () => {
@@ -145,12 +163,39 @@ describe('pixiv 图片缓存命中与未命中', () => {
         const { fetchImpl } = countingFetch(() => imageResponse('payload', 'image/png'))
         const cache = createPixivImageCache({ dataDir, fetchImpl })
         const entry = await cache.ensure({
-            partition: 'cover',
-            url: 'https://i.pximg.net/cover.png',
+            partition: 'thumb',
+            url: 'https://i.pximg.net/thumb.png',
         })
 
         expect(entry.ext).toBe('png')
         expect((await cache.read(entry)).toString()).toBe('payload')
+    })
+
+    it('头像与封面重新编码为 WebP 并从 pack 读回', async () => {
+        const dataDir = createDataDir()
+        const png = await realImage(640, 360)
+        const { fetchImpl } = countingFetch(() => imageResponse(png, 'image/png'))
+        const cache = createPixivImageCache({ dataDir, fetchImpl })
+
+        const avatar = await cache.ensure({
+            partition: 'avatar',
+            url: 'https://i.pximg.net/avatar.png',
+        })
+        expect(avatar.ext).toBe('webp')
+        expect(avatar.width).toBe(128)
+        expect(avatar.height).toBe(128)
+        expect((await cache.read(avatar)).subarray(0, 4).toString('ascii')).toBe('RIFF')
+
+        // pack 被删后 probe 不能再报命中，否则签名地址会直接 404。
+        rmSync(avatar.path, { force: true })
+        expect(cache.probe('avatar', 'https://i.pximg.net/avatar.png')).toBeNull()
+
+        const cover = await cache.ensure({
+            partition: 'cover',
+            url: 'https://i.pximg.net/cover.png',
+        })
+        expect(cover.ext).toBe('webp')
+        expect(Math.max(cover.width ?? 0, cover.height ?? 0)).toBe(512)
     })
 })
 
@@ -199,32 +244,38 @@ describe('pixiv 图片缓存白名单', () => {
 })
 
 describe('pixiv 图片缓存配额与淘汰', () => {
-    it('超配额按 LRU 淘汰最旧文件，且不淘汰刚写入的', async () => {
+    it('超配额按 LRU 淘汰最旧条目，且不淘汰刚写入的', async () => {
         const dataDir = createDataDir()
-        const { fetchImpl, calls } = countingFetch(() => imageResponse('1234567890'))
-        // 配额恰好够放两份（每份 10 字节）：第三份写入后必须挤掉最旧的一份。
+        const png = await realImage(200, 200)
+        const { fetchImpl } = countingFetch(() => imageResponse(png, 'image/png'))
+        // 先量出单张 WebP 的体积，再用「只够放一张」的配额验证淘汰。
+        const probeCache = createPixivImageCache({ dataDir, fetchImpl })
+        await probeCache.ensure({
+            partition: 'thumb',
+            url: 'https://i.pximg.net/sample.jpg',
+        })
+        // 配额取上游原始体积：足够下载单张，但容纳不下全部 WebP 条目，从而触发淘汰。
+        const quota = png.length
+        rmSync(join(pixivDataDir(dataDir), 'thumbs'), { recursive: true, force: true })
+
         const cache = createPixivImageCache({
             dataDir,
             fetchImpl,
-            partitionQuotaBytes: { thumb: 20 },
+            partitionQuotaBytes: { thumb: quota },
         })
+        for (let index = 0; index < 12; index += 1) {
+            await cache.ensure({
+                partition: 'thumb',
+                url: `https://i.pximg.net/${String(index)}.jpg`,
+            })
+        }
 
-        const first = await cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/1.jpg' })
-        // 把第一个文件改成很久没访问，它应当先被淘汰
-        const past = new Date(Date.now() - 60_000)
-        utimesSync(first.path, past, past)
-
-        const second = await cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/2.jpg' })
-        expect(existsSync(first.path)).toBe(true)
-        expect(existsSync(second.path)).toBe(true)
-        expect(cache.stats().find((item) => item.partition === 'thumb')?.bytes).toBe(20)
-
-        const third = await cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/3.jpg' })
-        expect(existsSync(first.path)).toBe(false)
-        expect(existsSync(second.path)).toBe(true)
-        expect(existsSync(third.path)).toBe(true)
-        expect(cache.stats().find((item) => item.partition === 'thumb')?.bytes).toBe(20)
-        expect(calls).toHaveLength(3)
+        const entries = cache.stats().find((item) => item.partition === 'thumb')?.entries ?? 0
+        expect(entries).toBeLessThan(12)
+        expect(entries).toBeGreaterThan(0)
+        // 最新一张必须保留，最旧的一张应被淘汰。
+        expect(cache.probe('thumb', 'https://i.pximg.net/11.jpg')).not.toBeNull()
+        expect(cache.probe('thumb', 'https://i.pximg.net/0.jpg')).toBeNull()
     })
 
     it('分区配额相互独立，淘汰一个分区不影响另一个', async () => {
@@ -271,25 +322,33 @@ describe('pixiv 图片缓存配额与淘汰', () => {
         expect(cache.stats().find((item) => item.partition === 'thumb')?.entries).toBe(0)
     })
 
-    it('enforceQuota 可手动把越界目录压回配额', () => {
+    it('enforceQuota 可手动把越界的 pack 压回配额', async () => {
         const dataDir = createDataDir()
-        const directory = join(dataDir, 'cache', 'pixiv', 'avatar')
-        const cache = createPixivImageCache({ dataDir, partitionQuotaBytes: { avatar: 20 } })
-        rmSync(directory, { recursive: true, force: true })
-        mkdirSync(directory, { recursive: true })
-        writeFileSync(join(directory, 'a.jpg'), '1234567890')
-        writeFileSync(join(directory, 'b.jpg'), '1234567890')
-        writeFileSync(join(directory, 'c.jpg'), '1234567890')
+        const png = await realImage(200, 200)
+        const { fetchImpl } = countingFetch(() => imageResponse(png, 'image/png'))
+        const cache = createPixivImageCache({ dataDir, fetchImpl })
+        for (const name of ['a', 'b', 'c']) {
+            await cache.ensure({ partition: 'thumb', url: `https://i.pximg.net/${name}.jpg` })
+        }
+        const before = cache.stats().find((item) => item.partition === 'thumb')?.bytes ?? 0
+        expect(before).toBeGreaterThan(0)
 
-        expect(cache.stats().find((item) => item.partition === 'avatar')?.bytes).toBe(30)
-        expect(cache.enforceQuota()).toBe(1)
-        expect(cache.stats().find((item) => item.partition === 'avatar')?.bytes).toBe(20)
+        const tight = createPixivImageCache({
+            dataDir,
+            fetchImpl,
+            partitionQuotaBytes: { thumb: Math.floor(before / 2) },
+        })
+        expect(tight.enforceQuota()).toBeGreaterThan(0)
+        expect(
+            tight.stats().find((item) => item.partition === 'thumb')?.bytes ?? 0,
+        ).toBeLessThanOrEqual(Math.floor(before / 2))
     })
 
     it('导出四个分区各自的默认配额常量', () => {
         expect(Object.keys(PIXIV_IMAGE_PARTITION_QUOTA_BYTES).sort()).toEqual([
             'avatar',
             'cover',
+            'large',
             'original',
             'thumb',
         ])
@@ -305,9 +364,10 @@ describe('pixiv 图片缓存配额与淘汰', () => {
         const target = await cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/t.jpg' })
         const other = await cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/o.jpg' })
 
-        expect(cache.remove('thumb', 'https://i.pximg.net/t.jpg')).toBe(5)
-        expect(existsSync(target.path)).toBe(false)
+        expect(cache.remove('thumb', 'https://i.pximg.net/t.jpg')).toBe(target.bytes)
+        expect(cache.probe('thumb', 'https://i.pximg.net/t.jpg')).toBeNull()
         // 同分区其它图必须留下：刷新单张不应清空整档缓存。
+        expect(cache.probe('thumb', 'https://i.pximg.net/o.jpg')).not.toBeNull()
         expect(existsSync(other.path)).toBe(true)
         // 未缓存时返回 0，不抛错。
         expect(cache.remove('thumb', 'https://i.pximg.net/none.jpg')).toBe(0)
@@ -315,15 +375,17 @@ describe('pixiv 图片缓存配额与淘汰', () => {
 
     it('clear 按分区整目录删除', async () => {
         const dataDir = createDataDir()
-        const { fetchImpl } = countingFetch(() => imageResponse('12345'))
+        const png = await realImage()
+        const { fetchImpl } = countingFetch(() => imageResponse(png, 'image/png'))
         const cache = createPixivImageCache({ dataDir, fetchImpl })
-        const thumb = await cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/t.jpg' })
+        await cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/t.jpg' })
         const avatar = await cache.ensure({ partition: 'avatar', url: 'https://i.pximg.net/a.jpg' })
 
-        expect(cache.clear(['thumb'])).toBe(5)
-        expect(existsSync(thumb.path)).toBe(false)
+        expect(cache.clear(['thumb'])).toBeGreaterThan(0)
+        expect(cache.probe('thumb', 'https://i.pximg.net/t.jpg')).toBeNull()
         expect(existsSync(avatar.path)).toBe(true)
         expect(cache.stats().find((item) => item.partition === 'thumb')?.entries).toBe(0)
+        expect(cache.stats().find((item) => item.partition === 'avatar')?.entries).toBe(1)
     })
 })
 
@@ -340,20 +402,22 @@ describe('pixiv 图片缓存事件相位', () => {
         const url = 'https://i.pximg.net/e.jpg'
         await cache.ensure({ partition: 'thumb', url, scope: 'grid-1' })
 
-        expect(events.map((event) => event.phase)).toEqual([
-            'queued',
-            'resolving',
-            'fetching',
-            'decoding',
-            'done',
-        ])
+        // fetching 会随字节进度多次出现；阶段顺序仍按首次跃迁收敛。
+        const phases = events.map((event) => event.phase)
+        expect(phases.filter((phase, index) => index === 0 || phase !== phases[index - 1])).toEqual(
+            ['queued', 'resolving', 'fetching', 'decoding', 'done'],
+        )
+        expect(phases.filter((phase) => phase === 'fetching').length).toBeGreaterThan(1)
+        expect(
+            events.some((event) => event.phase === 'fetching' && (event.bytesReceived ?? 0) > 0),
+        ).toBe(true)
         for (const event of events) {
             expect(event.type).toBe('pixiv.image')
             expect(event.scope).toBe('grid-1')
             expect(event.cacheKey).toBe(pixivImageCacheKey(url))
             expect(typeof event.at).toBe('number')
         }
-        expect(events.map((event) => event.seq)).toEqual([1, 2, 3, 4, 5])
+        expect(events.map((event) => event.seq)).toEqual(events.map((_, index) => index + 1))
         expect(events[0]?.progress).toBeNull()
         expect(events.at(-1)?.progress).toBe(1)
     })
@@ -393,6 +457,30 @@ describe('pixiv 图片缓存事件相位', () => {
         expect(last?.error).toContain('HTTP 500')
         expect(last?.error).not.toContain('SECRET')
         expect(events.map((event) => event.phase)).not.toContain('done')
+    })
+
+    it('下载超时按分区给出中文说明', async () => {
+        const dataDir = createDataDir()
+        const events: PixivImageEvent[] = []
+        const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+        const cache = createPixivImageCache({
+            dataDir,
+            fetchImpl: (async () => {
+                throw timeout
+            }) as unknown as typeof fetch,
+            events: (event) => events.push(event),
+        })
+
+        await expect(
+            cache.ensure({ partition: 'thumb', url: 'https://i.pximg.net/t.jpg' }),
+        ).rejects.toThrow('下载超时（10 秒）')
+        expect(events.at(-1)?.error).toBe('下载超时（10 秒）')
+
+        await expect(
+            cache.ensure({ partition: 'original', url: 'https://i.pximg.net/o.png?token=SECRET' }),
+        ).rejects.toThrow('下载超时（120 秒）')
+        expect(events.at(-1)?.error).toBe('下载超时（120 秒）')
+        expect(events.at(-1)?.error).not.toContain('SECRET')
     })
 
     it('单张超配额时只发 failed，不回源', async () => {

@@ -9,7 +9,7 @@ import {
     session,
     shell,
 } from 'electron'
-import { windowIpcChannels, windowIpcPayloads } from '@picturex/contracts'
+import { buildProxyUrl, windowIpcChannels, windowIpcPayloads } from '@picturex/contracts'
 import type { NetworkSettings } from '@picturex/contracts'
 import { verifyFileUrl } from '@picturex/contracts/signing'
 import { copyFile, writeFile } from 'node:fs/promises'
@@ -66,7 +66,7 @@ export function applySessionProxy(settings: NetworkSettings): void {
         void session.defaultSession.setProxy({ mode: 'system' })
         return
     }
-    const proxy = settings.proxyUrl.trim()
+    const proxy = buildProxyUrl(settings)
     if (proxy.length === 0) {
         void session.defaultSession.setProxy({ mode: 'system' })
         return

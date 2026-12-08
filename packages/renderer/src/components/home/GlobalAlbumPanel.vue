@@ -24,8 +24,8 @@ import {
     PxTabs,
     PxTag,
     PxToolbar,
-} from '@picturex/ui'
-import type { PxTabItem } from '@picturex/ui'
+} from '@xeonsky/app-ui'
+import type { PxTabItem } from '@xeonsky/app-ui'
 import AssetBrowser from '../asset-view/AssetBrowser.vue'
 import AssetViewSwitch from '../AssetViewSwitch.vue'
 import BatchActionBar from '../BatchActionBar.vue'
@@ -858,7 +858,12 @@ onBeforeUnmount(() => {
 
 <template>
     <section class="library" :class="`library--${tab}`">
-        <PxPageHeader variant="fixed" size="compact" :title="t('library.title')">
+        <PxPageHeader
+            variant="fixed"
+            size="compact"
+            :wrap="tab === 'tags'"
+            :title="t('library.title')"
+        >
             <template #leading>
                 <PxIconButton
                     class="library__back"
@@ -1115,41 +1120,12 @@ onBeforeUnmount(() => {
 
 /* 返回键：透明无边框，只留符号。 */
 .library__back {
-    border: 0 !important;
-    background: transparent !important;
+    border: 0;
+    background: transparent;
 }
 
-/* 窄屏：标题与工具按钮压成一行；页签给最小宽度并居中。 */
+/* 窄屏：页头布局收进 PxPageHeader 的紧凑变体，这里只保留工具栏的显隐与换行。 */
 @media (max-width: 599px) {
-    .library :deep(.px-page-header) {
-        flex-wrap: nowrap;
-        align-items: center;
-        gap: var(--px-space-8);
-    }
-
-    /* 标题吃掉剩余宽度：leading 与动作区固定，标题用 flex-grow 从 0 撑开。 */
-    .library :deep(.px-page-header .px-page-titles) {
-        width: 0;
-        flex: 1 1 0%;
-        min-width: 0;
-    }
-
-    .library :deep(.px-page-header .px-page-title) {
-        font-size: var(--px-font-size-22);
-    }
-
-    .library :deep(.px-page-header .px-page-subtitle) {
-        display: none;
-    }
-
-    .library :deep(.px-page-header .px-page-actions) {
-        width: auto;
-        max-width: 62%;
-        flex: 0 0 auto;
-        flex-wrap: nowrap;
-        overflow: hidden;
-    }
-
     /* 媒体页没有标签工具栏：让出宽度给标题，三个图标按钮保持一行。 */
     .library--assets .library__header-tools {
         display: none;
@@ -1161,18 +1137,8 @@ onBeforeUnmount(() => {
     }
 
     /* 标签页的搜索/排序工具条独占一行，不参与页头挤压。 */
-    .library--tags .px-page-header {
-        flex-wrap: wrap;
-    }
-
     .library--tags .library__header-tools {
         flex: 1 1 100%;
-    }
-
-    .library__tabs :deep(.px-tabs__item) {
-        min-width: 72px;
-        justify-content: center;
-        text-align: center;
     }
 }
 
@@ -1234,23 +1200,23 @@ onBeforeUnmount(() => {
 .library__tab {
     height: auto;
     padding: var(--px-space-8) var(--px-space-12);
-    border: 0 !important;
-    border-radius: 0 !important;
-    border-block-end: 2px solid transparent !important;
-    background: transparent !important;
+    border: 0;
+    border-radius: 0;
+    border-block-end: 2px solid transparent;
+    background: transparent;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-14);
 }
 
 .library__tab:hover {
-    background: transparent !important;
-    color: var(--px-color-text-1) !important;
+    background: transparent;
+    color: var(--px-color-text-1);
 }
 
 .library__tab--active,
 .library__tab--active:hover {
-    border-block-end-color: var(--px-color-brand) !important;
-    color: var(--px-color-brand) !important;
+    border-block-end-color: var(--px-color-brand);
+    color: var(--px-color-brand);
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -1354,9 +1320,9 @@ onBeforeUnmount(() => {
 
 .library__tab:hover {
     /* AntdvNext hover rules are more specific; keep the native tab look. */
-    border: 0 !important;
-    background: color-mix(in srgb, var(--px-color-text-1) 6%, transparent) !important;
-    color: var(--px-color-text-1) !important;
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-text-1) 6%, transparent);
+    color: var(--px-color-text-1);
 }
 
 .library__tab--active {
@@ -1366,14 +1332,14 @@ onBeforeUnmount(() => {
 }
 
 .library__tab--active:hover {
-    border: 0 !important;
-    background: color-mix(in srgb, var(--px-color-brand) 12%, transparent) !important;
-    color: var(--px-color-brand) !important;
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-brand) 12%, transparent);
+    color: var(--px-color-brand);
 }
 
 .library__tab:focus-visible {
-    outline: none !important;
-    box-shadow: var(--px-focus-ring) !important;
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .library__search {

@@ -29,7 +29,8 @@
             "@picturex/plugin-pixiv/*": ["./packages/plugin-pixiv/src/*"],
             "@picturex/plugin-viewer": ["./packages/plugin-viewer/src/index.ts"],
             "@picturex/plugin-viewer/*": ["./packages/plugin-viewer/src/*"],
-            "@picturex/ui": ["./packages/ui/src/index.ts"],
+            "@xeonsky/app-ui": ["./packages/app-ui/src/index.ts"],
+            "@xeonsky/app-shell": ["./packages/app-shell/src/index.ts"],
             "@picturex/renderer": ["./packages/renderer/src/index.ts"],
             "@picturex/renderer/*": ["./packages/renderer/src/*"]
         }

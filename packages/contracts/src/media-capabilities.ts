@@ -35,6 +35,31 @@ export const fileAssociationExtensions: readonly string[] = [
     ...previewableVideoExtensions,
 ]
 
+/**
+ * 导入引擎支持的媒体扩展名。
+ *
+ * 与 `packages/core` 的扫描器保持一致：预览能力还包含 SVG/ICO，
+ * 但导入管线不处理这两种格式，界面据此提前提示非媒体文件。
+ */
+export const importableMediaExtensions: readonly string[] = [
+    'jpg',
+    'jpeg',
+    'png',
+    'webp',
+    'gif',
+    'bmp',
+    'avif',
+    'heic',
+    'heif',
+    'mp4',
+    'mov',
+    'webm',
+    'mkv',
+]
+
+/** 导入媒体扩展名集合，判断热路径用。 */
+const importableSet = new Set(importableMediaExtensions)
+
 /** 图片扩展名集合，判断热路径用。 */
 const imageSet = new Set(previewableImageExtensions)
 
@@ -76,4 +101,31 @@ export function previewableMediaKind(extension: string): 'image' | 'video' | nul
  */
 export function isPreviewableExtension(extension: string): boolean {
     return previewableMediaKind(extension) !== null
+}
+
+/**
+ * 判断扩展名是否可被导入引擎接收。
+ *
+ * @param extension 扩展名，可带前导点
+ * @returns 是否可导入
+ */
+export function isImportableMediaExtension(extension: string): boolean {
+    return importableSet.has(normalizeExtension(extension))
+}
+
+/**
+ * 按扩展名判断导入媒体类型。
+ *
+ * @param extension 扩展名，可带前导点，大小写不敏感
+ * @returns 图片返回 image，视频返回 video，不支持返回 null
+ */
+export function importableMediaKind(extension: string): 'image' | 'video' | null {
+    const normalized = normalizeExtension(extension)
+    if (!importableSet.has(normalized)) {
+        return null
+    }
+    if (videoSet.has(normalized)) {
+        return 'video'
+    }
+    return 'image'
 }

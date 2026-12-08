@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { AlbumSummary } from '@picturex/contracts'
-import { PxButton, PxDialog, PxIcon } from '@picturex/ui'
+import { PxButton, PxDialog, PxIcon } from '@xeonsky/app-ui'
 import { removeAlbum } from '../../lib/engine'
 import { t } from '../../lib/i18n'
 import ExportDialog from '../ExportDialog.vue'

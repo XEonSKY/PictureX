@@ -1,4 +1,5 @@
 import { app, dialog, ipcMain } from 'electron'
+import { mainLogger } from '../lib/logger'
 import { windowIpcChannels, windowIpcPayloads } from '@picturex/contracts'
 import { constants as fsConstants, existsSync } from 'node:fs'
 import { access, mkdir, readdir, rename, rm } from 'node:fs/promises'
@@ -143,7 +144,8 @@ function hasCriticalSkippedPaths(skippedPaths: readonly string[]): boolean {
 /**
  * 把引擎数据目录迁移到新位置并重启应用。
  *
- * 只搬 `resolveEngineDataDir()` 指向的数据目录（`<文档>/XEonSKY/Picture` 或开发版 `.dev/data`），
+ * 只搬 `resolveEngineDataDir()` 指向的数据目录（正式版默认 `<文档>/XEonSKY/Picture X`，
+ * 旧版 `Picture` 会被原地接管并成为当前目录；开发版为 `.dev/data`），
  * Chromium 会话数据固定在 Electron userData 根目录，永远不参与迁移。
  * 同卷优先直接改名，跨卷退化为递归复制；只有数据落位后才写指针，
  * 指针写入失败时回滚已迁移的数据，旧目录保持原样。
@@ -191,11 +193,11 @@ async function migrateDataDirectory(context: MainIpcContext, targetDir: string):
             // 跨卷复制：数据目录里仍可能有被占用的日志与缓存文件，逐文件容错复制。
             const result = await copyDataTree({ source: currentDir, target })
             if (result.skipped.length > 0) {
-                console.warn(
+                mainLogger.warn(
                     `[data] 迁移跳过 ${String(result.skipped.length)} 个被占用的文件，可在重启后重新迁移`,
                 )
                 for (const relativePath of result.skipped.slice(0, 5)) {
-                    console.warn(`[data] 跳过：${relativePath}`)
+                    mainLogger.warn(`[data] 跳过：${relativePath}`)
                 }
             }
             // 索引或相册本体没复制过去时目标目录不可用，按失败处理并回滚。
@@ -212,7 +214,7 @@ async function migrateDataDirectory(context: MainIpcContext, targetDir: string):
         try {
             restoreDataLocation(userDataDir, previousLocation)
         } catch (restoreError) {
-            console.warn('[data] 数据目录指针恢复失败：', restoreError)
+            mainLogger.warn('[data] Failed to restore data directory pointer:', restoreError)
         }
         if (renamed) {
             await rename(target, currentDir).catch(() => undefined)

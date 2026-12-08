@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { PxIconButton, PxWindowGlyph } from '@picturex/ui'
+import { PxIconButton, PxWindowGlyph } from '@xeonsky/app-ui'
 import logoUrl from '../assets/logo.svg'
 import { t } from '../lib/i18n'
 
@@ -218,20 +218,20 @@ function onTitlebarDoubleClick(event: MouseEvent): void {
 
 .window-button:hover {
     /* AntdvNext hover rules are more specific; keep the native titlebar look. */
-    border: 0 !important;
-    background: color-mix(in srgb, var(--px-color-text-1) 8%, transparent) !important;
-    color: var(--px-color-text-1) !important;
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-text-1) 8%, transparent);
+    color: var(--px-color-text-1);
 }
 
 .window-button:focus-visible {
-    outline: none !important;
-    box-shadow: var(--px-focus-ring) !important;
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .window-button--close:hover {
-    border: 0 !important;
-    background: var(--px-color-danger) !important;
-    color: var(--px-color-text-on-accent) !important;
+    border: 0;
+    background: var(--px-color-danger);
+    color: var(--px-color-text-on-accent);
 }
 
 @media (max-width: 599px) {

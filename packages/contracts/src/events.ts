@@ -59,8 +59,33 @@ export interface PixivImageEvent extends EventBase {
     readonly phase: PixivImagePhase
     /** 0..1 的估算进度；queued 与 resolving 为 null，fetching 按长度估算，无长度时为 null */
     readonly progress: number | null
+    /** 已接收字节数；未知时省略 */
+    readonly bytesReceived?: number
+    /** 响应声明的总字节数；上游未声明时为 null */
+    readonly bytesTotal?: number | null
     /** 失败原因（已脱敏，禁止出现完整 URL 查询串与令牌） */
     readonly error?: string
+    /** 事件时间戳（毫秒） */
+    readonly at: number
+}
+
+/** Pixiv 数据域；刷新事件用它告诉渲染层该失效哪一块缓存。 */
+export type PixivRefreshScope = 'works' | 'authors' | 'tags' | 'profile' | 'all'
+
+/**
+ * Pixiv 本地数据变化事件。
+ *
+ * 相册解绑、缓存清理等后台动作不会经过任务进度，需要主动通知渲染层重读；
+ * 事件不带数据本体，只给作用域，渲染层按自己的资源缓存代次刷新。
+ */
+export interface PixivRefreshEvent extends EventBase {
+    readonly type: 'pixiv.refresh'
+    /** 需要失效的数据域 */
+    readonly scope: PixivRefreshScope
+    /** 触发变化的相册；与相册无关时为 null */
+    readonly albumId: string | null
+    /** 变化原因，便于调试 */
+    readonly reason: string
     /** 事件时间戳（毫秒） */
     readonly at: number
 }
@@ -91,6 +116,7 @@ export type EngineEvent =
     | TaskProgressEvent
     | TaskStatusEvent
     | PixivImageEvent
+    | PixivRefreshEvent
     | PluginsChangedEvent
     | EngineCrashedEvent
 

@@ -82,7 +82,7 @@ describe('缩略图预热与清理', () => {
         expect(first.queued).toBe(1)
         const row = db
             .prepare(
-                'SELECT state FROM thumb_cache WHERE album_id = ? AND asset_seq = 1 AND size = 128',
+                'SELECT state FROM thumbs.thumb_index WHERE album_id = ? AND asset_seq = 1 AND size = 128',
             )
             .get(albumId) as { state: string } | undefined
         expect(row?.state).toBe('ready')
@@ -110,7 +110,7 @@ describe('缩略图预热与清理', () => {
         const purged = await purgeAlbumThumbnails(db, root, albumId)
         expect(purged.removed).toBe(1)
         const count = db
-            .prepare('SELECT COUNT(*) AS count FROM thumb_cache WHERE album_id = ?')
+            .prepare('SELECT COUNT(*) AS count FROM thumbs.thumb_index WHERE album_id = ?')
             .get(albumId) as { count: number }
         expect(count.count).toBe(0)
     })
@@ -128,7 +128,7 @@ describe('缩略图预热与清理', () => {
         expect(high.queued).toBe(1)
         const row = db
             .prepare(
-                'SELECT state FROM thumb_cache WHERE album_id = ? AND asset_seq = 1 AND size = 1024',
+                'SELECT state FROM thumbs.thumb_index WHERE album_id = ? AND asset_seq = 1 AND size = 1024',
             )
             .get(albumId) as { state: string } | undefined
         expect(row?.state).toBe('ready')

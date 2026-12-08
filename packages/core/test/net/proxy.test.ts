@@ -7,7 +7,9 @@ const allModules = { models: true, pixiv: true, ai: true, updates: true }
 afterEach(() => {
     configureNetwork({
         proxyMode: 'none',
-        proxyUrl: '',
+        proxyProtocol: 'http',
+        proxyHost: '',
+        proxyPort: 10808,
         proxyScope: 'all',
         proxyModules: allModules,
     })
@@ -24,15 +26,27 @@ describe('代理地址脱敏', () => {
         expect(redactProxy('http://127.0.0.1:7890')).toBe('http://127.0.0.1:7890')
     })
 
-    it('describeProxy 不输出凭据', () => {
+    it('describeProxy 返回按三段组合的地址', () => {
         configureNetwork({
             proxyMode: 'global',
-            proxyUrl: 'socks5://alice:secret@10.0.0.2:1080',
+            proxyProtocol: 'https',
+            proxyHost: '127.0.0.1',
+            proxyPort: 10808,
             proxyScope: 'all',
             proxyModules: allModules,
         })
-        const text = describeProxy('pixiv')
-        expect(text).not.toContain('alice')
-        expect(text).not.toContain('secret')
+        expect(describeProxy('pixiv')).toBe('https://127.0.0.1:10808')
+    })
+
+    it('socks5 协议组合成 socks5:// 地址', () => {
+        configureNetwork({
+            proxyMode: 'global',
+            proxyProtocol: 'socks5',
+            proxyHost: '127.0.0.1',
+            proxyPort: 1080,
+            proxyScope: 'all',
+            proxyModules: allModules,
+        })
+        expect(describeProxy('pixiv')).toBe('socks5://127.0.0.1:1080')
     })
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxButton, PxIcon, PxPageHeader } from '@picturex/ui'
+import { PxButton, PxIcon, PxPageHeader } from '@xeonsky/app-ui'
 import { t } from '@picturex/renderer/lib/i18n'
 
 /**

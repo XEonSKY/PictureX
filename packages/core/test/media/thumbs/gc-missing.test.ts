@@ -63,7 +63,7 @@ function setup(): string {
     const entries = appendThumbs(path, [Buffer.from('thumb-a'), Buffer.from('thumb-b')])
     database
         .prepare(
-            `INSERT INTO thumb_cache (album_id, asset_seq, size, pack_id, offset, length, crc32,
+            `INSERT INTO thumbs.thumb_index (album_id, asset_seq, size, pack_id, offset, length, crc32,
                 fingerprint, state, bytes, last_access, updated_at)
              VALUES (?, 1, 256, 'pack-256.pack', ?, ?, ?, 'fp', 'pending', ?, 0, 1)`,
         )

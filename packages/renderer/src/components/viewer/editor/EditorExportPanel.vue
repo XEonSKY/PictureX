@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxPopover, PxSelect, PxSlider, PxSwitch } from '@picturex/ui'
+import { PxPopover, PxSelect, PxSlider, PxSwitch } from '@xeonsky/app-ui'
 import { t } from '../../../lib/i18n'
 import { GIF_EDGES } from './use-editor-shared'
 import type { EditorFormat } from './use-editor-shared'

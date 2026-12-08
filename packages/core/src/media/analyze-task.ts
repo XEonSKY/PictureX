@@ -5,12 +5,8 @@ import type { ComputePool } from '../jobs/compute-pool'
 import { isTerminalTaskStatus, type TaskCenter } from '../jobs/tasks'
 import type { AnalyzeAssetResult } from './analyze'
 import { saveLqip } from './lqip'
-import { flushAlbumThumbIndex, putAlbumThumb } from './thumbs/album-pack'
 import { putThumb } from './thumbs/cache'
 import { ensureThumbPackIndex } from './thumbs/integrity'
-
-/** 相册携带缩略图是否已告警，保证写入失败只提示一次，避免整册刷屏。 */
-let albumPackWarned = false
 
 /** 资产分析任务参数。 */
 export interface AnalyzeAssetsOptions {
@@ -73,7 +69,7 @@ const seqChunkSize = 500
  */
 const pendingCondition = `(
             NOT EXISTS (
-                SELECT 1 FROM thumb_cache t
+                SELECT 1 FROM thumbs.thumb_index t
                 WHERE t.album_id = assets.album_id AND t.asset_seq = assets.seq
                   AND t.size = 256 AND t.state = 'ready'
             )
@@ -139,48 +135,6 @@ function loadRows(database: AppDatabase, albumId: string, seqs?: readonly number
     return rows
 }
 
-/**
- * 记录一次相册携带缩略图写入失败。
- *
- * 相册根可能位于只读介质、网络盘或已被移走，写入失败不影响导入与分析结果，
- * 因此只降级为警告；进程内仅提示一次，避免整册导入时日志被刷屏。
- *
- * @param logger 日志实现
- * @param error 失败原因
- * @returns 无
- */
-function warnAlbumPackOnce(logger: AnalyzeAssetsOptions['logger'], error: unknown): void {
-    if (albumPackWarned) {
-        return
-    }
-    albumPackWarned = true
-    const detail = error instanceof Error ? error.message : '写入相册缩略图失败'
-    if (logger) {
-        logger.warn('写入相册携带缩略图失败', detail)
-        return
-    }
-    console.warn(`[media] 写入相册携带缩略图失败：${detail}`)
-}
-
-/**
- * 解析相册的缩略图随包写入根目录。
- *
- * 关联相册的用户目录里只允许有媒体文件，因此不写 `thumbs/tiny.pack`；
- * 相册根缺失或为空时同样跳过。
- *
- * @param database 应用数据库
- * @param albumId 相册 ID
- * @returns 相册根目录；不应写入相册包时为 null
- */
-export function resolveAlbumThumbRoot(database: AppDatabase, albumId: string): string | null {
-    const row = database.prepare('SELECT root_path, kind FROM albums WHERE id = ?').get(albumId) as
-        { root_path: string; kind: string } | undefined
-    if (!row || row.root_path.trim() === '' || row.kind === 'linked') {
-        return null
-    }
-    return row.root_path
-}
-
 /** 分析结果落库参数。 */
 export interface PersistAssetAnalysisOptions {
     /** 应用数据库 */
@@ -195,10 +149,6 @@ export interface PersistAssetAnalysisOptions {
     readonly path: string
     /** 分析结果 */
     readonly result: AnalyzeAssetResult
-    /** 相册根目录；未知时为 null，跳过相册携带 */
-    readonly albumRoot: string | null
-    /** 日志实现，仅用于记录相册携带缩略图的一次性写入失败 */
-    readonly logger?: AnalyzeAssetsOptions['logger']
 }
 
 /**
@@ -212,7 +162,7 @@ export interface PersistAssetAnalysisOptions {
  * @returns 无
  */
 export async function persistAssetAnalysis(options: PersistAssetAnalysisOptions): Promise<void> {
-    const { database, albumId, seq, result, albumRoot } = options
+    const { database, albumId, seq, result } = options
     if (result.thumb || result.thumbSmall) {
         let fingerprint: string
         try {
@@ -243,18 +193,6 @@ export async function persistAssetAnalysis(options: PersistAssetAnalysisOptions)
                 data: small,
                 fingerprint,
             })
-            if (albumRoot) {
-                try {
-                    putAlbumThumb({
-                        albumRoot,
-                        seq,
-                        data: small,
-                        fingerprint,
-                    })
-                } catch (error) {
-                    warnAlbumPackOnce(options.logger, error)
-                }
-            }
         }
     }
     if (result.phash) {
@@ -300,9 +238,6 @@ export async function analyzeAssets(options: AnalyzeAssetsOptions): Promise<Anal
     if (total === 0) {
         return { analyzed: 0, failed: 0, cancelled: false }
     }
-    // 相册根按任务解析一次并传给每条资产，避免每张图重复查 albums 表。
-    // 关联相册的用户目录里只允许有媒体文件：不写 thumbs/tiny.pack，缩略图只进本地缓存。
-    const albumRoot = resolveAlbumThumbRoot(options.database, options.albumId)
     // 流式模式下进度与总数由调用方汇总，这里只保留暂停与取消检查。
     const reportProgress = options.reportProgress !== false
     if (reportProgress && options.taskId) {
@@ -363,8 +298,6 @@ export async function analyzeAssets(options: AnalyzeAssetsOptions): Promise<Anal
                     seq: row.seq,
                     path,
                     result,
-                    albumRoot,
-                    ...(options.logger ? { logger: options.logger } : {}),
                 })
                 analyzed += 1
             } catch {
@@ -385,14 +318,6 @@ export async function analyzeAssets(options: AnalyzeAssetsOptions): Promise<Anal
     await Promise.all(
         Array.from({ length: Math.min(options.pool.concurrency, total) }, () => worker()),
     )
-    if (albumRoot) {
-        // 相册索引是批量合并写入的，任务收尾（含取消）时补一次刷盘。
-        try {
-            flushAlbumThumbIndex(albumRoot)
-        } catch (error) {
-            warnAlbumPackOnce(options.logger, error)
-        }
-    }
     if (isCancelled() || ended()) {
         cancelled = true
     }

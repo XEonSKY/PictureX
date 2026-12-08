@@ -288,6 +288,13 @@ export const pluginInstallBodySchema = z.object({
     source: pluginInstallSourceSchema,
     path: z.string().min(1).optional(),
     spec: z.string().min(1).optional(),
+    /**
+     * 是否已确认插件风险。
+     *
+     * 外部插件与宿主同进程运行，权限声明只描述能力、不构成沙箱，
+     * 因此安装接口要求调用方显式确认，避免脚本或误操作静默安装。
+     */
+    acknowledgeRisk: z.boolean().optional(),
 })
 
 /** 启用/禁用请求。 */

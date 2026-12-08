@@ -1,6 +1,7 @@
 import { renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AppDatabase } from '../../database'
+import { thumbsPrepare } from '../../database/thumbs'
 import { ensureThumbPackIndex, removeCorruptThumbPack } from './integrity'
 import { listThumbEntries, rewriteThumbPack, type ThumbEntry } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
@@ -61,7 +62,7 @@ function entryKey(entry: { offset: number; length: number; crc32: number }): str
 /**
  * 压缩单个尺寸的 pack 文件，丢弃没有索引引用的字节。
  *
- * 只保留 `thumb_cache` 中仍标记为 ready 的条目；重写采用临时文件 + 原子替换，
+ * 只保留 `thumb_index` 中仍标记为 ready 的条目；重写采用临时文件 + 原子替换，
  * 并在同一事务里更新偏移，避免并发读取读到半成品。
  *
  * @param database 应用数据库
@@ -86,14 +87,13 @@ export function compactThumbPack(
         return { bytes, removed: 0 }
     }
     const physical = listThumbEntries(path)
-    const rows = database
-        .prepare(
-            `SELECT rowid, offset, length, crc32 FROM thumb_cache
+    const rows = thumbsPrepare(
+        database,
+        `SELECT rowid, offset, length, crc32 FROM thumb_index
              WHERE size = ? AND state = 'ready' AND offset IS NOT NULL
                    AND length IS NOT NULL AND crc32 IS NOT NULL
              ORDER BY offset ASC`,
-        )
-        .all(size) as unknown as IndexRow[]
+    ).all(size) as unknown as IndexRow[]
 
     if (rows.length === 0) {
         // 索引里没有任何 ready 行但 pack 里有数据：说明索引先被打回了 pending，
@@ -128,14 +128,15 @@ export function compactThumbPack(
 
     // 阶段一：先把该档全部索引置为 pending。任一阶段崩溃时读取方得到 404 并触发重建，
     // 而不是拿旧 offset 去读新 pack 导致 CRC 全失败。
-    database.prepare("UPDATE thumb_cache SET state = 'pending' WHERE size = ?").run(size)
+    thumbsPrepare(database, "UPDATE thumb_index SET state = 'pending' WHERE size = ?").run(size)
 
     const temporary = `${path}.compact`
     const rewritten = rewriteThumbPack(path, temporary, keep)
     renameSync(temporary, path)
 
-    const update = database.prepare(
-        "UPDATE thumb_cache SET offset = ?, length = ?, crc32 = ?, state = 'ready' WHERE rowid = ?",
+    const update = thumbsPrepare(
+        database,
+        "UPDATE thumb_index SET offset = ?, length = ?, crc32 = ?, state = 'ready' WHERE rowid = ?",
     )
     database.transaction(() => {
         for (const [index, row] of keepRows.entries()) {

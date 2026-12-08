@@ -4,6 +4,19 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 
+/** 推理探测日志输出；引擎启动时注入，缺省静默。 */
+let inferenceWarn: (message: string) => void = () => {}
+
+/**
+ * 配置推理探测的日志输出。
+ *
+ * @param warn 警告输出函数
+ * @returns 无
+ */
+export function configureInferenceLogging(warn: (message: string) => void): void {
+    inferenceWarn = warn
+}
+
 /** 推理引擎标识。 */
 export type InferenceEngineId = 'auto' | 'cpu' | 'dml'
 
@@ -163,7 +176,7 @@ export function filterPhysicalGpus(names: readonly string[]): string[] {
     }
     if (excluded.length > 0 && !virtualGpuLogged) {
         virtualGpuLogged = true
-        console.warn('[ai] 已排除虚拟/软件显卡适配器：' + excluded.join('、'))
+        inferenceWarn('已排除虚拟/软件显卡适配器：' + excluded.join('、'))
     }
     return kept
 }

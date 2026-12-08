@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onMounted, ref } from 'vue'
 import type { AssetSummary } from '@picturex/contracts'
-import { PxButton, PxIcon } from '@picturex/ui'
+import { PxButton, PxIcon } from '@xeonsky/app-ui'
 import { listLibraryAssets } from '../../lib/engine'
 import { t } from '../../lib/i18n'
 import { pickThumbnailSize, pickThumbUrl, useDevicePixelRatio } from '../../lib/thumbnail-lod'

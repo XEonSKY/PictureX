@@ -4,9 +4,9 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
     acquireFileLock,
-    cleanupStaleImportLocks,
+    cleanupStaleWriteLocks,
     DEFAULT_STALE_LOCK_MS,
-    importLockPath,
+    albumWriteLockPath,
     isFileLockStale,
     readFileLockOwner,
     type FileLockOwner,
@@ -54,11 +54,11 @@ afterEach(() => {
 
 describe('文件锁', () => {
     it('正常获取并释放，锁文件写入持有者信息', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         const handle = await acquireFileLock(path, { now: 1000 })
 
         expect(existsSync(path)).toBe(true)
-        expect(readFileLockOwner(path)).toEqual({
+        expect(readFileLockOwner(path)).toMatchObject({
             pid: process.pid,
             hostname: hostname(),
             startedAt: 1000,
@@ -70,12 +70,12 @@ describe('文件锁', () => {
     })
 
     it('活跃锁会等待并在超时后报错', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         const first = await acquireFileLock(path, { now: 1000 })
 
         await expect(
             acquireFileLock(path, { now: 1000, timeoutMs: 30, retryMs: 5 }),
-        ).rejects.toThrow('获取导入锁超时')
+        ).rejects.toThrow('获取相册写入锁超时')
 
         first.release()
         const second = await acquireFileLock(path, { now: 2000 })
@@ -84,12 +84,12 @@ describe('文件锁', () => {
     })
 
     it('持有进程不存在时接管陈旧锁', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         writeLock(path, deadOwner())
 
         expect(isFileLockStale(path)).toBe(true)
         const handle = await acquireFileLock(path, { now: 5000 })
-        expect(readFileLockOwner(path)).toEqual({
+        expect(readFileLockOwner(path)).toMatchObject({
             pid: process.pid,
             hostname: hostname(),
             startedAt: 5000,
@@ -98,7 +98,7 @@ describe('文件锁', () => {
     })
 
     it('超过时间阈值时接管陈旧锁', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         const now = 10_000
         writeLock(path, {
             pid: process.pid,
@@ -113,7 +113,7 @@ describe('文件锁', () => {
     })
 
     it('心跳刷新持有时间且释放仍能删除锁文件', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         const handle = await acquireFileLock(path, { now: 1000 })
         const before = readFileLockOwner(path)?.startedAt ?? 0
 
@@ -129,7 +129,7 @@ describe('文件锁', () => {
     })
 
     it('心跳不覆盖他人持有的锁', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         const handle = await acquireFileLock(path, { now: 1000 })
         const foreign: FileLockOwner = { pid: 2147483647, hostname: hostname(), startedAt: 9999 }
         writeLock(path, foreign)
@@ -141,7 +141,7 @@ describe('文件锁', () => {
     })
 
     it('损坏锁文件按陈旧处理并可接管', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         mkdirSync(dirname(path), { recursive: true })
         writeFileSync(path, '{not-json')
 
@@ -154,19 +154,19 @@ describe('文件锁', () => {
     })
 
     it('异主机未超时的锁保持活跃', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         const now = 1000
         writeLock(path, { pid: 1, hostname: 'other-host', startedAt: now })
 
         expect(isFileLockStale(path, { now })).toBe(false)
         await expect(acquireFileLock(path, { now, timeoutMs: 30, retryMs: 5 })).rejects.toThrow(
-            '获取导入锁超时',
+            '获取相册写入锁超时',
         )
         expect(isFileLockStale(path, { now: now + DEFAULT_STALE_LOCK_MS })).toBe(true)
     })
 
     it('释放时不会删除已被替换的锁', async () => {
-        const path = join(createWorkDir(), 'metadata', 'import.lock')
+        const path = albumWriteLockPath(createWorkDir())
         const handle = await acquireFileLock(path)
         writeLock(path, deadOwner())
 
@@ -174,26 +174,26 @@ describe('文件锁', () => {
         expect(readFileLockOwner(path)?.pid).toBe(2147483647)
     })
 
-    it('启动清理只删除陈旧或损坏的导入锁', async () => {
+    it('启动清理只删除陈旧或损坏的写入锁', async () => {
         const root = createWorkDir()
         const staleRoot = join(root, 'stale')
         const corruptRoot = join(root, 'corrupt')
         const activeRoot = join(root, 'active')
-        writeLock(importLockPath(staleRoot), {
+        writeLock(albumWriteLockPath(staleRoot), {
             ...deadOwner(),
             startedAt: 1000,
         })
-        mkdirSync(dirname(importLockPath(corruptRoot)), { recursive: true })
-        writeFileSync(importLockPath(corruptRoot), 'broken')
-        writeLock(importLockPath(activeRoot), {
+        mkdirSync(dirname(albumWriteLockPath(corruptRoot)), { recursive: true })
+        writeFileSync(albumWriteLockPath(corruptRoot), 'broken')
+        writeLock(albumWriteLockPath(activeRoot), {
             pid: process.pid,
             hostname: hostname(),
             startedAt: Date.now(),
         })
 
-        expect(cleanupStaleImportLocks([staleRoot, corruptRoot, activeRoot])).toBe(2)
-        expect(existsSync(importLockPath(staleRoot))).toBe(false)
-        expect(existsSync(importLockPath(corruptRoot))).toBe(false)
-        expect(existsSync(importLockPath(activeRoot))).toBe(true)
+        expect(cleanupStaleWriteLocks([staleRoot, corruptRoot, activeRoot])).toBe(2)
+        expect(existsSync(albumWriteLockPath(staleRoot))).toBe(false)
+        expect(existsSync(albumWriteLockPath(corruptRoot))).toBe(false)
+        expect(existsSync(albumWriteLockPath(activeRoot))).toBe(true)
     })
 })

@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs'
+import { basename, extname } from 'node:path'
 import {
     AppError,
     listDirectoryRoute,
@@ -6,7 +8,7 @@ import {
     statPathRoute,
 } from '@picturex/contracts'
 import { type AppDatabase } from '@picturex/core/db'
-import { previewImport } from '@picturex/core/import'
+import { detectMedia, previewImport } from '@picturex/core/import'
 import { listDirectory, statPath } from '../fs'
 import { type TaskCenter } from '@picturex/core/jobs'
 import { type Router } from '@picturex/contracts'
@@ -24,8 +26,38 @@ export interface ImportRouteDeps {
         albumId: string,
         sourceRoot: string,
         sources?: readonly string[],
-        importOptions?: { onDuplicate?: 'skip' | 'rename'; autoTagIds?: readonly string[] },
+        importOptions?: {
+            onDuplicate?: 'auto' | 'overwrite' | 'skip' | 'coexist'
+            autoTagIds?: readonly string[]
+        },
     ) => void
+}
+
+/**
+ * 校验导入源：路径必须存在，单文件必须是受支持的媒体格式。
+ *
+ * 目录内容由扫描器处理；这里只把「路径写错」与「选中非媒体文件」提前变成明确错误。
+ *
+ * @param sourceRoot 主源
+ * @param sources 额外源
+ * @returns 无
+ * @throws {AppError} 源不存在或单文件不是媒体时抛出 BAD_REQUEST
+ */
+function assertImportSources(sourceRoot: string, sources: readonly string[]): void {
+    for (const source of [sourceRoot, ...sources]) {
+        let stats: ReturnType<typeof statSync>
+        try {
+            stats = statSync(source)
+        } catch {
+            throw new AppError('BAD_REQUEST', `导入源不存在：${source}`)
+        }
+        if (stats.isFile() && detectMedia(extname(source)) === null) {
+            throw new AppError('BAD_REQUEST', `不是受支持的媒体文件：${basename(source)}`)
+        }
+        if (!stats.isFile() && !stats.isDirectory()) {
+            throw new AppError('BAD_REQUEST', `导入源不是文件或目录：${source}`)
+        }
+    }
 }
 
 /**
@@ -54,6 +86,7 @@ export function registerImportRoutes(router: Router, deps: ImportRouteDeps): voi
         if (album.kind === 'linked') {
             throw new AppError('CONFLICT', '关联文件夹不支持导入，文件不会被写入源目录')
         }
+        assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [])
         return previewImport(
             database,
             ctx.body.albumId,
@@ -76,7 +109,8 @@ export function registerImportRoutes(router: Router, deps: ImportRouteDeps): voi
         if (!row.root_path) {
             throw new AppError('CONFLICT', '相册尚未绑定本地目录')
         }
-        const importOptions = ctx.body.options ?? { onDuplicate: 'skip' as const }
+        assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [])
+        const importOptions = ctx.body.options ?? { onDuplicate: 'auto' as const }
         const task = taskCenter.create({
             type: 'import',
             albumId: ctx.body.albumId,

@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { defaultEngineDataDir, looksLikeChromiumProfile } from '../../../src/main/lib/data-dirs.ts'
+import {
+    defaultEngineDataDir,
+    directoryHasEntries,
+    legacyEngineDataDirs,
+    looksLikeChromiumProfile,
+} from '../../../src/main/lib/data-dirs.ts'
 
 let root = ''
 
@@ -32,9 +37,9 @@ afterAll(async () => {
 })
 
 describe('defaultEngineDataDir', () => {
-    it('正式版使用文档下的 XEonSKY/Picture', () => {
+    it('正式版使用文档下的 XEonSKY/Picture X', () => {
         expect(defaultEngineDataDir('/home/docs', null)).toBe(
-            join('/home/docs', 'XEonSKY', 'Picture'),
+            join('/home/docs', 'XEonSKY', 'Picture X'),
         )
     })
 
@@ -44,8 +49,43 @@ describe('defaultEngineDataDir', () => {
 
     it('开发版仓库根为空时退回正式版规则', () => {
         expect(defaultEngineDataDir('/home/docs', '')).toBe(
-            join('/home/docs', 'XEonSKY', 'Picture'),
+            join('/home/docs', 'XEonSKY', 'Picture X'),
         )
+    })
+})
+
+describe('directoryHasEntries', () => {
+    it('不存在、空目录与有文件目录', async () => {
+        expect(directoryHasEntries(resolve(root, 'missing-dir'))).toBe(false)
+        await mkdir(resolve(root, 'empty-dir'), { recursive: true })
+        expect(directoryHasEntries(resolve(root, 'empty-dir'))).toBe(false)
+        await createPath('filled-dir/app.db')
+        expect(directoryHasEntries(resolve(root, 'filled-dir'))).toBe(true)
+    })
+})
+
+describe('legacyEngineDataDirs', () => {
+    it('优先返回旧版文档目录，并带上 userData 中含 app.db 的子目录', async () => {
+        const documents = resolve(root, 'legacy-documents')
+        const configDir = resolve(root, 'legacy-user-data')
+        await createPath('legacy-user-data/some-data/app.db')
+        await createPath('legacy-user-data/Cache/data_0')
+        const candidates = legacyEngineDataDirs(documents, configDir)
+        expect(candidates.slice(0, 2)).toEqual([
+            join(documents, 'XEonSKY', 'Picture'),
+            join(documents, 'XEonSKY', 'PictureX'),
+        ])
+        expect(candidates).toContain(join(configDir, 'some-data'))
+        expect(candidates).not.toContain(join(configDir, 'Cache'))
+    })
+
+    it('userData 根含 app.db 时也作为候选，否则不把浏览器目录当成数据目录', async () => {
+        const documents = resolve(root, 'legacy-documents-2')
+        const configDir = resolve(root, 'legacy-user-data-2')
+        await createPath('legacy-user-data-2/config.json')
+        expect(legacyEngineDataDirs(documents, configDir)).not.toContain(configDir)
+        await createPath('legacy-user-data-2/app.db')
+        expect(legacyEngineDataDirs(documents, configDir)).toContain(configDir)
     })
 })
 

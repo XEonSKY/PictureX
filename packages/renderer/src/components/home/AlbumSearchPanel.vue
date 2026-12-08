@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AssetSummary } from '@picturex/contracts'
-import { PxEmpty } from '@picturex/ui'
+import { PxEmpty } from '@xeonsky/app-ui'
 import { computed, ref } from 'vue'
 import type { AssetLayout } from '../../lib/asset-layout'
 import { t } from '../../lib/i18n'

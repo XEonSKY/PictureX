@@ -41,7 +41,7 @@
             }
         },
         {
-            "files": ["apps/web/src/**/*.{ts,vue}", "packages/ui/src/**/*.{ts,vue}"],
+            "files": ["apps/web/src/**/*.{ts,vue}", "packages/app-ui/src/**/*.{ts,vue}"],
             "env": {
                 "browser": true
             }

@@ -1,12 +1,13 @@
 {
     "name": "@picturex/desktop",
-    "version": "0.1.0",
+    "version": "0.2.0-beta.1",
     "private": true,
     "license": "Apache-2.0",
     "main": "../../dist/out/desktop/main/index.js",
     "dependencies": {
         "@huggingface/transformers": "^4.3.2",
         "@picturex/contracts": "workspace:*",
+        "@picturex/core": "workspace:*",
         "@picturex/engine": "workspace:*",
         "@picturex/plugin-pixiv": "workspace:*",
         "@picturex/plugin-viewer": "workspace:*",

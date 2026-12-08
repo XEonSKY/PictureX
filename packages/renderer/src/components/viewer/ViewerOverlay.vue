@@ -18,7 +18,7 @@ import { compareNeighborIndex, type ViewerCompareMode } from '../../lib/viewer/c
 import { useWindowFullscreen } from '../../lib/viewer/fullscreen'
 import { mapToImagePixel, type PixelProbeSample } from '../../lib/viewer/pixel-probe'
 import { naturalHeightOf, naturalWidthOf } from '../../lib/viewer/media-size'
-import { PxDialog, PxInput } from '@picturex/ui'
+import { PxDialog, PxInput } from '@xeonsky/app-ui'
 import PxContextMenu from '../PxContextMenu.vue'
 import ViewerInfoPanel from '../ViewerInfoPanel.vue'
 import ViewerTagPanel from '../ViewerTagPanel.vue'

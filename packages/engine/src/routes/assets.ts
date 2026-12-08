@@ -26,16 +26,15 @@ import { signFileUrl } from '@picturex/contracts/signing'
 import { buildMediaUrl, getAssetRow, isHeicFilename, toAssetSummary } from '../asset-rows'
 import { type AssetRow } from '../asset-rows'
 import { unbindAsset } from '@picturex/core/album/linked'
+import { resolveInsideRoot } from '@picturex/core/utils'
 import { emit } from '@picturex/core/hooks'
 import { type AppDatabase } from '@picturex/core/db'
 import { searchAlbumSemantics } from '../vector'
 import { findSimilarAssets, resolveSimilarReason } from '../vector/similar'
-import {
-    readAlbumThumbFallback,
-    readThumbForProtocol,
-    resolveThumbForProtocol,
-} from '@picturex/core/media/thumbs/read'
-import { purgeAlbumTrash } from '@picturex/core/media/trash'
+import { readThumbForProtocol, resolveThumbForProtocol } from '@picturex/core/media/thumbs/read'
+import { putThumb, type ThumbSize } from '@picturex/core/media/thumbs/cache'
+import { renderThumbnail } from '@picturex/core/media/image'
+import { deleteAssets, purgeAlbumTrash, restoreAssets } from '@picturex/core/media/trash'
 import { copyAssetToAlbum, rewriteAsset } from '@picturex/core/media/asset-write'
 import { getOrCreateMachineId } from '@picturex/core/id'
 import { resolveFfmpegPath } from '@picturex/core/media'
@@ -391,7 +390,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         return toAssetSummary(mediaSecret, row)
     })
 
-    router.delete(deleteAssetRoute, (ctx) => {
+    router.delete(deleteAssetRoute, async (ctx) => {
         const album = database
             .prepare('SELECT kind FROM albums WHERE id = ?')
             .get(ctx.params.albumId) as { kind: string } | undefined
@@ -409,35 +408,31 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             syncAlbumAsset(database, ctx.params.albumId, ctx.params.seq)
             return { albumId: ctx.params.albumId, seq: ctx.params.seq }
         }
-        const updated = database
-            .prepare(
-                `UPDATE assets SET deleted_at = ?
-                 WHERE album_id = ? AND seq = ? AND deleted_at IS NULL`,
-            )
-            .run(Date.now(), ctx.params.albumId, ctx.params.seq)
-        if (Number(updated.changes) === 0) {
+        const result = await deleteAssets({
+            database,
+            albumId: ctx.params.albumId,
+            seqs: [ctx.params.seq],
+        })
+        if (result.deleted === 0) {
             throw new AppError('NOT_FOUND', '资产不存在或已在回收站')
         }
-        syncAlbumAsset(database, ctx.params.albumId, ctx.params.seq)
         emit('asset.deleted', { albumId: ctx.params.albumId, seq: ctx.params.seq })
         return { albumId: ctx.params.albumId, seq: ctx.params.seq }
     })
 
-    router.post(restoreAssetRoute, (ctx) => {
-        const updated = database
-            .prepare(
-                `UPDATE assets SET deleted_at = NULL
-                 WHERE album_id = ? AND seq = ? AND deleted_at IS NOT NULL`,
-            )
-            .run(ctx.params.albumId, ctx.params.seq)
-        if (Number(updated.changes) === 0) {
+    router.post(restoreAssetRoute, async (ctx) => {
+        const result = await restoreAssets({
+            database,
+            albumId: ctx.params.albumId,
+            seqs: [ctx.params.seq],
+        })
+        if (result.restored === 0) {
             throw new AppError('NOT_FOUND', '回收站中没有该资产')
         }
         const row = getAssetRow(database, ctx.params.albumId, ctx.params.seq)
         if (!row) {
             throw new AppError('NOT_FOUND', '资产不存在')
         }
-        syncAlbumAsset(database, ctx.params.albumId, ctx.params.seq)
         emit('asset.restored', { albumId: ctx.params.albumId, seq: ctx.params.seq })
         return toAssetSummary(mediaSecret, row)
     })
@@ -581,7 +576,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         return { url: signFileUrl(mediaSecret, framePath, 6 * 60 * 60_000) }
     })
 
-    router.get(getAssetMediaRoute, (ctx) => {
+    router.get(getAssetMediaRoute, async (ctx) => {
         const row = database
             .prepare(
                 `SELECT assets.storage_key AS storage_key, assets.mime AS mime,
@@ -595,7 +590,12 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             throw new AppError('NOT_FOUND', '媒体文件不存在')
         }
         const { base, path: filePath } = resolveAssetFile(row.root_path, row.kind, row.storage_key)
-        return { root: base, path: filePath, mime: row.mime || 'application/octet-stream' }
+        // 再做一次真实路径校验：相册目录内的符号链接不能把读取引到媒体根之外。
+        const realPath = await resolveInsideRoot(base, filePath)
+        if (!realPath) {
+            throw new AppError('NOT_FOUND', '媒体文件不存在')
+        }
+        return { root: base, path: realPath, mime: row.mime || 'application/octet-stream' }
     })
 
     router.get(getAssetVideoRoute, async (ctx) => {
@@ -660,7 +660,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
              */
             const ext = filePath.slice(filePath.lastIndexOf('.') + 1).toLowerCase()
             if (chromiumPlayableContainers.has(ext)) {
-                logger.warn('视频探测不可用，按原文件直出', { filePath })
+                logger.warn('Video probe unavailable; serving original file', { filePath })
                 return {
                     playable: true,
                     mode: 'direct' as const,
@@ -735,28 +735,62 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         }
     })
 
-    router.get(getAssetThumbnailRoute, (ctx) => {
-        const cacheRoot = join(options.dataDir, 'cache')
-        /**
-         * 本地缓存完全未命中时，用相册根携带的 64 档兜底。
-         *
-         * 只在请求 64/256 时尝试：相册包里没有更高档位，把 64 档放大成
-         * 1024 以上只会显示成糊图，宁可由渲染层占位。
-         *
-         * @returns 相册回退结果；不可用时为 null
-         */
-        const readAlbumFallback = () => {
-            if (ctx.params.size !== 64 && ctx.params.size !== 256) {
-                return null
-            }
-            const albumRow = database
-                .prepare('SELECT root_path FROM albums WHERE id = ?')
-                .get(ctx.params.albumId) as { root_path: string } | undefined
-            if (!albumRow || albumRow.root_path.trim() === '') {
-                return null
-            }
-            return readAlbumThumbFallback(albumRow.root_path, ctx.params.seq)
+    /**
+     * 按需生成小档位缩略图。
+     *
+     * 只处理 64/256 两档图片资产：首屏网格缺图时直接渲染一次并写入 pack，
+     * 既不等后台预热，也不会回落到原图解码。失败按 404 处理。
+     *
+     * @param albumId 相册 ID
+     * @param seq 资产序号
+     * @param sizeParam 请求档位
+     * @returns 缩略图读取结果；无法生成时为 null
+     */
+    async function generateSmallThumb(albumId: string, seq: number, sizeParam: ThumbSize) {
+        if (sizeParam !== 64 && sizeParam !== 256) {
+            return null
         }
+        const size = sizeParam
+        const row = database
+            .prepare(
+                `SELECT assets.storage_key AS storage_key, assets.kind AS kind,
+                        assets.sha256 AS sha256, albums.root_path AS root_path,
+                        albums.kind AS album_kind
+                 FROM assets JOIN albums ON albums.id = assets.album_id
+                 WHERE assets.album_id = ? AND assets.seq = ? AND assets.deleted_at IS NULL`,
+            )
+            .get(albumId, seq) as
+            | {
+                  storage_key: string
+                  kind: string
+                  sha256: string | null
+                  root_path: string
+                  album_kind: string
+              }
+            | undefined
+        if (!row || row.kind !== 'image' || row.root_path.length === 0) {
+            return null
+        }
+        const cacheRoot = join(options.dataDir, 'cache')
+        try {
+            const file = resolveAssetFile(row.root_path, row.album_kind, row.storage_key)
+            const data = await renderThumbnail(file.path, size)
+            putThumb({
+                database,
+                cacheRoot,
+                albumId,
+                assetSeq: seq,
+                size,
+                data,
+                fingerprint: row.sha256 ?? `${String(size)}-${String(Date.now())}`,
+            })
+            return readThumbForProtocol(database, cacheRoot, albumId, seq, size)
+        } catch {
+            return null
+        }
+    }
+    router.get(getAssetThumbnailRoute, async (ctx) => {
+        const cacheRoot = join(options.dataDir, 'cache')
         if (ctx.query.meta === 'true') {
             const meta = resolveThumbForProtocol(
                 database,
@@ -766,15 +800,6 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                 ctx.params.size,
             )
             if (!meta) {
-                const album = readAlbumFallback()
-                if (album) {
-                    return {
-                        bytes: null,
-                        revision: album.revision,
-                        fallback: true,
-                        size: ctx.params.size,
-                    }
-                }
                 throw new AppError('NOT_FOUND', '缩略图尚未生成')
             }
             return {
@@ -784,7 +809,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                 size: meta.size,
             }
         }
-        const result = readThumbForProtocol(
+        let result = readThumbForProtocol(
             database,
             cacheRoot,
             ctx.params.albumId,
@@ -792,15 +817,14 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             ctx.params.size,
         )
         if (!result) {
-            const album = readAlbumFallback()
-            if (album) {
-                return {
-                    bytes: album.data,
-                    revision: album.revision,
-                    fallback: true,
-                    size: ctx.params.size,
-                }
-            }
+            // 小档位缺失时按需生成一次：首屏不必等预热任务，也不会回落到原图解码。
+            result = await generateSmallThumb(
+                ctx.params.albumId,
+                Number(ctx.params.seq),
+                ctx.params.size,
+            )
+        }
+        if (!result) {
             throw new AppError('NOT_FOUND', '缩略图尚未生成')
         }
         return {
@@ -905,7 +929,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         return { items, scores, reason }
     })
 
-    router.post(batchAssetsRoute, (ctx) => {
+    router.post(batchAssetsRoute, async (ctx) => {
         if (ctx.body.action === 'tag') {
             if (!ctx.body.mode) {
                 throw new AppError('BAD_REQUEST', '批量标签需要指定写入方式')
@@ -929,23 +953,37 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             syncAlbumAssets(database, ctx.params.albumId, ctx.body.seqs)
             return { affected }
         }
-        const placeholders = ctx.body.seqs.map(() => '?').join(', ')
-        const params: (string | number)[] = [ctx.params.albumId, ...ctx.body.seqs]
-        let sql: string
         if (ctx.body.action === 'delete') {
-            sql = `UPDATE assets SET deleted_at = ?
-                   WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})`
-            params.unshift(Date.now())
-        } else if (ctx.body.action === 'restore') {
-            sql = `UPDATE assets SET deleted_at = NULL
-                   WHERE album_id = ? AND deleted_at IS NOT NULL AND seq IN (${placeholders})`
-        } else {
-            const favorite = ctx.body.action === 'favorite' ? 1 : 0
-            sql = `UPDATE assets SET favorite = ?
-                   WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})`
-            params.unshift(favorite)
+            // 批量删除同样把媒体移入回收站，整批只取一次写入锁。
+            const deleted = await deleteAssets({
+                database,
+                albumId: ctx.params.albumId,
+                seqs: ctx.body.seqs,
+            })
+            for (const seq of ctx.body.seqs) {
+                emit('asset.deleted', { albumId: ctx.params.albumId, seq })
+            }
+            return { affected: deleted.deleted }
         }
-        const result = database.prepare(sql).run(...params)
+        if (ctx.body.action === 'restore') {
+            const restored = await restoreAssets({
+                database,
+                albumId: ctx.params.albumId,
+                seqs: ctx.body.seqs,
+            })
+            for (const seq of ctx.body.seqs) {
+                emit('asset.restored', { albumId: ctx.params.albumId, seq })
+            }
+            return { affected: restored.restored }
+        }
+        const placeholders = ctx.body.seqs.map(() => '?').join(', ')
+        const favorite = ctx.body.action === 'favorite' ? 1 : 0
+        const result = database
+            .prepare(
+                `UPDATE assets SET favorite = ?
+                 WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})`,
+            )
+            .run(favorite, ctx.params.albumId, ...ctx.body.seqs)
         syncAlbumAssets(database, ctx.params.albumId, ctx.body.seqs)
         if (ctx.body.action === 'favorite' || ctx.body.action === 'unfavorite') {
             for (const seq of ctx.body.seqs) {
@@ -955,14 +993,6 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                     field: 'favorite',
                     value: ctx.body.action === 'favorite',
                 })
-            }
-        } else if (ctx.body.action === 'delete') {
-            for (const seq of ctx.body.seqs) {
-                emit('asset.deleted', { albumId: ctx.params.albumId, seq })
-            }
-        } else if (ctx.body.action === 'restore') {
-            for (const seq of ctx.body.seqs) {
-                emit('asset.restored', { albumId: ctx.params.albumId, seq })
             }
         }
         return { affected: Number(result.changes) }

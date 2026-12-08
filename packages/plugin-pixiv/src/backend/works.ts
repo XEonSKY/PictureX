@@ -390,12 +390,6 @@ function mergeWorkStats(row: WorkBaseRow, stats: WorkStatsRow | undefined): Work
     }
 }
 
-/** 作者汇总最多覆盖的条目数；侧栏只看作品数头部，超出部分不进入聚合结果。 */
-const authorAggregateLimit = 2000
-
-/** 标签汇总最多覆盖的条目数；标签词表异常膨胀时用于兜住侧栏耗时。 */
-const tagAggregateLimit = 2000
-
 /** 标签推荐图的新鲜窗口：7 天内抓过的不再回源，与缺失标记同一口径。 */
 const TAG_COVER_FRESH_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -440,8 +434,6 @@ const authorAggregate = `WITH keyed AS (
            COUNT(*) AS works
     FROM ranked
     GROUP BY author_key
-    ORDER BY works DESC, author_key DESC
-    LIMIT ${String(authorAggregateLimit)}
 ), linked AS (
     SELECT owned.author_key AS user_id,
            COUNT(DISTINCT link.illust_id || ':' || link.page_index) AS local_pages,
@@ -459,7 +451,9 @@ SELECT base.user_id AS user_id, base.user_name AS user_name, base.works AS works
        profile.cover_local_key AS cover_local_key,
        profile.cover_url AS cover_url,
        profile.avatar_url AS avatar_url,
-       (SELECT cache.cache_key || '.' || cache.ext FROM pixiv_image_cache AS cache
+       (SELECT CASE WHEN cache.source = 'profile' THEN cache.cache_key
+                    ELSE cache.cache_key || '.' || cache.ext END
+        FROM pixiv_image_cache AS cache
         WHERE cache.partition = 'avatar' AND cache.url = profile.avatar_url
         LIMIT 1) AS avatar_local_key,
        COALESCE(profile.fetched_at, 0) AS profile_fetched_at,
@@ -478,28 +472,16 @@ LEFT JOIN pixiv_authors AS profile ON profile.user_id = base.user_id`
  * 译名与推荐图只取标签资料表，未补全时分别为空串与 null。
  *
  * @param search LIKE 模式；null 表示不按标签名筛选
- * @param withDetails 是否计算代表图与译名；计数查询传 false，跳过窗口排序
  * @returns 汇总 SQL
  */
-function buildTagAggregate(search: string | null, withDetails: boolean): string {
-    // 标签名筛选放进 base：上限 LIMIT 在筛选之后生效，避免稀有标签被上限截掉。
+function buildTagAggregate(search: string | null): string {
+    // 标签名筛选放进聚合 CTE 内部，先筛后分页；不再截断标签词表，稀有标签也能翻到。
     const filter = search === null ? '' : ` AND tag.value LIKE ? ESCAPE '\\'`
-    if (!withDetails) {
-        // 计数只要作品数：跳过代表图窗口与译名，省掉一次全量排序。
-        return `SELECT tag.value AS tag, COUNT(DISTINCT w.id) AS works
-    FROM pixiv_illusts AS w, json_each(w.tags_json) AS tag
-    WHERE tag.value <> ''${filter}
-    GROUP BY tag.value
-    ORDER BY works DESC, tag.value DESC
-    LIMIT ${String(tagAggregateLimit)}`
-    }
     return `${tagLocalCoverCte}, counts AS (
     SELECT tag.value AS tag, COUNT(DISTINCT w.id) AS works
     FROM pixiv_illusts AS w, json_each(w.tags_json) AS tag
     WHERE tag.value <> ''${filter}
     GROUP BY tag.value
-    ORDER BY works DESC, tag.value DESC
-    LIMIT ${String(tagAggregateLimit)}
 ), local_cover AS (
     SELECT tag AS tag, album_id AS cover_album_id, asset_seq AS cover_seq
     FROM tag_asset
@@ -520,7 +502,9 @@ SELECT counts.tag AS tag, counts.works AS works,
        local_cover.cover_album_id AS cover_album_id,
        local_cover.cover_seq AS cover_seq,
        profile.cover_local_key AS cover_local_key,
-       (SELECT cache.cache_key || '.' || cache.ext FROM pixiv_image_cache AS cache
+       (SELECT CASE WHEN cache.source = 'profile' THEN cache.cache_key
+                    ELSE cache.cache_key || '.' || cache.ext END
+        FROM pixiv_image_cache AS cache
         WHERE cache.partition = 'cover' AND cache.url = profile.cover_url
         LIMIT 1) AS cover_cache_key,
        profile.cover_url AS cover_url,
@@ -666,6 +650,19 @@ function authorCoverUrl(row: AuthorRow, view: PixivTagCoverOptions): string | nu
             return signed
         }
     }
+    return authorRemoteCoverUrl(row)
+}
+
+/**
+ * 计算作者封面的上游地址：资料封面 → 作品方形缩略图 → 头像。
+ *
+ * 这个地址永远不经本地签名，渲染层拿到后按 /pixiv/image 代理；
+ * 与 {@link authorCoverUrl} 成对返回，本地封面 404 时可以无缝回退。
+ *
+ * @param row 作者汇总行
+ * @returns 上游封面地址；都没有时为 null
+ */
+function authorRemoteCoverUrl(row: AuthorRow): string | null {
     if (row.cover_url !== null && row.cover_url.length > 0) {
         return row.cover_url
     }
@@ -917,15 +914,40 @@ export function readPixivWorkDetail(
     // 防御异常数据：页数上限 200，避免脏数据生成超大数组。
     const pages = Array.from({ length: Math.min(pageCount, 200) }, (_item, index) => {
         const link = byPage.get(index)
+        // 分页原图地址可能整体缺失（早期缓存或分组未下发）：按封面里的 _p0_
+        // 改写成 _p{i}_ 得到该页自己的方形/中等缩略图，不能拿第 1 页方图顶替所有页。
+        const remoteThumb = derivePixivPageThumbUrl(row.thumb_url, index)
         return {
             pageIndex: index + 1,
             seq: link ? link.asset_seq : null,
             albumId: link ? link.album_id : null,
             assetId: link?.global_id ?? null,
-            thumbUrl: pageUrls[index] ?? row.thumb_url,
+            thumbUrl: pageUrls[index] ?? remoteThumb,
+            remoteThumbUrl: remoteThumb,
         }
     })
     return { ...summary, pages }
+}
+
+/**
+ * 由作品封面地址推导某一页的上游缩略图地址。
+ *
+ * Pixiv 的方形/中等缩略图文件名带 _p0_（第 1 页）；第 N 页只需把它改成 _p{N}_。
+ * 地址里没有 _p0 段时原样返回，交给调用方按封面兜底，不做不可靠的猜测。
+ *
+ * @param thumbUrl 作品封面缩略图地址
+ * @param pageIndex 页序号，0 起
+ * @returns 该页缩略图地址；没有封面时为 null
+ */
+export function derivePixivPageThumbUrl(thumbUrl: string | null, pageIndex: number): string | null {
+    if (thumbUrl === null || thumbUrl.length === 0) {
+        return null
+    }
+    if (pageIndex <= 0) {
+        return thumbUrl
+    }
+    // 只替换第一处 _p0 段，且要求后面紧跟分隔符，避免误伤标题里的数字。
+    return thumbUrl.replace(/_p0(?=[._])/, '_p' + String(pageIndex))
 }
 
 /**
@@ -979,9 +1001,12 @@ function queryAuthors(
         .all(...params) as unknown as AuthorRow[]
     const page = limit === null ? rows : rows.slice(0, limit)
     const last = page.at(-1)
-    // 作者总数只看聚合口径（不带游标），与列表同一份聚合，避免口径漂移。
+    // 作者总数直接 COUNT(DISTINCT 作者键)，与聚合口径一致且不受分页影响。
     const totalRow = database
-        .prepare(`SELECT COUNT(*) AS total FROM (${authorAggregate}) AS authors`)
+        .prepare(
+            `SELECT COUNT(DISTINCT ${authorKeySql('')}) AS total
+             FROM pixiv_illusts WHERE user_name <> ''`,
+        )
         .get() as { total: number } | undefined
     return {
         total: totalRow?.total ?? 0,
@@ -999,6 +1024,7 @@ function queryAuthors(
             localPages: row.local_pages,
             assetCount: row.asset_count,
             coverThumbUrl: authorCoverUrl(row, view),
+            coverRemoteUrl: authorRemoteCoverUrl(row),
             complete: isAuthorComplete(row),
         })),
         nextCursor:
@@ -1024,7 +1050,7 @@ function queryTags(
     limit: number | null,
     view: PixivTagCoverOptions = {},
 ): PixivTagPage {
-    // 标签名筛选下沉到聚合 CTE 内部，先筛后限；这里只保留 keyset 条件。
+    // 标签名筛选下沉到聚合 CTE 内部，先筛后分页；这里只保留 keyset 条件。
     const pattern = query.search ? `%${escapeLike(query.search)}%` : null
     const conditions: string[] = []
     const params: (string | number)[] = pattern === null ? [] : [pattern]
@@ -1041,15 +1067,19 @@ function queryTags(
     const pagination = limit === null ? '' : `LIMIT ${String(limit + 1)}`
     const rows = database
         .prepare(
-            `SELECT * FROM (${buildTagAggregate(pattern, true)}) AS tags ${where}
+            `SELECT * FROM (${buildTagAggregate(pattern)}) AS tags ${where}
              ORDER BY works DESC, tag DESC ${pagination}`,
         )
         .all(...params) as unknown as TagRow[]
     const page = limit === null ? rows : rows.slice(0, limit)
     const last = page.at(-1)
-    // 标签总数只看聚合口径（不带游标），与列表同一份聚合。
+    // 标签总数直接 COUNT(DISTINCT 标签原文)，与聚合口径一致且不受分页影响。
     const totalRow = database
-        .prepare(`SELECT COUNT(*) AS total FROM (${buildTagAggregate(pattern, false)}) AS tags`)
+        .prepare(
+            `SELECT COUNT(DISTINCT tag.value) AS total
+             FROM pixiv_illusts AS w, json_each(w.tags_json) AS tag
+             WHERE tag.value <> ''${pattern === null ? '' : " AND tag.value LIKE ? ESCAPE '\\'"}`,
+        )
         .get(...(pattern === null ? [] : [pattern])) as { total: number } | undefined
     return {
         total: totalRow?.total ?? 0,

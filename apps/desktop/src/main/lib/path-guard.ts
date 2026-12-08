@@ -1,25 +1,7 @@
-import { realpath } from 'node:fs/promises'
-import { sep } from 'node:path'
-
 /**
- * 把目标路径解析为位于根目录内的真实路径，拒绝符号链接越界。
+ * 主进程路径守卫。
  *
- * @param root 根目录
- * @param target 目标路径
- * @returns 位于根内时返回真实路径；否则返回 null
+ * 真实路径校验只有一份实现，桌面与 Web 共用引擎侧的 `resolveInsideRoot`；
+ * 这里保留模块入口，避免协议层到处 import 引擎工具目录。
  */
-export async function resolveInsideRoot(root: string, target: string): Promise<string | null> {
-    try {
-        const rootReal = await realpath(root)
-        const targetReal = await realpath(target)
-        const lowerRoot = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal
-        const lowerTarget = process.platform === 'win32' ? targetReal.toLowerCase() : targetReal
-        const prefix = lowerRoot.endsWith(sep) ? lowerRoot : `${lowerRoot}${sep}`
-        if (lowerTarget !== lowerRoot && !lowerTarget.startsWith(prefix)) {
-            return null
-        }
-        return targetReal
-    } catch {
-        return null
-    }
-}
+export { resolveInsideRoot } from '@picturex/core/utils'

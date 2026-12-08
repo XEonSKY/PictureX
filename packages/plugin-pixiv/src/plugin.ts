@@ -21,8 +21,10 @@ import {
     pixivFetch,
 } from './backend/pixiv-connection'
 import { configurePixivLanguage } from './backend/headers'
+import { cleanupLegacyPixivData } from './backend/cache-db'
 import { clearPixivOnlineCache, configurePixivOnlineCache } from './backend/online-cache'
 import { registerPixivRoutes } from './routes/pixiv'
+import { cleanupUnlinkedAlbum } from './backend/unbind'
 import { pixivSchema } from './schema'
 
 /** 媒体签名有效期：7 天，与引擎媒体地址一致。 */
@@ -69,6 +71,8 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                 const settingsStore = getSettingsStore(dataDir)
                 configurePixivConnection(settingsStore.get('pixiv.connection'))
                 configurePixivLanguage(settingsStore.get('appearance.language'))
+                // 旧布局的图片与 JSON 缓存都能联网重建：升级时直接删除，不做迁移。
+                cleanupLegacyPixivData(dataDir)
                 configurePixivOnlineCache(dataDir)
                 logger.info(`Pixiv 请求代理：${describePixivRequestRoute()}`)
                 const unsubscribeSettings = settingsStore.subscribe((settings, changed) => {
@@ -94,6 +98,28 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                         pluginContext.emit(event)
                     },
                 })
+
+                /** 引擎事件序号；pixiv.refresh 与 pixiv.image 共用单调递增序。 */
+                let refreshEventSeq = 0
+
+                /**
+                 * 广播 Pixiv 本地数据变化，让渲染层重读对应列表。
+                 *
+                 * @param reason 变化原因
+                 * @param albumId 相关相册；与相册无关时为 null
+                 * @returns 无
+                 */
+                function emitPixivRefresh(reason: string, albumId: string | null): void {
+                    refreshEventSeq += 1
+                    pluginContext.emit({
+                        type: 'pixiv.refresh',
+                        seq: refreshEventSeq,
+                        scope: 'all',
+                        albumId,
+                        reason,
+                        at: Date.now(),
+                    })
+                }
 
                 /** 作者头像/标签推荐图的后台补图是否在途，避免重复起轮询。 */
                 let syncingProfileImages = false
@@ -493,14 +519,27 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                 const unregisterLibrary = registerTaskLauncher('pixiv-library-sync', relaunchTask)
                 ctx.effect(() => unregisterLibrary)
 
-                // 相册被删除或解除关联时清理插件自有表；引擎不再认识这些表。
+                // 相册被删除或解除关联时清理插件自有表与不再被引用的本地缓存；
+                // 引擎不认识这些表，插件必须自己兜住孤儿行。
                 const unsubscribeDeleted = on('album.deleted', ({ albumId }) => {
-                    database.prepare('DELETE FROM pixiv_links WHERE album_id = ?').run(albumId)
+                    const result = cleanupUnlinkedAlbum({
+                        database,
+                        cache: pixivImageCache,
+                        albumId,
+                    })
                     database.prepare('DELETE FROM pixiv_marks WHERE album_id = ?').run(albumId)
+                    logger.debug('Pixiv 相册删除清理完成', { albumId, ...result })
+                    emitPixivRefresh('album.deleted', albumId)
                 })
                 ctx.effect(() => unsubscribeDeleted)
                 const unsubscribeUnlinked = on('album.unlinked', ({ albumId }) => {
-                    database.prepare('DELETE FROM pixiv_links WHERE album_id = ?').run(albumId)
+                    const result = cleanupUnlinkedAlbum({
+                        database,
+                        cache: pixivImageCache,
+                        albumId,
+                    })
+                    logger.debug('Pixiv 相册解绑清理完成', { albumId, ...result })
+                    emitPixivRefresh('album.unlinked', albumId)
                 })
                 ctx.effect(() => unsubscribeUnlinked)
 

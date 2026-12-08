@@ -5,7 +5,7 @@
  * 开发模式由 Vite 以 middleware 方式挂进来，生产模式直接托管 `dist/out/web`。
  */
 import { randomBytes } from 'node:crypto'
-import { createReadStream, existsSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { createEngine } from '@picturex/engine'
@@ -13,7 +13,28 @@ import { createPixivEnginePlugin } from '@picturex/plugin-pixiv'
 import { verifyCacheUrl } from '@picturex/contracts/cache-url'
 import { verifyFileUrl } from '@picturex/contracts/file-url'
 import { verifyMediaUrl } from '@picturex/contracts/media-url'
+import { resolveInsideRoot } from '@picturex/core/utils'
+import {
+    parseProfileCacheKey,
+    profileImageMime,
+    profilePackDirFor,
+    readProfileImage,
+} from '@picturex/plugin-pixiv/backend/profile-pack'
+import { pixivCacheDir } from '@picturex/plugin-pixiv/backend/paths'
 import type { EngineEvent, RequestEnvelope } from '@picturex/contracts'
+import {
+    PayloadTooLargeError,
+    WEB_JSON_BODY_LIMIT,
+    WEB_TOKEN_HEADER,
+    accessTokenCookie,
+    isJsonContentType,
+    isTrustedRequestOrigin,
+    readBodyWithLimit,
+    resolveAccessToken,
+    securityHeaders,
+    tokenFromCookie,
+    tokensMatch,
+} from './src/lib/web-security'
 
 /** 仓库根目录。 */
 const repoRoot = resolve(import.meta.dirname, '../..')
@@ -31,6 +52,23 @@ const mediaSecret = process.env['PX_MEDIA_SECRET'] ?? randomBytes(32).toString('
 const dev = process.argv.includes('--dev')
 /** SSE 连接集合。 */
 const sseClients = new Set<ServerResponse>()
+/** 是否允许自动生成访问令牌（仅回环地址）。 */
+let accessToken = ''
+try {
+    accessToken = resolveAccessToken(host, process.env['PX_WEB_TOKEN'])
+} catch (error) {
+    console.error(`[web] ${error instanceof Error ? error.message : '访问令牌配置无效'}`)
+    process.exit(1)
+}
+if (accessToken === '') {
+    accessToken = randomBytes(32).toString('hex')
+}
+mkdirSync(dataDir, { recursive: true })
+/**
+ * 令牌落盘路径：命令行工具与非浏览器客户端从这里读取令牌。
+ */
+const tokenFile = join(dataDir, 'web-token')
+writeFileSync(tokenFile, accessToken, { mode: 0o600 })
 
 process.env['PX_MEDIA_SECRET'] = mediaSecret
 
@@ -80,17 +118,29 @@ function json(response: ServerResponse, status: number, value: unknown): void {
 }
 
 /**
- * 读取请求体。
+ * 读取请求携带的访问令牌。
  *
  * @param request 请求
- * @returns 文本；空请求体返回空字符串
+ * @returns 令牌或 undefined
  */
-async function readBody(request: IncomingMessage): Promise<string> {
-    const chunks: Buffer[] = []
-    for await (const chunk of request) {
-        chunks.push(chunk as Buffer)
+function requestToken(request: IncomingMessage): string | undefined {
+    const header = request.headers[WEB_TOKEN_HEADER]
+    const fromHeader = Array.isArray(header) ? header[0] : header
+    if (fromHeader !== undefined) {
+        return fromHeader
     }
-    return Buffer.concat(chunks).toString('utf8')
+    return tokenFromCookie(request.headers.cookie)
+}
+
+/**
+ * 读取查询参数里的令牌，供无法自定义请求头的 EventSource 使用。
+ *
+ * @param request 请求
+ * @returns 令牌或 undefined
+ */
+function queryToken(request: IncomingMessage): string | undefined {
+    const url = new URL(request.url ?? '/', `http://${host}`)
+    return url.searchParams.get('token') ?? undefined
 }
 
 /**
@@ -179,11 +229,40 @@ const engine = await createEngine({
  * @returns 无
  */
 async function handleEngine(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (!isTrustedRequestOrigin(request.headers)) {
+        json(response, 403, {
+            ok: false,
+            error: { code: 'FORBIDDEN_ORIGIN', message: '请求来源不受信任' },
+        })
+        return
+    }
+    if (!tokensMatch(accessToken, requestToken(request))) {
+        json(response, 401, {
+            ok: false,
+            error: { code: 'UNAUTHORIZED', message: '缺少或无效的访问令牌' },
+        })
+        return
+    }
+    if (!isJsonContentType(request.headers)) {
+        json(response, 415, {
+            ok: false,
+            error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: '请求必须是 JSON' },
+        })
+        return
+    }
     try {
-        const envelope = JSON.parse(await readBody(request)) as RequestEnvelope
+        const body = await readBodyWithLimit(request, WEB_JSON_BODY_LIMIT)
+        const envelope = JSON.parse(body) as RequestEnvelope
         const result = await engine.handle(envelope)
         json(response, 200, result)
     } catch (error) {
+        if (error instanceof PayloadTooLargeError) {
+            json(response, 413, {
+                ok: false,
+                error: { code: 'PAYLOAD_TOO_LARGE', message: error.message },
+            })
+            return
+        }
         json(response, 400, {
             ok: false,
             error: {
@@ -228,7 +307,7 @@ async function handleMedia(
                 response.end('Not Found')
                 return
             }
-            response.setHeader('content-type', 'image/jpeg')
+            response.setHeader('content-type', 'image/webp')
             response.setHeader('cache-control', 'public, max-age=86400')
             response.end(Buffer.from(bytes))
             return
@@ -251,13 +330,33 @@ async function handleMedia(
     }
     const cached = verifyCacheUrl(mediaSecret, url)
     if (cached) {
-        const file = join(dataDir, 'cache', 'pixiv', ...cached.split('/'))
-        if (!inside(join(dataDir, 'cache', 'pixiv'), file)) {
+        // 头像/封面不是普通文件，而是 cache/pixiv/profile 里 pack 的定长切片。
+        const profile = parseProfileCacheKey(cached)
+        if (profile) {
+            const packDir = profilePackDirFor(dataDir, profile.kind)
+            const bytes = readProfileImage(packDir, profile.kind, profile.cacheKey)
+            if (!bytes) {
+                response.statusCode = 404
+                response.end('Not Found')
+                return
+            }
+            response.setHeader('content-type', profileImageMime(bytes))
+            response.setHeader('cache-control', 'private, max-age=86400')
+            response.end(Buffer.from(bytes))
+            return
+        }
+        // 与桌面协议一致：带分区的键落在 Pixiv 插件缓存，单文件键落在通用远端缓存。
+        const cacheRoot = cached.includes('/')
+            ? pixivCacheDir(dataDir)
+            : join(dataDir, 'cache', 'remote')
+        const file = join(cacheRoot, ...cached.split('/'))
+        const realFile = inside(cacheRoot, file) ? await resolveInsideRoot(cacheRoot, file) : null
+        if (realFile === null) {
             response.statusCode = 403
             response.end('Forbidden')
             return
         }
-        sendFile(request, response, file, contentType(file))
+        sendFile(request, response, realFile, contentType(realFile))
         return
     }
     const external = verifyFileUrl(mediaSecret, url)
@@ -277,11 +376,11 @@ async function handleMedia(
  * @param pathname 请求路径
  * @returns 无
  */
-function handlePluginAsset(
+async function handlePluginAsset(
     request: IncomingMessage,
     response: ServerResponse,
     pathname: string,
-): void {
+): Promise<void> {
     const pluginsRoot = join(dataDir, 'plugins')
     let relative: string
     try {
@@ -292,12 +391,14 @@ function handlePluginAsset(
         return
     }
     const file = resolve(pluginsRoot, relative)
-    if (!inside(pluginsRoot, file)) {
+    // 词法前缀之外还要解析真实路径：插件目录里的符号链接不能越界读取。
+    const realFile = await resolveInsideRoot(pluginsRoot, file)
+    if (!inside(pluginsRoot, file) || realFile === null) {
         response.statusCode = 403
         response.end('Forbidden')
         return
     }
-    sendFile(request, response, file, contentType(file))
+    sendFile(request, response, realFile, contentType(realFile))
 }
 
 /**
@@ -308,10 +409,14 @@ function handlePluginAsset(
  * @param pathname 请求路径
  * @returns 无
  */
-function handleStatic(request: IncomingMessage, response: ServerResponse, pathname: string): void {
+async function handleStatic(
+    request: IncomingMessage,
+    response: ServerResponse,
+    pathname: string,
+): Promise<void> {
     if (!existsSync(webDist)) {
         response.statusCode = 503
-        response.end('Web 前端尚未构建，请先运行 bun run build:web')
+        response.end('Web 前端尚未构建，请先运行 bun run web:build')
         return
     }
     let decoded: string
@@ -323,8 +428,9 @@ function handleStatic(request: IncomingMessage, response: ServerResponse, pathna
         return
     }
     const file = resolve(webDist, `.${decoded === '/' ? '/index.html' : decoded}`)
-    if (inside(webDist, file) && existsSync(file) && statSync(file).isFile()) {
-        sendFile(request, response, file, contentType(file))
+    const realFile = inside(webDist, file) ? await resolveInsideRoot(webDist, file) : null
+    if (realFile !== null && existsSync(realFile) && statSync(realFile).isFile()) {
+        sendFile(request, response, realFile, contentType(realFile))
         return
     }
     sendFile(request, response, join(webDist, 'index.html'), 'text/html; charset=utf-8')
@@ -361,11 +467,25 @@ const viteMiddleware = await createFrontendHandler()
 /** HTTP 服务器。 */
 const server = createServer((request, response) => {
     const pathname = new URL(request.url ?? '/', `http://${host}`).pathname
+    for (const [name, value] of Object.entries(securityHeaders(dev))) {
+        response.setHeader(name, value)
+    }
+    if (!pathname.startsWith('/api/')) {
+        response.setHeader('set-cookie', accessTokenCookie(accessToken))
+    }
     if (pathname === '/api/engine' && request.method === 'POST') {
         void handleEngine(request, response)
         return
     }
     if (pathname === '/api/events' && request.method === 'GET') {
+        if (
+            !isTrustedRequestOrigin(request.headers) ||
+            !tokensMatch(accessToken, requestToken(request) ?? queryToken(request))
+        ) {
+            response.statusCode = 401
+            response.end('Unauthorized')
+            return
+        }
         response.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',
             'cache-control': 'no-store',
@@ -388,8 +508,13 @@ const server = createServer((request, response) => {
         void handleMedia(request, response, url)
         return
     }
+    if (pathname.startsWith('/api/')) {
+        response.statusCode = 405
+        response.end('Method Not Allowed')
+        return
+    }
     if (pathname.startsWith('/__plugins/')) {
-        handlePluginAsset(request, response, pathname)
+        void handlePluginAsset(request, response, pathname)
         return
     }
     if (viteMiddleware) {
@@ -399,12 +524,23 @@ const server = createServer((request, response) => {
         })
         return
     }
-    handleStatic(request, response, pathname)
+    void handleStatic(request, response, pathname)
+})
+
+server.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EADDRINUSE') {
+        console.error(`[web] 端口 ${String(port)} 已被占用，请用 PX_WEB_PORT 指定其它端口`)
+    } else {
+        console.error(`[web] 服务器启动失败：${error.message}`)
+    }
+    process.exit(1)
 })
 
 server.listen(port, host, () => {
     console.log(`[web] PictureX Web 运行于 http://${host}:${String(port)}`)
     console.log(`[web] 数据目录：${dataDir}`)
+    // 令牌只写进数据目录（权限 0600），供命令行与脚本等非浏览器客户端使用。
+    console.log(`[web] 访问令牌文件：${tokenFile}`)
 })
 
 /**

@@ -101,6 +101,13 @@ export interface PluginManagerOptions {
     readonly registerTaskLauncher: (type: string, launcher: (task: unknown) => void) => () => void
     /** 内置插件 */
     readonly builtins?: readonly BuiltinPluginHandle[]
+    /**
+     * 是否允许安装第三方插件。
+     *
+     * 引擎按设置注入；省略时视为允许（仅供测试与嵌入式使用），
+     * 生产入口必须显式传入用户设置里的开关。
+     */
+    readonly canInstallExternal?: () => boolean
 }
 
 /**
@@ -122,6 +129,7 @@ export class PluginManager {
         launcher: (task: unknown) => void,
     ) => () => void
     private readonly builtins: readonly BuiltinPluginHandle[]
+    private readonly canInstallExternal: () => boolean
     private readonly services = createPluginServiceRegistry()
     private readonly installed = new Map<string, InstalledPlugin>()
     /** 每个已装载插件对应的受控宿主；卸载时用它撤销路由与任务登记。 */
@@ -144,6 +152,7 @@ export class PluginManager {
         this.emitEvent = options.emit
         this.registerTaskLauncher = options.registerTaskLauncher
         this.builtins = options.builtins ?? []
+        this.canInstallExternal = options.canInstallExternal ?? (() => true)
     }
 
     /**
@@ -228,6 +237,7 @@ export class PluginManager {
      * @throws {AppError} 来源缺失、清单非法或 API 版本不兼容时抛出
      */
     async preview(body: PluginInstallBody): Promise<PluginPreview> {
+        this.assertExternalInstallAllowed()
         const tempDir = join(this.pluginsRoot, `.preview-${randomUUID()}`)
         let manifest: PluginManifest
         let manifestDir: string
@@ -277,12 +287,33 @@ export class PluginManager {
     }
 
     /**
+     * 确认当前设置允许安装第三方插件。
+     *
+     * @returns 无
+     * @throws {AppError} 用户未开启第三方插件安装时抛出
+     */
+    private assertExternalInstallAllowed(): void {
+        if (!this.canInstallExternal()) {
+            throw new AppError('BAD_REQUEST', '当前设置禁止安装第三方插件，请先在设置中开启')
+        }
+    }
+
+    /**
      * 安装插件。
      *
      * @param body 安装请求
      * @returns 安装后的清单项
      */
     async install(body: PluginInstallBody): Promise<PluginSummary> {
+        this.assertExternalInstallAllowed()
+        // 外部插件与宿主同进程运行，权限声明只是能力清单而非安全边界。
+        // 安装必须由界面显式确认风险，避免脚本或误操作静默写入第三方代码。
+        if (!body.acknowledgeRisk) {
+            throw new AppError(
+                'BAD_REQUEST',
+                '外部插件拥有与宿主相同的本机权限，安装前必须确认风险',
+            )
+        }
         const tempDir = join(this.pluginsRoot, `.tmp-${randomUUID()}`)
         try {
             await extractPluginSource(body, tempDir)
@@ -473,7 +504,7 @@ export class PluginManager {
         if (removeData) {
             removePluginData(this.dataDir, pluginId)
         }
-        this.logger.info(`插件已卸载：${plugin.manifest.name}`)
+        this.logger.info(`Plugin unloaded: ${plugin.manifest.name}`)
         return this.toSummary(plugin.manifest, {
             source: plugin.source,
             enabled: false,
@@ -565,7 +596,7 @@ export class PluginManager {
             this.hosts.delete(manifest.id)
             const message = error instanceof Error ? error.message : String(error)
             this.errors.set(manifest.id, message)
-            this.logger.error(`插件加载失败：${manifest.name}`, error)
+            this.logger.error(`Plugin failed to load: ${manifest.name}`, error)
         }
     }
 
@@ -856,6 +887,8 @@ export class PluginManager {
             const dir = join(this.pluginsRoot, entry.name)
             try {
                 const manifest = await this.readManifest(dir)
+                // plugin.json 可在安装后被改动：扫描时重新校验入口路径，防止指向目录外。
+                this.assertManifest(manifest, dir)
                 const registryEntry = this.registry.plugins[manifest.id]
                 found.push({
                     manifest,

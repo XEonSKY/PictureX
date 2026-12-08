@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { PxIconButton, PxWindowGlyph } from '@picturex/ui'
+import { PxIconButton, PxWindowGlyph } from '@xeonsky/app-ui'
 import { t } from '../lib/i18n'
 
 /**
@@ -110,8 +110,8 @@ function closeWindow(): void {
 
 /* 图标颜色必须压在 AntdvNext 的按钮文字色之上，否则深色玻璃上是黑的。 */
 .window-controls :deep(.ant-btn) {
-    color: inherit !important;
-    background: transparent !important;
+    color: inherit;
+    background: transparent;
 }
 
 .window-controls__button {
@@ -130,18 +130,18 @@ function closeWindow(): void {
 }
 
 .window-controls__button:hover {
-    border: 1px solid transparent !important;
-    background: color-mix(in srgb, currentColor 12%, transparent) !important;
-    color: inherit !important;
+    border: 1px solid transparent;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    color: inherit;
 }
 
 .window-controls__button--close:hover {
-    background: var(--px-color-danger) !important;
-    color: var(--px-color-text-on-accent) !important;
+    background: var(--px-color-danger);
+    color: var(--px-color-text-on-accent);
 }
 
 .window-controls__button:focus-visible {
-    outline: 2px solid var(--px-color-brand) !important;
+    outline: 2px solid var(--px-color-brand);
     outline-offset: 2px;
 }
 </style>

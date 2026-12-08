@@ -808,6 +808,113 @@ describe('Pixiv 本地数据导出', () => {
     })
 })
 
+describe('作者/标签不再有 2000 上限', () => {
+    it('2105 个作者与标签可通过 keyset 分页全部翻完，total 取完整去重计数', () => {
+        const db = createFixture()
+        const count = 2105
+        db.transaction(() => {
+            for (let index = 0; index < count; index += 1) {
+                insertWork(db, {
+                    id: String(10_000 + index),
+                    title: `作品 ${String(index)}`,
+                    userName: `作者 ${String(index)}`,
+                    userId: String(500_000 + index),
+                    tags: [`标签-${String(index)}`],
+                    fetchedAt: 1000 + index,
+                })
+            }
+        })
+
+        const authorIds = new Set<string>()
+        let authorCursor: string | undefined
+        let authorTotal = -1
+        for (let round = 0; round < 30; round += 1) {
+            const page = listPixivAuthors(db, {
+                limit: 200,
+                ...(authorCursor === undefined ? {} : { cursor: authorCursor }),
+            })
+            if (authorTotal < 0) {
+                authorTotal = page.total
+            }
+            for (const item of page.items) {
+                authorIds.add(item.userId)
+            }
+            if (page.nextCursor === null) {
+                break
+            }
+            authorCursor = page.nextCursor
+        }
+        expect(authorTotal).toBe(count)
+        expect(authorIds.size).toBe(count)
+
+        const tagNames = new Set<string>()
+        let tagCursor: string | undefined
+        let tagTotal = -1
+        for (let round = 0; round < 30; round += 1) {
+            const page = listPixivTags(db, {
+                limit: 200,
+                ...(tagCursor === undefined ? {} : { cursor: tagCursor }),
+            })
+            if (tagTotal < 0) {
+                tagTotal = page.total
+            }
+            for (const item of page.items) {
+                tagNames.add(item.tag)
+            }
+            if (page.nextCursor === null) {
+                break
+            }
+            tagCursor = page.nextCursor
+        }
+        expect(tagTotal).toBe(count)
+        expect(tagNames.size).toBe(count)
+    })
+})
+
+describe('本地封面失效后的远程回退', () => {
+    it('pageUrls 缺失时按 _p0_ 改写出每页自己的方形缩略图', () => {
+        const db = createFixture()
+        insertWork(db, {
+            id: '901',
+            title: '多页',
+            pageCount: 3,
+            thumbUrl: 'https://i.pximg.net/img-master/901_p0_square1200.jpg',
+        })
+        // 模拟早期缓存只有封面、没有分页原图地址。
+        db.prepare('UPDATE pixiv_illusts SET page_urls_json = ? WHERE id = ?').run('[]', '901')
+
+        const detail = readPixivWorkDetail(db, '901')
+        expect(detail).not.toBeNull()
+        expect(detail?.pages.map((page) => page.remoteThumbUrl)).toEqual([
+            'https://i.pximg.net/img-master/901_p0_square1200.jpg',
+            'https://i.pximg.net/img-master/901_p1_square1200.jpg',
+            'https://i.pximg.net/img-master/901_p2_square1200.jpg',
+        ])
+        // 第 2 页起不能再拿第 1 页方图顶替。
+        expect(detail?.pages[1]?.thumbUrl).toBe(
+            'https://i.pximg.net/img-master/901_p1_square1200.jpg',
+        )
+        // 契约校验：新增字段可被 schema 接受。
+        expect(pixivWorkDetailSchema.safeParse(detail).success).toBe(true)
+    })
+
+    it('作者汇总同时返回本地封面与远程地址', () => {
+        const db = createFixture()
+        insertWork(db, { id: '902', title: '作品', userName: '作者', userId: '77' })
+        db.prepare(
+            `INSERT INTO pixiv_authors (user_id, user_name, avatar_url, cover_url)
+             VALUES ('77', '作者', 'https://i.pximg.net/avatar.jpg', 'https://i.pximg.net/cover.jpg')`,
+        ).run()
+        const page = listPixivAuthors(db, { limit: 10 })
+        expect(page.items[0]).toMatchObject({
+            avatarUrl: 'https://i.pximg.net/avatar.jpg',
+            coverRemoteUrl: 'https://i.pximg.net/cover.jpg',
+            coverThumbUrl: 'https://i.pximg.net/cover.jpg',
+        })
+        expect(pixivAuthorPageSchema.safeParse(page).success).toBe(true)
+    })
+})
+
 describe('R-18 过滤', () => {
     it('默认隐藏分级作品，允许后与总数一起回来', () => {
         const db = createFixture()

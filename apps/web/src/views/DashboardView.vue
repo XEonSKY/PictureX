@@ -9,7 +9,7 @@ import {
     type SystemMessage,
     type TagSummary,
 } from '@picturex/contracts'
-import { PxDialog, PxIcon, PxIconButton, PxPageHeader, PxSwitch } from '@picturex/ui'
+import { PxDialog, PxIcon, PxIconButton, PxPageHeader, PxSwitch } from '@xeonsky/app-ui'
 import { listAlbums } from '@picturex/renderer/lib/api/albums'
 import { listLibraryAssets } from '@picturex/renderer/lib/api/assets'
 import { listSystemMessages } from '@picturex/renderer/lib/api/messages'

@@ -1,10 +1,13 @@
-import type { Settings } from '@picturex/contracts'
+import { buildProxyUrl, type Settings } from '@picturex/contracts'
 
 /** 需要代理的网络模块。 */
 export type NetworkModule = 'models' | 'pixiv' | 'ai' | 'updates'
 
 /** 当前网络设置。 */
-let current: Pick<Settings, 'proxyMode' | 'proxyUrl' | 'proxyScope' | 'proxyModules'> | null = null
+let current: Pick<
+    Settings,
+    'proxyMode' | 'proxyProtocol' | 'proxyHost' | 'proxyPort' | 'proxyScope' | 'proxyModules'
+> | null = null
 
 /** 代理客户端缓存，按代理地址复用。 */
 const agents = new Map<string, unknown>()
@@ -16,7 +19,10 @@ const agents = new Map<string, unknown>()
  * @returns 无
  */
 export function configureNetwork(
-    settings: Pick<Settings, 'proxyMode' | 'proxyUrl' | 'proxyScope' | 'proxyModules'>,
+    settings: Pick<
+        Settings,
+        'proxyMode' | 'proxyProtocol' | 'proxyHost' | 'proxyPort' | 'proxyScope' | 'proxyModules'
+    >,
 ): void {
     current = settings
 }
@@ -35,8 +41,7 @@ export function resolveProxy(module: NetworkModule): string | null {
         return null
     }
     if (current.proxyMode === 'global') {
-        const value = current.proxyUrl.trim()
-        return value.length > 0 ? value : null
+        return buildProxyUrl(current) || null
     }
     // 引擎进程无法直接读取系统代理，沿用环境变量作为系统代理的等价来源。
     const env =
@@ -95,8 +100,11 @@ async function dispatcherFor(proxy: string): Promise<unknown> {
     if (cached) {
         return cached
     }
-    const { ProxyAgent } = await import('undici')
-    const agent = new ProxyAgent(proxy)
+    const undici = await import('undici')
+    // ProxyAgent 只处理 http/https 代理；SOCKS5 必须走 Socks5ProxyAgent。
+    const agent = /^socks5:\/\//i.test(proxy)
+        ? new undici.Socks5ProxyAgent(proxy)
+        : new undici.ProxyAgent(proxy)
     agents.set(proxy, agent)
     return agent
 }

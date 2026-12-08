@@ -10,11 +10,10 @@ import AlbumIndexSection from './AlbumIndexSection.vue'
 import AlbumOverviewSection from './AlbumOverviewSection.vue'
 import AlbumPipelineSection from './AlbumPipelineSection.vue'
 import AlbumSourceSection from './AlbumSourceSection.vue'
-import AlbumSyncSection from './AlbumSyncSection.vue'
 
 /** 内置相册设置分区标识。 */
 type BuiltinAlbumSettingsCategory =
-    'overview' | 'identity' | 'source' | 'pipeline' | 'index' | 'sync' | 'danger'
+    'overview' | 'identity' | 'source' | 'pipeline' | 'index' | 'danger'
 
 /** 内置分区顺序，同时决定左侧导航与窄屏页签的排列。 */
 const builtinCategories: readonly BuiltinAlbumSettingsCategory[] = [
@@ -23,7 +22,6 @@ const builtinCategories: readonly BuiltinAlbumSettingsCategory[] = [
     'source',
     'pipeline',
     'index',
-    'sync',
     'danger',
 ]
 
@@ -162,7 +160,6 @@ watch(category, () => {
                         :album="props.album"
                         :ready="props.ready"
                     />
-                    <AlbumSyncSection v-else-if="category === 'sync'" :album="props.album" />
                     <component
                         :is="activePanel.component"
                         v-else-if="activePanel"

@@ -37,7 +37,7 @@ interface PendingRequest {
 }
 
 /** 默认请求超时，适用于绝大多数读操作。 */
-const requestTimeoutMs = 10_000
+const requestTimeoutMs = 30_000
 
 /** 长耗时操作的超时上限，覆盖导出、测速、打标与旧库转换。 */
 const longRequestTimeoutMs = 10 * 60_000
@@ -315,6 +315,10 @@ const api: PictureXApi = {
         pickFile: (options?: PickFileOptions) =>
             ipcRenderer.invoke(windowIpcChannels.dialogPickFile, options ?? {}) as Promise<
                 string | null
+            >,
+        pickFiles: (options?: PickFileOptions) =>
+            ipcRenderer.invoke(windowIpcChannels.dialogPickFiles, options ?? {}) as Promise<
+                string[]
             >,
         authorizePixiv: () =>
             ipcRenderer.invoke(windowIpcChannels.pixivAuthorize) as Promise<{

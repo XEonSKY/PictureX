@@ -18,9 +18,9 @@ async function createTempEngine(): Promise<string> {
         dataDir,
         logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
     })
-    mkdirSync(join(dataDir, 'cache', 'thumbs'), { recursive: true })
+    mkdirSync(join(dataDir, 'thumbs', 'packs'), { recursive: true })
     mkdirSync(join(dataDir, 'cache', 'remote'), { recursive: true })
-    writeFileSync(join(dataDir, 'cache', 'thumbs', 'pack-64'), 'thumb-bytes')
+    writeFileSync(join(dataDir, 'thumbs', 'packs', 'pack-64'), 'thumb-bytes')
     writeFileSync(join(dataDir, 'cache', 'remote', 'a.jpg'), 'remote-bytes')
     return dataDir
 }
@@ -92,14 +92,14 @@ describe('按范围清理缓存', () => {
         const response = await engine?.handle(clearRequest({ scopes: ['remote'] }))
         expect(response?.ok).toBe(true)
         expect(existsSync(join(dir, 'cache', 'remote'))).toBe(false)
-        expect(existsSync(join(dir, 'cache', 'thumbs', 'pack-64'))).toBe(true)
+        expect(existsSync(join(dir, 'thumbs', 'packs', 'pack-64'))).toBe(true)
     })
 
     it('只清缩略图时保留远程缓存', async () => {
         const dir = await createTempEngine()
         const response = await engine?.handle(clearRequest({ scopes: ['thumb'] }))
         expect(response?.ok).toBe(true)
-        expect(existsSync(join(dir, 'cache', 'thumbs', 'pack-64'))).toBe(false)
+        expect(existsSync(join(dir, 'thumbs', 'packs', 'pack-64'))).toBe(false)
         expect(existsSync(join(dir, 'cache', 'remote', 'a.jpg'))).toBe(true)
     })
 
@@ -107,7 +107,7 @@ describe('按范围清理缓存', () => {
         const dir = await createTempEngine()
         const response = await engine?.handle(clearRequest({ scopes: ['thumb', 'remote'] }))
         expect(response?.ok).toBe(true)
-        expect(existsSync(join(dir, 'cache', 'thumbs', 'pack-64'))).toBe(false)
+        expect(existsSync(join(dir, 'thumbs', 'packs', 'pack-64'))).toBe(false)
         expect(existsSync(join(dir, 'cache', 'remote'))).toBe(false)
     })
 })

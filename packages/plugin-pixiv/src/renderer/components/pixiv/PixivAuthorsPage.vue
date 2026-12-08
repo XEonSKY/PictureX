@@ -1,0 +1,368 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import type { PixivAuthorSummary } from '@picturex/contracts'
+import type { PixivUserPage } from '@picturex/contracts'
+import { PxButton, PxEmpty, PxIcon, PxInput, PxStatePanel } from '@xeonsky/app-ui'
+import PixivAvatar from './PixivAvatar.vue'
+import PixivRemoteThumb from './PixivRemoteThumb.vue'
+import { listPixivAuthors, searchPixivUsers } from '../../api/pixiv'
+import { t } from '@picturex/renderer/lib/i18n'
+import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
+
+/** 组件属性。 */
+const props = defineProps<{
+    /** 外部刷新信号 */
+    revision: number
+    /** 数据来源：本地作者只显示本地代表图，在线模式可回源头像 */
+    source: 'local' | 'online'
+}>()
+
+/** 组件事件。 */
+const emit = defineEmits<{
+    /** 打开作者详情 */
+    select: [author: { userId: string; userName: string; online: boolean }]
+}>()
+
+/** 作者列表。 */
+const authors = ref<PixivAuthorSummary[]>([])
+/** 完整总数。 */
+const total = ref(0)
+/** 下一页游标。 */
+const cursor = ref<string | null>(null)
+/** 加载中。 */
+const loading = ref(true)
+/** 追加中。 */
+const loadingMore = ref(false)
+/** 失败文案。 */
+const error = ref<string | null>(null)
+
+/** 是否还有下一页。 */
+const hasMore = computed<boolean>(() => cursor.value !== null)
+
+/** 画师搜索关键词。 */
+const searchWord = ref('')
+/** 画师搜索进行中。 */
+const searchBusy = ref(false)
+/** 画师搜索结果；非空时覆盖本地作者列表。 */
+const searchResults = ref<PixivUserPage['items']>([])
+
+/**
+ * 搜索上游画师。
+ *
+ * @returns 无
+ */
+async function runSearch(): Promise<void> {
+    const word = searchWord.value.trim()
+    if (word === '') {
+        searchResults.value = []
+        return
+    }
+    searchBusy.value = true
+    try {
+        searchResults.value = (await searchPixivUsers(word, { limit: 24 })).items
+    } catch {
+        searchResults.value = []
+    } finally {
+        searchBusy.value = false
+    }
+}
+
+/**
+ * 读取第一页作者。
+ *
+ * @returns 无
+ */
+async function load(): Promise<void> {
+    loading.value = true
+    error.value = null
+    try {
+        const page = await listPixivAuthors({ limit: 60 })
+        authors.value = page.items
+        total.value = page.total
+        cursor.value = page.nextCursor
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('common.error'))
+    } finally {
+        loading.value = false
+    }
+}
+
+/**
+ * 追加下一页。
+ *
+ * @returns 无
+ */
+async function loadMore(): Promise<void> {
+    if (loadingMore.value || cursor.value === null) {
+        return
+    }
+    loadingMore.value = true
+    try {
+        const page = await listPixivAuthors({ cursor: cursor.value, limit: 60 })
+        authors.value = [...authors.value, ...page.items]
+        total.value = page.total
+        cursor.value = page.nextCursor
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('common.error'))
+    } finally {
+        loadingMore.value = false
+    }
+}
+
+/**
+ * 头像回退字符：昵称首字。
+ *
+ * @param name 昵称
+ * @returns 一个字符
+ */
+function initial(name: string): string {
+    return name.trim().slice(0, 1).toUpperCase()
+}
+
+onMounted(() => {
+    void load()
+})
+
+watch(
+    () => props.revision,
+    () => {
+        void load()
+    },
+)
+</script>
+
+<template>
+    <section class="pixiv-authors" :aria-label="t('pixiv.section.authors')">
+        <header class="pixiv-authors__head">
+            <div>
+                <h2 class="pixiv-authors__title">{{ t('pixiv.section.authors') }}</h2>
+                <p class="pixiv-authors__hint">
+                    {{ t('pixiv.authors.total', { count: total }) }}
+                </p>
+            </div>
+            <PxButton size="small" :loading="loading" @click="load">
+                {{ t('common.refresh') }}
+            </PxButton>
+        </header>
+
+        <div class="pixiv-authors__search">
+            <PxInput
+                v-model="searchWord"
+                :placeholder="t('pixiv.authors.searchPlaceholder')"
+                @keydown.enter="runSearch"
+            />
+            <PxButton size="small" :loading="searchBusy" @click="runSearch">
+                {{ t('pixiv.authors.search') }}
+            </PxButton>
+        </div>
+
+        <div v-if="searchResults.length > 0" class="pixiv-authors__grid">
+            <button
+                v-for="user in searchResults"
+                :key="user.userId"
+                type="button"
+                class="pixiv-author-card"
+                :title="user.userName"
+                @click="
+                    emit('select', { userId: user.userId, userName: user.userName, online: true })
+                "
+            >
+                <span class="pixiv-author-card__avatar">
+                    <PixivAvatar
+                        :url="user.avatarUrl"
+                        :name="user.userName"
+                        fallback-class="pixiv-author-card__initial"
+                    />
+                </span>
+                <span class="pixiv-author-card__name">{{ user.userName }}</span>
+                <span v-if="user.account" class="pixiv-author-card__meta">@{{ user.account }}</span>
+            </button>
+        </div>
+        <template v-else>
+            <PxStatePanel
+                v-if="error && authors.length === 0"
+                :retry-text="t('common.retry')"
+                tone="error"
+                :title="t('common.error')"
+                :message="error"
+                @retry="load"
+            />
+            <PxStatePanel v-else-if="loading" tone="loading" :title="t('common.loading')" />
+
+            <div v-else-if="authors.length === 0" class="pixiv-authors__empty">
+                <PxEmpty icon="picture" :description="t('pixiv.authors.empty')" />
+            </div>
+
+            <div class="pixiv-authors__grid">
+                <button
+                    v-for="author in authors"
+                    :key="author.userId"
+                    type="button"
+                    class="pixiv-author-card"
+                    :title="author.userName"
+                    @click="
+                        emit('select', {
+                            userId: author.userId,
+                            userName: author.userName,
+                            online: author.online,
+                        })
+                    "
+                >
+                    <span class="pixiv-author-card__avatar">
+                        <PixivRemoteThumb
+                            :local-url="author.avatarLocalUrl"
+                            :remote-url="author.avatarUrl"
+                            usage="avatar"
+                            :retry-label="t('pixiv.thumb.retry')"
+                        >
+                            <template #fallback>
+                                <span
+                                    v-if="initial(author.userName)"
+                                    class="pixiv-author-card__initial"
+                                >
+                                    {{ initial(author.userName) }}
+                                </span>
+                                <PxIcon v-else name="album" :size="20" />
+                            </template>
+                        </PixivRemoteThumb>
+                    </span>
+                    <span class="pixiv-author-card__name">{{ author.userName }}</span>
+                    <span class="pixiv-author-card__meta">
+                        {{ t('pixiv.filter.works', { count: author.works }) }}
+                        &middot;
+                        {{ t('pixiv.filter.pages', { count: author.localPages }) }}
+                    </span>
+                    <span v-if="!author.online" class="pixiv-author-card__badge">
+                        {{ t('pixiv.filter.localOnly') }}
+                    </span>
+                </button>
+            </div>
+            <div v-if="hasMore" class="pixiv-authors__more">
+                <PxButton size="small" :loading="loadingMore" @click="loadMore">
+                    {{ t('pixiv.filter.more') }}
+                </PxButton>
+            </div>
+        </template>
+    </section>
+</template>
+
+<style scoped>
+.pixiv-authors {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    gap: var(--px-space-16);
+    padding: var(--px-space-12) 0 var(--px-page-gutter);
+    overflow-y: auto;
+}
+
+.pixiv-authors__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--px-space-16);
+}
+
+.pixiv-authors__title {
+    margin: 0;
+    font-size: var(--px-font-size-22);
+    font-weight: var(--px-font-weight-bold);
+}
+
+.pixiv-authors__hint {
+    margin: var(--px-space-4) 0 0;
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-12);
+}
+
+.pixiv-authors__search {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    max-width: 420px;
+}
+
+.pixiv-authors__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: var(--px-space-12);
+}
+
+.pixiv-author-card {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-direction: column;
+    gap: var(--px-space-8);
+    padding: var(--px-space-16);
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-16);
+    background: var(--px-color-bg-1);
+    color: var(--px-color-text-1);
+    cursor: pointer;
+    text-align: center;
+    transition:
+        transform var(--px-motion-fast) var(--px-ease-standard),
+        border-color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.pixiv-author-card:hover {
+    border-color: var(--px-color-brand);
+    transform: translateY(-2px);
+}
+
+.pixiv-author-card__avatar {
+    position: relative;
+    display: flex;
+    width: 64px;
+    height: 64px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: var(--px-space-4);
+    border-radius: var(--px-radius-full);
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-3);
+    overflow: hidden;
+}
+
+.pixiv-author-card__initial {
+    font-size: var(--px-font-size-22);
+    font-weight: var(--px-font-weight-bold);
+}
+
+.pixiv-author-card__name {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: var(--px-font-size-14);
+    font-weight: var(--px-font-weight-medium);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pixiv-author-card__meta {
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-12);
+}
+
+.pixiv-author-card__badge {
+    padding: 0 var(--px-space-8);
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-full);
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-11);
+}
+
+.pixiv-authors__more {
+    display: flex;
+    justify-content: center;
+    padding-block: var(--px-space-8);
+}
+
+.pixiv-authors__empty {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+}
+</style>

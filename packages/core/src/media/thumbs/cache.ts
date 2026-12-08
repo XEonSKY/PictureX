@@ -1,6 +1,7 @@
 import { mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { AppDatabase } from '../../database'
+import { thumbsPrepare } from '../../database/thumbs'
 import { clearThumbNegativeCache } from './negative-cache'
 import { appendThumb, readThumb, type ThumbEntry } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
@@ -53,30 +54,29 @@ export function putThumb(options: PutThumbOptions): ThumbRow {
     const packId = `pack-${String(options.size)}.pack`
     const entry = appendThumb(path, options.data)
     const now = options.now ?? Date.now()
-    options.database
-        .prepare(
-            `INSERT INTO thumb_cache (album_id, asset_seq, size, pack_id, offset, length, crc32,
-                fingerprint, state, bytes, last_access, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?)
-             ON CONFLICT (album_id, asset_seq, size) DO UPDATE SET
-                 pack_id = excluded.pack_id, offset = excluded.offset, length = excluded.length,
-                 crc32 = excluded.crc32, fingerprint = excluded.fingerprint, state = 'ready',
-                 bytes = excluded.bytes, last_access = excluded.last_access,
-                 updated_at = excluded.updated_at`,
-        )
-        .run(
-            options.albumId,
-            options.assetSeq,
-            options.size,
-            packId,
-            entry.offset,
-            entry.length,
-            entry.crc32,
-            options.fingerprint,
-            options.data.length,
-            now,
-            now,
-        )
+    thumbsPrepare(
+        options.database,
+        `INSERT INTO thumb_index (album_id, asset_seq, size, pack_id, offset, length, crc32,
+            fingerprint, state, bytes, last_access, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?)
+         ON CONFLICT (album_id, asset_seq, size) DO UPDATE SET
+             pack_id = excluded.pack_id, offset = excluded.offset, length = excluded.length,
+             crc32 = excluded.crc32, fingerprint = excluded.fingerprint, state = 'ready',
+             bytes = excluded.bytes, last_access = excluded.last_access,
+             updated_at = excluded.updated_at`,
+    ).run(
+        options.albumId,
+        options.assetSeq,
+        options.size,
+        packId,
+        entry.offset,
+        entry.length,
+        entry.crc32,
+        options.fingerprint,
+        options.data.length,
+        now,
+        now,
+    )
     return { packId, entry, state: 'ready' }
 }
 
@@ -97,12 +97,11 @@ export function getThumb(
     assetSeq: number,
     size: ThumbSize,
 ): Buffer | null {
-    const row = database
-        .prepare(
-            `SELECT offset, length, crc32, state FROM thumb_cache
-             WHERE album_id = ? AND asset_seq = ? AND size = ?`,
-        )
-        .get(albumId, assetSeq, size) as
+    const row = thumbsPrepare(
+        database,
+        `SELECT offset, length, crc32, state FROM thumb_index
+         WHERE album_id = ? AND asset_seq = ? AND size = ?`,
+    ).get(albumId, assetSeq, size) as
         { offset: number; length: number; crc32: number; state: string } | undefined
     if (!row || row.state !== 'ready') {
         return null
@@ -137,14 +136,13 @@ export function markThumbState(
     state: ThumbState,
     error?: string,
 ): void {
-    database
-        .prepare(
-            `INSERT INTO thumb_cache (album_id, asset_seq, size, state, updated_at, error)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT (album_id, asset_seq, size) DO UPDATE SET
-                 state = excluded.state, error = excluded.error, updated_at = excluded.updated_at`,
-        )
-        .run(albumId, assetSeq, size, state, Date.now(), error ?? null)
+    thumbsPrepare(
+        database,
+        `INSERT INTO thumb_index (album_id, asset_seq, size, state, updated_at, error)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (album_id, asset_seq, size) DO UPDATE SET
+             state = excluded.state, error = excluded.error, updated_at = excluded.updated_at`,
+    ).run(albumId, assetSeq, size, state, Date.now(), error ?? null)
 }
 
 /**

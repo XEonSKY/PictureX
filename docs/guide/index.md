@@ -42,7 +42,8 @@ PictureX 把照片当作普通文件管理：你选定一个文件夹作为相�
 
 ## 数据放在哪里
 
-- 正式版：用户文档目录下的 `XEonSKY/Picture` 文件夹。
+- 正式版：用户文档目录下的 `XEonSKY/Picture X` 文件夹。
+- 旧版本使用 `XEonSKY/Picture`；升级后如果新目录还没有数据，应用会自动识别并原地接管旧目录，不搬移、不删除其中的照片和索引。
 - 开发版：项目目录下的 `.dev/data`。
 - 可以在「设置 → 存储」中打开数据目录，也可以迁移到其它磁盘。
 - 配置文件 `config.json` 固定放在系统应用数据目录（Windows 为 `AppData/XEonSKY/PictureX`）。

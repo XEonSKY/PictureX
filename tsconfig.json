@@ -9,7 +9,8 @@
         { "path": "./packages/engine" },
         { "path": "./packages/plugin-pixiv" },
         { "path": "./packages/plugin-viewer" },
-        { "path": "./packages/ui" },
+        { "path": "./packages/app-ui" },
+        { "path": "./packages/app-shell" },
         { "path": "./packages/renderer" },
         { "path": "./apps/desktop" }
     ]

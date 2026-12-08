@@ -1,4 +1,5 @@
 import { unlinkSync, writeFileSync } from 'node:fs'
+import { mainLogger } from './lib/logger'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -183,7 +184,7 @@ export async function startDebugApi(options: DebugApiOptions): Promise<DebugApiS
     })
     return new Promise<DebugApiStatus | null>((resolve) => {
         next.once('error', (error: Error) => {
-            console.warn(`[debug] 本地调试 API 启动失败：${error.message}`)
+            mainLogger.warn(`[debug] 本地调试 API 启动失败：${error.message}`)
             resolve(null)
         })
         next.listen(options.port, '127.0.0.1', () => {
@@ -193,7 +194,7 @@ export async function startDebugApi(options: DebugApiOptions): Promise<DebugApiS
             writeFileSync(join(app.getPath('userData'), 'debug-token'), sessionToken, {
                 mode: 0o600,
             })
-            console.log(`[debug] 本地调试 API 已启动：${url}（令牌见 userData/debug-token）`)
+            mainLogger.info(`[debug] 本地调试 API 已启动：${url}（令牌见 userData/debug-token）`)
             resolve({ enabled: true, port: options.port, url })
         })
     })
@@ -288,7 +289,7 @@ async function readState(
     if (allowScripts) {
         try {
             view = (await window.webContents.executeJavaScript(
-                `document.querySelector('.nav__item--active')?.getAttribute('data-view') ?? null`,
+                `document.querySelector('.app-nav__item--active')?.getAttribute('data-view') ?? null`,
                 true,
             )) as string | null
         } catch {
@@ -380,7 +381,7 @@ async function handleRequest(
                     sendJson(response, 400, { error: 'view 非法' })
                     return
                 }
-                const selector = `.nav__item[data-view="${view}"]`
+                const selector = `.app-nav__item[data-view="${view}"]`
                 const clicked = await evaluate(
                     window,
                     `(() => {

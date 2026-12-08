@@ -217,6 +217,64 @@ export interface PixivUserListPage {
     readonly nextOffset: number | null
 }
 
+/** 评论。 */
+export interface PixivComment {
+    /** 评论 ID */
+    readonly id: string
+    /** 正文（纯文本） */
+    readonly content: string
+    /** 评论者 ID */
+    readonly userId: string
+    /** 评论者昵称 */
+    readonly userName: string
+    /** 评论者头像 */
+    readonly avatarUrl: string | null
+    /** 父评论 ID；顶层评论为 null */
+    readonly parentCommentId: string | null
+    /** 发表时间（ISO 8601） */
+    readonly created: string
+    /** 是否有回复 */
+    readonly hasReplies: boolean
+}
+
+/** 评论分页。 */
+export interface PixivCommentPage {
+    /** 当页评论 */
+    readonly comments: readonly PixivComment[]
+    /** 下一页偏移；无更多时为 null */
+    readonly nextOffset: number | null
+}
+
+/** 特辑条目。 */
+export interface PixivSpotlightItem {
+    /** 特辑 ID */
+    readonly id: string
+    /** 标题 */
+    readonly title: string
+    /** 封面缩略图 */
+    readonly thumbnail: string | null
+    /** 上游文章地址 */
+    readonly articleUrl: string
+    /** 发布日期 */
+    readonly publishDate: string
+}
+
+/** 特辑分页。 */
+export interface PixivSpotlightPage {
+    /** 当页特辑 */
+    readonly items: readonly PixivSpotlightItem[]
+    /** 下一页偏移；无更多时为 null */
+    readonly nextOffset: number | null
+}
+
+/** 收藏标签。 */
+export interface PixivBookmarkTag {
+    /** 标签名 */
+    readonly name: string
+    /** 收藏数 */
+    readonly count: number
+}
+
 /** 收藏列表分页结果。 */
 export interface PixivBookmarksPage {
     /** 当页插画 */
@@ -261,6 +319,8 @@ export interface PixivIllustDetail {
     readonly xRestrict?: 0 | 1 | 2
     /** 上游内容分级（1 一般 / 2 敏感 / 4 需登录 / 6 R-18） */
     readonly sanityLevel?: number
+    /** 上游 AI 标记：2 表示 AI 生成 */
+    readonly aiType?: 0 | 1 | 2
     /** 浏览、收藏与评论数 */
     readonly stats?: {
         readonly views: number
@@ -285,10 +345,16 @@ export interface PixivUserDetail {
     readonly comment: string
     /** 头像地址；上游未返回时为 null */
     readonly avatarUrl: string | null
+    /** 个人主页封面地址；上游未返回时为 null */
+    readonly coverUrl: string | null
     /** 当前账号是否已关注该作者；上游没给这个字段时为 null（未知，不要覆盖本地记录） */
     readonly following: boolean | null
     /** 上游公开作品总数 */
     readonly totalWorks: number
+    /** 关注的人数；上游未返回时为 null */
+    readonly followingCount: number | null
+    /** 粉丝数；上游未返回时为 null */
+    readonly followerCount: number | null
 }
 
 /** 插画列表分页（作者作品与标签搜索共用）。 */
@@ -313,8 +379,33 @@ export interface PixivIllustSearchPage extends PixivIllustListPage {
     readonly tagTranslations: readonly PixivTagTranslation[]
 }
 
-/** 搜索排序：最新、最早、人气（人气需官方会员，失败由调用方处理）。 */
-type PixivSearchOrder = 'date_desc' | 'date_asc' | 'popular_desc'
+/** 热门标签条目。 */
+export interface PixivTrendingTagItem {
+    /** 标签原文 */
+    readonly tag: string
+    /** 译名；上游没有时为空串 */
+    readonly translatedName: string
+}
+
+/** 搜索联想原始响应。 */
+interface RawAutocompletePayload {
+    readonly search_auto_complete_keywords?: readonly unknown[]
+}
+
+/** 热门标签原始响应。 */
+interface RawTrendingTagsPayload {
+    readonly trend_tags?: readonly {
+        readonly tag?: unknown
+        readonly translated_name?: unknown
+    }[]
+}
+
+/** 搜索排序：最新、最早、综合人气与分性别人气（人气需官方会员，失败由调用方处理）。 */
+type PixivSearchOrder =
+    'date_desc' | 'date_asc' | 'popular_desc' | 'popular_male_desc' | 'popular_female_desc'
+
+/** 搜索对象：部分匹配标签、完整匹配标签、标题与说明。 */
+type PixivSearchTarget = 'partial_match_for_tags' | 'exact_match_for_tags' | 'title_and_caption'
 
 /** 标签搜索参数。 */
 export interface PixivSearchOptions {
@@ -326,6 +417,8 @@ export interface PixivSearchOptions {
     readonly limit?: number
     /** 排序方式，默认按发布时间倒序 */
     readonly order?: PixivSearchOrder
+    /** 搜索对象，默认部分匹配标签 */
+    readonly searchTarget?: PixivSearchTarget
 }
 
 /**
@@ -333,7 +426,19 @@ export interface PixivSearchOptions {
  *
  * 对应上游 `/v1/illust/ranking` 的 `mode` 参数；推荐流只用日榜。
  */
-export type PixivRankingMode = 'day' | 'week' | 'month' | 'day_male' | 'day_female' | 'day_r18'
+export type PixivRankingMode =
+    | 'day'
+    | 'day_male'
+    | 'day_female'
+    | 'week_original'
+    | 'week_rookie'
+    | 'week'
+    | 'month'
+    | 'day_ai'
+    | 'day_r18_ai'
+    | 'day_r18'
+    | 'week_r18'
+    | 'week_r18g'
 
 /** 收藏状态。 */
 export interface PixivBookmarkState {
@@ -376,6 +481,7 @@ interface RawIllust {
     readonly create_date?: unknown
     readonly x_restrict?: unknown
     readonly sanity_level?: unknown
+    readonly illust_ai_type?: unknown
     readonly total_view?: unknown
     readonly total_bookmarks?: unknown
     readonly comment_count?: unknown
@@ -392,9 +498,17 @@ interface RawUser {
     readonly comment?: unknown
     readonly is_followed?: unknown
     readonly total_illusts?: unknown
+    readonly total_follow_users?: unknown
+    readonly total_follwer_users?: unknown
     readonly profile_image_urls?: {
         readonly px_170x170?: unknown
         readonly medium?: unknown
+    }
+    readonly profile?: {
+        readonly image_urls?: {
+            readonly medium?: unknown
+            readonly big?: unknown
+        }
     }
 }
 
@@ -676,6 +790,7 @@ export class PixivClient {
             createDate: typeof illust.create_date === 'string' ? illust.create_date : null,
             xRestrict: illust.x_restrict === 1 ? 1 : illust.x_restrict === 2 ? 2 : (0 as const),
             sanityLevel: countOf(illust.sanity_level) || 1,
+            aiType: illust.illust_ai_type === 2 ? 2 : illust.illust_ai_type === 1 ? 1 : 0,
             stats: {
                 views: countOf(illust.total_view),
                 bookmarks: countOf(illust.total_bookmarks),
@@ -759,6 +874,7 @@ export class PixivClient {
         offset = 0,
         limit = 30,
         restrict: 'public' | 'private' = 'public',
+        tag?: string,
     ): Promise<PixivBookmarksPage> {
         if (!this.userId) {
             throw new AppError('UNAVAILABLE', '缺少 Pixiv 用户 ID，请重新登录')
@@ -770,6 +886,9 @@ export class PixivClient {
             offset: String(offset),
             limit: String(limit),
         })
+        if (tag !== undefined && tag.length > 0) {
+            query.set('tag', tag)
+        }
         const response = await this.request(`/v1/user/bookmarks/illust?${query.toString()}`)
         const payload = await this.readJson<RawIllustListPayload>(response)
         return this.readIllustList(payload, offset, limit)
@@ -840,6 +959,262 @@ export class PixivClient {
     }
 
     /**
+     * 读取用户列表的通用实现。
+     *
+     * @param path 端点路径
+     * @param params 固定查询参数
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 用户分页
+     */
+    private async readUsers(
+        path: string,
+        params: Record<string, string>,
+        offset: number,
+        limit: number,
+    ): Promise<PixivUserListPage> {
+        const query = new URLSearchParams({
+            ...params,
+            filter: 'for_android',
+            offset: String(offset),
+            limit: String(limit),
+        })
+        const response = await this.request(`${path}?${query.toString()}`)
+        const payload = await this.readJson<{
+            users?: readonly RawUser[]
+            next_url?: unknown
+        }>(response)
+        const users = (payload.users ?? []).map((user): PixivUserBrief => {
+            const avatar = user.profile_image_urls?.px_170x170 ?? user.profile_image_urls?.medium
+            return {
+                userId: normalizeId(user.id) ?? '',
+                userName: typeof user.name === 'string' ? user.name : '',
+                account: typeof user.account === 'string' ? user.account : '',
+                avatarUrl: typeof avatar === 'string' ? avatar : null,
+                following: user.is_followed === true,
+            }
+        })
+        const hasNext = typeof payload.next_url === 'string' && payload.next_url.length > 0
+        return { users, nextOffset: hasNext ? offset + limit : null }
+    }
+
+    /**
+     * 读取上游推荐的画师。
+     *
+     * 官方端点 `/v1/user/recommended`，需要登录。
+     *
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 用户分页
+     */
+    async usersRecommended(offset = 0, limit = 30): Promise<PixivUserListPage> {
+        return this.readUsers('/v1/user/recommended', {}, offset, limit)
+    }
+
+    /**
+     * 读取与指定画师相似的画师。
+     *
+     * 官方端点 `/v1/user/related`，需要登录。
+     *
+     * @param userId 种子画师 ID
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 用户分页
+     */
+    async userRelated(userId: string, offset = 0, limit = 30): Promise<PixivUserListPage> {
+        return this.readUsers('/v1/user/related', { seed_user_id: userId }, offset, limit)
+    }
+
+    /**
+     * 按关键词搜索画师。
+     *
+     * 官方端点 `/v1/search/user`，需要登录。
+     *
+     * @param word 搜索词
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 用户分页
+     */
+    async searchUser(word: string, offset = 0, limit = 30): Promise<PixivUserListPage> {
+        return this.readUsers('/v1/search/user', { word }, offset, limit)
+    }
+
+    /**
+     * 读取作品评论。
+     *
+     * 官方端点 `/v3/illust/comments`，响应为 `{ comments, next_url }`。
+     *
+     * @param illustId 作品 ID
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 评论分页
+     */
+    async comments(illustId: string, offset = 0, limit = 30): Promise<PixivCommentPage> {
+        return this.readComments('/v3/illust/comments', { illust_id: illustId }, offset, limit)
+    }
+
+    /**
+     * 读取某条评论的回复。
+     *
+     * 官方端点 `/v2/illust/comment/replies`。
+     *
+     * @param commentId 父评论 ID
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 评论分页
+     */
+    async commentReplies(commentId: string, offset = 0, limit = 30): Promise<PixivCommentPage> {
+        return this.readComments(
+            '/v2/illust/comment/replies',
+            { comment_id: commentId },
+            offset,
+            limit,
+        )
+    }
+
+    /**
+     * 读取评论的通用实现。
+     *
+     * @param path 端点路径
+     * @param params 固定查询参数
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 评论分页
+     */
+    private async readComments(
+        path: string,
+        params: Record<string, string>,
+        offset: number,
+        limit: number,
+    ): Promise<PixivCommentPage> {
+        const query = new URLSearchParams({
+            ...params,
+            filter: 'for_android',
+            offset: String(offset),
+            limit: String(limit),
+        })
+        const response = await this.request(`${path}?${query.toString()}`)
+        const payload = await this.readJson<{
+            comments?: readonly {
+                readonly id?: unknown
+                readonly comment?: unknown
+                readonly user?: RawUser
+                readonly parent_comment?: { readonly id?: unknown }
+                readonly created_at?: unknown
+                readonly has_replies?: unknown
+            }[]
+            next_url?: unknown
+        }>(response)
+        const comments = (payload.comments ?? []).map((entry): PixivComment => {
+            const avatar =
+                entry.user?.profile_image_urls?.px_170x170 ?? entry.user?.profile_image_urls?.medium
+            return {
+                id: normalizeId(entry.id) ?? '',
+                content: typeof entry.comment === 'string' ? entry.comment : '',
+                userId: normalizeId(entry.user?.id) ?? '',
+                userName: typeof entry.user?.name === 'string' ? entry.user.name : '',
+                avatarUrl: typeof avatar === 'string' ? avatar : null,
+                parentCommentId: normalizeId(entry.parent_comment?.id) ?? null,
+                created: typeof entry.created_at === 'string' ? entry.created_at : '',
+                hasReplies: entry.has_replies === true,
+            }
+        })
+        const hasNext = typeof payload.next_url === 'string' && payload.next_url.length > 0
+        return { comments, nextOffset: hasNext ? offset + limit : null }
+    }
+
+    /**
+     * 发表评论或回复。
+     *
+     * 官方端点 `/v1/illust/comment/add`；回复时带 `parent_comment_id`。
+     *
+     * @param illustId 作品 ID
+     * @param comment 评论正文
+     * @param parentCommentId 回复的父评论 ID；顶层评论省略
+     * @returns 新评论 ID 与时间
+     * @throws {AppError} 未登录、限流或上游拒绝时抛出
+     */
+    async addComment(
+        illustId: string,
+        comment: string,
+        parentCommentId?: string,
+    ): Promise<{ id: string; created: string }> {
+        const body = new URLSearchParams({ illust_id: illustId, comment })
+        if (parentCommentId !== undefined && parentCommentId.length > 0) {
+            body.set('parent_comment_id', parentCommentId)
+        }
+        const response = await this.request('/v1/illust/comment/add', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString(),
+        })
+        const payload = await response.json().catch(() => ({}))
+        const created = (payload as { comment?: { id?: unknown; created_at?: unknown } }).comment
+        return {
+            id: normalizeId(created?.id) ?? '',
+            created: typeof created?.created_at === 'string' ? created.created_at : '',
+        }
+    }
+
+    /**
+     * 读取官方特辑。
+     *
+     * 官方端点 `/v1/spotlight/articles`。
+     *
+     * @param offset 起始偏移
+     * @param limit 单页数量
+     * @returns 特辑分页
+     */
+    async spotlight(offset = 0, limit = 30): Promise<PixivSpotlightPage> {
+        const query = new URLSearchParams({
+            filter: 'for_android',
+            category: 'all',
+            offset: String(offset),
+            limit: String(limit),
+        })
+        const response = await this.request(`/v1/spotlight/articles?${query.toString()}`)
+        const payload = await this.readJson<{
+            spotlight_articles?: readonly {
+                readonly id?: unknown
+                readonly title?: unknown
+                readonly thumbnail?: unknown
+                readonly article_url?: unknown
+                readonly publish_date?: unknown
+            }[]
+            next_url?: unknown
+        }>(response)
+        const items = (payload.spotlight_articles ?? []).map((entry): PixivSpotlightItem => ({
+            id: normalizeId(entry.id) ?? '',
+            title: typeof entry.title === 'string' ? entry.title : '',
+            thumbnail: typeof entry.thumbnail === 'string' ? entry.thumbnail : null,
+            articleUrl: typeof entry.article_url === 'string' ? entry.article_url : '',
+            publishDate: typeof entry.publish_date === 'string' ? entry.publish_date : '',
+        }))
+        const hasNext = typeof payload.next_url === 'string' && payload.next_url.length > 0
+        return { items, nextOffset: hasNext ? offset + limit : null }
+    }
+
+    /**
+     * 读取当前账号的收藏标签。
+     *
+     * 官方端点 `/v1/user/bookmark-tags/illust`，需要登录。
+     *
+     * @returns 收藏标签列表
+     */
+    async bookmarkTags(): Promise<PixivBookmarkTag[]> {
+        const response = await this.request('/v1/user/bookmark-tags/illust?publicity=public')
+        const payload = await this.readJson<{
+            bookmark_tags?: readonly { readonly name?: unknown; readonly count?: unknown }[]
+        }>(response)
+        return (payload.bookmark_tags ?? [])
+            .map((entry): PixivBookmarkTag => ({
+                name: typeof entry.name === 'string' ? entry.name : '',
+                count: typeof entry.count === 'number' ? entry.count : 0,
+            }))
+            .filter((entry) => entry.name.length > 0)
+    }
+
+    /**
      * 读取作者资料（昵称、账号、自述、头像、关注状态与公开作品总数）。
      *
      * @param userId 作者 ID
@@ -859,16 +1234,22 @@ export class PixivClient {
             throw new AppError('UNAVAILABLE', 'Pixiv 响应缺少作者数据')
         }
         const avatar = user.profile_image_urls?.px_170x170 ?? user.profile_image_urls?.medium
+        const cover = user.profile?.image_urls?.big ?? user.profile?.image_urls?.medium
         const total = Number(payload.profile?.total_illusts ?? user.total_illusts ?? 0)
+        const followingCount = Number(user.total_follow_users ?? 0)
+        const followerCount = Number(user.total_follwer_users ?? 0)
         return {
             userId: normalizeId(user.id) ?? userId,
             userName: String(user.name ?? ''),
             account: typeof user.account === 'string' ? user.account : '',
             comment: typeof user.comment === 'string' ? user.comment : '',
             avatarUrl: typeof avatar === 'string' ? avatar : null,
+            coverUrl: typeof cover === 'string' ? cover : null,
             // `is_followed` 缺失表示上游没回答，不能当成「未关注」把本地记录冲掉。
             following: typeof user.is_followed === 'boolean' ? user.is_followed : null,
             totalWorks: Number.isFinite(total) && total > 0 ? total : 0,
+            followingCount: Number.isFinite(followingCount) ? followingCount : null,
+            followerCount: Number.isFinite(followerCount) ? followerCount : null,
         }
     }
 
@@ -907,7 +1288,7 @@ export class PixivClient {
         const query = new URLSearchParams({
             filter: 'for_android',
             word: options.word,
-            search_target: 'partial_match_for_tags',
+            search_target: options.searchTarget ?? 'partial_match_for_tags',
             sort: options.order ?? 'date_desc',
             offset: String(offset),
             limit: String(limit),
@@ -918,6 +1299,72 @@ export class PixivClient {
             ...this.readIllustList(payload, offset, limit),
             tagTranslations: collectTagTranslations(payload),
         }
+    }
+
+    /**
+     * 读取输入联想词。
+     *
+     * 官方端点 `/v2/search/autocomplete`，返回 `search_auto_complete_keywords`；
+     * 去空、去重并截断到 10 条，界面直接铺成候选列表。
+     *
+     * @param word 输入中的关键词
+     * @returns 候选词列表
+     * @throws {AppError} 鉴权失败、限流重试耗尽或响应异常时抛出
+     */
+    async searchAutocomplete(word: string): Promise<string[]> {
+        const query = new URLSearchParams({
+            merge_plain_keyword_results: 'true',
+            word,
+        })
+        const response = await this.request(`/v2/search/autocomplete?${query.toString()}`)
+        const payload = await this.readJson<RawAutocompletePayload>(response)
+        const words: string[] = []
+        const seen = new Set<string>()
+        for (const item of payload.search_auto_complete_keywords ?? []) {
+            if (typeof item !== 'string') {
+                continue
+            }
+            const text = item.trim()
+            if (text.length === 0 || seen.has(text)) {
+                continue
+            }
+            seen.add(text)
+            words.push(text)
+            if (words.length >= 10) {
+                break
+            }
+        }
+        return words
+    }
+
+    /**
+     * 读取插画热门标签。
+     *
+     * 官方端点 `/v1/trending-tags/illust`，响应里每项带原文与译名；
+     * 译名为空时回退原文，供搜索首页直接铺标签入口。
+     *
+     * @returns 热门标签列表
+     * @throws {AppError} 鉴权失败、限流重试耗尽或响应异常时抛出
+     */
+    async trendingTags(): Promise<PixivTrendingTagItem[]> {
+        const response = await this.request('/v1/trending-tags/illust?filter=for_android')
+        const payload = await this.readJson<RawTrendingTagsPayload>(response)
+        const items: PixivTrendingTagItem[] = []
+        for (const entry of payload.trend_tags ?? []) {
+            const tag = typeof entry.tag === 'string' ? entry.tag.trim() : ''
+            if (tag.length === 0) {
+                continue
+            }
+            items.push({
+                tag,
+                translatedName:
+                    typeof entry.translated_name === 'string' ? entry.translated_name.trim() : '',
+            })
+            if (items.length >= 20) {
+                break
+            }
+        }
+        return items
     }
 
     /**
@@ -979,6 +1426,7 @@ export class PixivClient {
      * @param offset 起始偏移，默认 0
      * @param limit 单页数量，默认 30
      * @param mode 榜单类型（日榜、周榜、月榜等），默认 `day`
+     * @param date 榜单日期（YYYY-MM-DD）；省略表示当日
      * @returns 当页插画与下一页偏移
      * @throws {AppError} 鉴权失败、限流重试耗尽或响应异常时抛出
      */
@@ -986,6 +1434,7 @@ export class PixivClient {
         offset = 0,
         limit = 30,
         mode: PixivRankingMode = 'day',
+        date?: string,
     ): Promise<PixivIllustListPage> {
         const query = new URLSearchParams({
             mode,
@@ -993,6 +1442,9 @@ export class PixivClient {
             offset: String(offset),
             limit: String(limit),
         })
+        if (date !== undefined && date.length > 0) {
+            query.set('date', date)
+        }
         const response = await this.request(`/v1/illust/ranking?${query.toString()}`)
         const payload = await this.readJson<RawIllustListPayload>(response)
         return this.readIllustList(payload, offset, limit)
@@ -1017,6 +1469,30 @@ export class PixivClient {
             limit: String(limit),
         })
         const response = await this.request(`/v1/illust/new?${query.toString()}`)
+        const payload = await this.readJson<RawIllustListPayload>(response)
+        return this.readIllustList(payload, offset, limit)
+    }
+
+    /**
+     * 读取与指定作品相关的插画。
+     *
+     * 官方端点 `/v2/illust/related`，响应用 `{ illusts, next_url }` 结构，
+     * 与其它列表共用映射与翻页判定；未登录时上游返回 401。
+     *
+     * @param illustId 作品 ID
+     * @param offset 起始偏移，默认 0
+     * @param limit 单页数量，默认 30
+     * @returns 当页插画与下一页偏移
+     * @throws {AppError} 鉴权失败、限流重试耗尽或响应异常时抛出
+     */
+    async relatedIllusts(illustId: string, offset = 0, limit = 30): Promise<PixivIllustListPage> {
+        const query = new URLSearchParams({
+            illust_id: illustId,
+            filter: 'for_android',
+            offset: String(offset),
+            limit: String(limit),
+        })
+        const response = await this.request(`/v2/illust/related?${query.toString()}`)
         const payload = await this.readJson<RawIllustListPayload>(response)
         return this.readIllustList(payload, offset, limit)
     }

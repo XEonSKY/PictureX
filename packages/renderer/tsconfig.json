@@ -10,5 +10,5 @@
     },
     "include": ["src/**/*.ts"],
     "exclude": ["src/**/*.test.ts"],
-    "references": [{ "path": "../contracts" }, { "path": "../plugin-api" }, { "path": "../ui" }]
+    "references": [{ "path": "../contracts" }, { "path": "../plugin-api" }, { "path": "../app-ui" }]
 }

@@ -15,14 +15,18 @@ const allModules = { models: true, pixiv: true, ai: true, updates: true }
 function settings(
     overrides: Partial<{
         proxyMode: 'system' | 'global' | 'none'
-        proxyUrl: string
+        proxyProtocol: 'http' | 'https'
+        proxyHost: string
+        proxyPort: number
         proxyScope: 'all' | 'modules'
         proxyModules: typeof allModules
     }> = {},
 ) {
     return {
         proxyMode: 'global' as const,
-        proxyUrl: 'http://127.0.0.1:7890',
+        proxyProtocol: 'http' as const,
+        proxyHost: '127.0.0.1',
+        proxyPort: 7890,
         proxyScope: 'all' as const,
         proxyModules: allModules,
         ...overrides,
@@ -43,7 +47,7 @@ describe('Pixiv 代理解析', () => {
     })
 
     it('global 模式但地址为空时视为直连', () => {
-        configureNetwork(settings({ proxyUrl: '   ' }))
+        configureNetwork(settings({ proxyHost: '   ' }))
         expect(resolveProxy('pixiv')).toBeNull()
         expect(describeProxy('pixiv')).toBe('direct')
     })
@@ -66,7 +70,7 @@ describe('Pixiv 代理解析', () => {
         const original = process.env['HTTPS_PROXY']
         process.env['HTTPS_PROXY'] = 'http://10.0.0.2:8080'
         try {
-            configureNetwork(settings({ proxyMode: 'system', proxyUrl: '' }))
+            configureNetwork(settings({ proxyMode: 'system', proxyHost: '' }))
             expect(resolveProxy('pixiv')).toBe('http://10.0.0.2:8080')
         } finally {
             if (original === undefined) {

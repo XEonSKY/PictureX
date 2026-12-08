@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxButton, PxEmpty, PxIcon, PxTag } from '@picturex/ui'
+import { PxButton, PxEmpty, PxIcon, PxTag } from '@xeonsky/app-ui'
+import type { PixivUserPage } from '@picturex/contracts'
+import PixivAvatar from './PixivAvatar.vue'
 import PixivCollectionPage from './PixivCollectionPage.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
+import { loadPixivImageUrl } from './pixiv-images'
+import { listPixivRelatedUsers } from '../../api/pixiv'
 import type { PixivWorkOpenRequest } from '../../lib/pixiv-viewer'
 import { usePixivAuthorProfile } from '../../lib/pixiv-data'
 import { usePixivOfflineMode } from '../../lib/pixiv-offline'
@@ -50,7 +54,29 @@ const emit = defineEmits<{
     error: [message: string]
     /** 在线作品列表从失败中恢复：透传给页面清零计数 */
     recovered: []
+    /** 打开相关画师的作者页 */
+    'related-author': [target: { userId: string; userName: string; online: boolean }]
 }>()
+
+/** 相关画师：与当前作者相似的上游画师，只在在线象限出现。 */
+const relatedUsers = ref<PixivUserPage['items']>([])
+
+// 换作者就重拉相关画师；纯本地键没有上游 ID，直接跳过。
+watch(
+    () => props.userId,
+    async (userId) => {
+        relatedUsers.value = []
+        if (!/^\d+$/.test(userId.trim())) {
+            return
+        }
+        try {
+            relatedUsers.value = (await listPixivRelatedUsers(userId.trim(), { limit: 12 })).items
+        } catch {
+            relatedUsers.value = []
+        }
+    },
+    { immediate: true },
+)
 
 /** 作者资料：读取、补全与关注都由数据层承担。 */
 const {
@@ -114,10 +140,27 @@ const onlineSource = computed<boolean>(() => props.source === 'online')
 /** 本地模式：不加载任何远程封面。 */
 const offline = usePixivOfflineMode()
 
-/** 作者页背景：用最近作品的封面做模糊背景，缺失或本地模式时只用主题底色。 */
+/** 远程封面经代理后的签名地址；本地封面缺失时用它兜底。 */
+const remoteCover = ref<string | null>(null)
+
+watch(
+    () => [detail.value?.coverThumbUrl, detail.value?.coverRemoteUrl, offline.value] as const,
+    ([local, remote, isOffline]) => {
+        remoteCover.value = null
+        if (local || isOffline || !remote) {
+            return
+        }
+        void loadPixivImageUrl(remote, { usage: 'cover' }).then((url) => {
+            remoteCover.value = url
+        })
+    },
+    { immediate: true },
+)
+
+/** 作者页背景：优先本地封面，本地缺失时用代理后的远程封面；都缺失时只用主题底色。 */
 const headStyle = computed<Record<string, string>>(() => {
     const style: Record<string, string> = {}
-    const cover = offline.value ? null : detail.value?.coverThumbUrl
+    const cover = offline.value ? null : (detail.value?.coverThumbUrl ?? remoteCover.value)
     if (cover) {
         style['--collection-cover'] = `url("${cover}")`
     }
@@ -248,6 +291,35 @@ async function toggleFollow(): Promise<void> {
                     </div>
                 </div>
             </div>
+            <!-- 相关画师：与当前作者相似的上游画师，点击直接进入其作者页。 -->
+            <div v-if="relatedUsers.length > 0" class="author__related">
+                <p class="author__related-title">{{ t('pixiv.author.relatedAuthors') }}</p>
+                <div class="author__related-row">
+                    <button
+                        v-for="user in relatedUsers"
+                        :key="user.userId"
+                        type="button"
+                        class="author__related-item"
+                        :title="user.userName"
+                        @click="
+                            emit('related-author', {
+                                userId: user.userId,
+                                userName: user.userName,
+                                online: true,
+                            })
+                        "
+                    >
+                        <span class="author__related-avatar">
+                            <PixivAvatar
+                                :url="user.avatarUrl"
+                                :name="user.userName"
+                                fallback-class="author__related-initial"
+                            />
+                        </span>
+                        <span class="author__related-name">{{ user.userName }}</span>
+                    </button>
+                </div>
+            </div>
         </template>
         <template #offline>
             <div class="author__offline">
@@ -303,6 +375,68 @@ async function toggleFollow(): Promise<void> {
     display: flex;
     align-items: flex-start;
     gap: var(--px-space-12);
+}
+
+.author__related {
+    display: flex;
+    flex-direction: column;
+    gap: var(--px-space-8);
+    margin-top: var(--px-space-12);
+}
+
+.author__related-title {
+    margin: 0;
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-12);
+}
+
+.author__related-row {
+    display: flex;
+    gap: var(--px-space-8);
+    overflow-x: auto;
+}
+
+.author__related-item {
+    display: flex;
+    width: 72px;
+    flex: 0 0 72px;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--px-space-4);
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+}
+
+.author__related-avatar {
+    position: relative;
+    display: block;
+    width: 48px;
+    height: 48px;
+    overflow: hidden;
+    border-radius: var(--px-radius-full);
+    background: var(--px-color-bg-2);
+}
+
+.author__related-initial {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-16);
+}
+
+.author__related-name {
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-11);
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .author__avatar {

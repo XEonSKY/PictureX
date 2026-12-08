@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxDialog } from '@picturex/ui'
+import { PxDialog } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 
 /** 组件属性。 */

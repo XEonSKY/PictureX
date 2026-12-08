@@ -138,6 +138,20 @@ describe('copyDataTree', () => {
         expect(readFileSync(join(target, 'keep.db'), 'utf8')).toBe('keep')
     })
 
+    it('主库存在时连同 WAL/共享内存一起复制，避免丢提交', async () => {
+        const source = makeDir('wal-source')
+        const target = join(root, 'wal-target')
+        writeFileSync(join(source, 'app.db'), 'main')
+        writeFileSync(join(source, 'app.db-wal'), 'wal')
+        writeFileSync(join(source, 'app.db-shm'), 'shm')
+
+        const result = await copyDataTree({ source, target })
+
+        expect(result.copied).toBe(3)
+        expect(readFileSync(join(target, 'app.db-wal'), 'utf8')).toBe('wal')
+        expect(readFileSync(join(target, 'app.db-shm'), 'utf8')).toBe('shm')
+    })
+
     it('占用文件重试后记入 skipped，其余文件仍复制成功', async () => {
         const source = makeDir('busy-source')
         const target = join(root, 'busy-target')

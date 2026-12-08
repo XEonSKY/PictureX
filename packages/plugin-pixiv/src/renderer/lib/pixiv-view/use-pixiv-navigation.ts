@@ -9,9 +9,14 @@ import {
     type Ref,
 } from 'vue'
 import type { PixivWorkSummary } from '@picturex/contracts'
-import { APP_EVENTS } from '@picturex/renderer/lib/app-events'
+import { APP_EVENTS, appEventDetail } from '@picturex/renderer/lib/app-events'
 import { t } from '@picturex/renderer/lib/i18n'
 import * as navigation from '@picturex/renderer/lib/navigation'
+import {
+    registerHistoryForwardInterceptor,
+    registerHistoryInterceptor,
+} from '@picturex/renderer/lib/history'
+import type { PixivSection } from '../pixiv-section'
 import {
     consumePendingPixivAuthor,
     consumePendingPixivTag,
@@ -61,8 +66,36 @@ export interface UsePixivNavigationOptions {
     closeViewer: () => void
 }
 
+/** 一条可回放的路由快照。 */
+interface PixivRouteSnapshot {
+    /** 一级分区 */
+    readonly section: PixivSection
+    /** 子视图 */
+    readonly mode: PixivMode
+    /** 作者页目标 */
+    readonly authorTarget: PixivAuthorTarget | null
+    /** 标签页目标 */
+    readonly tagTarget: string
+    /** 系列页目标 */
+    readonly seriesTarget: PixivSeriesTarget | null
+    /** 我的主页页签 */
+    readonly meTab: 'bookmarks' | 'following' | 'followers' | 'history'
+}
+
 /** 模式栈与导航状态。 */
 export interface PixivNavigationState {
+    /** 当前一级分区 */
+    section: Ref<PixivSection>
+    /** 切换一级分区 */
+    openSection: (next: PixivSection) => void
+    /** 回到数据首页 */
+    resetToHome: () => void
+    /** 是否有内部后退记录 */
+    canGoBack: ComputedRef<boolean>
+    /** 是否有内部前进记录 */
+    canGoForward: ComputedRef<boolean>
+    /** 页面内部前进 */
+    goForward: () => boolean
     /** 当前子视图 */
     mode: Ref<PixivMode>
     /** 当前作者页目标 */
@@ -81,8 +114,8 @@ export interface PixivNavigationState {
     saveScroll: () => void
     /** 进入子视图并记下来源，返回时按栈回退 */
     navigateTo: (next: PixivMode) => void
-    /** 返回上一级；栈空时回到作品库 */
-    goBack: () => void
+    /** 返回上一级；栈空时回到作品库/首页，返回是否消费 */
+    goBack: () => boolean
     /** 进入我的主页 */
     openMe: (tab?: 'bookmarks' | 'following' | 'followers' | 'history') => void
     /** 进入作者页 */
@@ -110,8 +143,12 @@ const localAuthorPrefix = 'name:'
  * @returns 模式栈、目标、文案与导航方法
  */
 export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNavigationState {
-    /** 模式栈：每次进入子视图记下来源。 */
-    const modeStack = ref<PixivMode[]>([])
+    /** 当前一级分区：首页、作品、作者、标签。 */
+    const section = ref<PixivSection>('home')
+    /** 后退栈：每次站内跳转前记录当前路由。 */
+    const backStack = ref<PixivRouteSnapshot[]>([])
+    /** 前进栈：后退时把当前路由压进去。 */
+    const forwardStack = ref<PixivRouteSnapshot[]>([])
     /** 当前子视图。 */
     const mode = ref<PixivMode>('library')
     /** 当前作者页目标。 */
@@ -124,6 +161,51 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
     const meTab = ref<'bookmarks' | 'following' | 'followers' | 'history'>('bookmarks')
 
     /**
+     * 当前路由快照；目标对象做浅拷贝，避免后续改写污染历史。
+     *
+     * @returns 路由快照
+     */
+    function snapshot(): PixivRouteSnapshot {
+        return {
+            section: section.value,
+            mode: mode.value,
+            authorTarget: authorTarget.value ? { ...authorTarget.value } : null,
+            tagTarget: tagTarget.value,
+            seriesTarget: seriesTarget.value
+                ? { ...seriesTarget.value, works: [...seriesTarget.value.works] }
+                : null,
+            meTab: meTab.value,
+        }
+    }
+
+    /**
+     * 回放一条历史快照。
+     *
+     * @param route 路由快照
+     * @returns 无
+     */
+    function restore(route: PixivRouteSnapshot): void {
+        section.value = route.section
+        mode.value = route.mode
+        authorTarget.value = route.authorTarget ? { ...route.authorTarget } : null
+        tagTarget.value = route.tagTarget
+        seriesTarget.value = route.seriesTarget
+            ? { ...route.seriesTarget, works: [...route.seriesTarget.works] }
+            : null
+        meTab.value = route.meTab
+    }
+
+    /**
+     * 站内跳转前记录当前路由，并清空前进分支。
+     *
+     * @returns 无
+     */
+    function rememberRoute(): void {
+        backStack.value.push(snapshot())
+        forwardStack.value = []
+    }
+
+    /**
      * 进入子视图并记下来源，返回时按栈回退。
      *
      * @param next 目标子视图
@@ -133,17 +215,73 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
         if (next === mode.value) {
             return
         }
-        modeStack.value.push(mode.value)
+        rememberRoute()
         mode.value = next
     }
 
     /**
-     * 返回上一级；栈空时回到作品库。
+     * 切换一级分区。
      *
+     * @param next 目标分区
      * @returns 无
      */
-    function goBack(): void {
-        mode.value = modeStack.value.pop() ?? 'library'
+    function openSection(next: PixivSection): void {
+        if (next === section.value && mode.value === 'library') {
+            return
+        }
+        rememberRoute()
+        section.value = next
+        mode.value = 'library'
+    }
+
+    /** 回到数据首页并清空站内前进分支。 */
+    function resetToHome(): void {
+        if (mode.value === 'library' && section.value === 'home') {
+            return
+        }
+        rememberRoute()
+        section.value = 'home'
+        mode.value = 'library'
+    }
+
+    /**
+     * 返回上一级：优先站内历史，其次子视图，最后回首页。
+     *
+     * @returns 是否消费了这次后退
+     */
+    function goBack(): boolean {
+        const previous = backStack.value.pop()
+        if (previous) {
+            forwardStack.value.push(snapshot())
+            restore(previous)
+            return true
+        }
+        if (mode.value !== 'library') {
+            forwardStack.value.push(snapshot())
+            mode.value = 'library'
+            return true
+        }
+        if (section.value !== 'home') {
+            forwardStack.value.push(snapshot())
+            section.value = 'home'
+            return true
+        }
+        return false
+    }
+
+    /**
+     * 前进一步：回放后退时压入的路由。
+     *
+     * @returns 是否消费了这次前进
+     */
+    function goForward(): boolean {
+        const next = forwardStack.value.pop()
+        if (!next) {
+            return false
+        }
+        backStack.value.push(snapshot())
+        restore(next)
+        return true
     }
 
     /**
@@ -154,8 +292,12 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
      */
     function openMe(tab: 'bookmarks' | 'following' | 'followers' | 'history' = 'bookmarks'): void {
         options.closeViewer()
+        if (mode.value === 'me' && meTab.value === tab) {
+            return
+        }
+        rememberRoute()
         meTab.value = tab
-        navigateTo('me')
+        mode.value = 'me'
     }
 
     /**
@@ -165,8 +307,12 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
      * @returns 无
      */
     function openAuthor(author: PixivAuthorTarget): void {
+        if (mode.value === 'author' && authorTarget.value?.userId === author.userId) {
+            return
+        }
+        rememberRoute()
         authorTarget.value = { ...author }
-        navigateTo('author')
+        mode.value = 'author'
     }
 
     /**
@@ -177,12 +323,13 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
      */
     function openAuthorByKey(key: string): void {
         const local = key.startsWith(localAuthorPrefix)
+        rememberRoute()
         authorTarget.value = {
             userId: key,
             userName: local ? key.slice(localAuthorPrefix.length) : key,
             online: !local,
         }
-        navigateTo('author')
+        mode.value = 'author'
     }
 
     /**
@@ -192,8 +339,12 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
      * @returns 无
      */
     function openTag(tag: string): void {
+        if (mode.value === 'tag' && tagTarget.value === tag) {
+            return
+        }
+        rememberRoute()
         tagTarget.value = tag
-        navigateTo('tag')
+        mode.value = 'tag'
     }
 
     /**
@@ -206,8 +357,9 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
      * @returns 无
      */
     function openSeries(target: PixivSeriesTarget): void {
+        rememberRoute()
         seriesTarget.value = { ...target, works: [...target.works] }
-        navigateTo('series')
+        mode.value = 'series'
     }
 
     /**
@@ -258,7 +410,7 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
             case 'me':
                 return `pixiv:me:${meTab.value}`
             default:
-                return `pixiv:library:${options.source.value}`
+                return `pixiv:${section.value}:${options.source.value}`
         }
     })
 
@@ -362,6 +514,22 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
      *
      * @returns 无
      */
+    /** 历史拦截注销函数。 */
+    let unregisterBack: (() => void) | null = null
+    let unregisterForward: (() => void) | null = null
+
+    /**
+     * 侧栏点击 Pixiv：回到数据首页。
+     *
+     * @param event 导航事件
+     * @returns 无
+     */
+    function onNavHome(event: Event): void {
+        if (appEventDetail(event) === 'pixiv') {
+            resetToHome()
+        }
+    }
+
     function bindNavigationListeners(): void {
         // 系统唤醒或从其它视图返回时，可能有待打开的作者页 / 标签页请求。
         window.addEventListener(APP_EVENTS.resume, consumePendingAuthorAndCloseViewer)
@@ -370,6 +538,12 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
         window.addEventListener(OPEN_PIXIV_AUTHOR_EVENT, consumePendingAuthorAndCloseViewer)
         window.addEventListener(OPEN_PIXIV_TAG_EVENT, consumePendingTagAndCloseViewer)
         window.addEventListener(navigation.NAVIGATE_EVENT, onNavigateRequest)
+        window.addEventListener(APP_EVENTS.navHome, onNavHome)
+        // 页面内部先消费鼠标侧键 / Alt+方向键；消费不了再交给主壳的视图历史。
+        unregisterBack?.()
+        unregisterForward?.()
+        unregisterBack = registerHistoryInterceptor(goBack)
+        unregisterForward = registerHistoryForwardInterceptor(goForward)
     }
 
     /**
@@ -383,6 +557,11 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
         window.removeEventListener(OPEN_PIXIV_AUTHOR_EVENT, consumePendingAuthorAndCloseViewer)
         window.removeEventListener(OPEN_PIXIV_TAG_EVENT, consumePendingTagAndCloseViewer)
         window.removeEventListener(navigation.NAVIGATE_EVENT, onNavigateRequest)
+        window.removeEventListener(APP_EVENTS.navHome, onNavHome)
+        unregisterBack?.()
+        unregisterForward?.()
+        unregisterBack = null
+        unregisterForward = null
     }
 
     onMounted(() => {
@@ -404,7 +583,20 @@ export function usePixivNavigation(options: UsePixivNavigationOptions): PixivNav
 
     onBeforeUnmount(unbindNavigationListeners)
 
+    /** 站内是否还有可后退的路由。 */
+    const canGoBack = computed<boolean>(
+        () => backStack.value.length > 0 || mode.value !== 'library' || section.value !== 'home',
+    )
+    /** 站内是否还有可前进的路由。 */
+    const canGoForward = computed<boolean>(() => forwardStack.value.length > 0)
+
     return {
+        section,
+        openSection,
+        resetToHome,
+        canGoBack,
+        canGoForward,
+        goForward,
         mode,
         authorTarget,
         tagTarget,

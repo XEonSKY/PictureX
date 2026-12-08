@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { TaskSummary } from '@picturex/contracts'
-import { PxButton } from '@picturex/ui'
+import { PxButton } from '@xeonsky/app-ui'
 import { t } from '../../lib/i18n'
 import TaskRow from './TaskRow.vue'
 

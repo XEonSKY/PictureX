@@ -107,8 +107,12 @@ export interface WindowBehaviorSettings {
 export interface NetworkSettings {
     /** 代理模式 */
     readonly proxyMode: 'system' | 'global' | 'none'
-    /** 全局代理地址 */
-    readonly proxyUrl: string
+    /** 代理协议（三段式：协议 + 地址 + 端口） */
+    readonly proxyProtocol: 'http' | 'https' | 'socks5'
+    /** 全局代理地址；为空表示未配置 */
+    readonly proxyHost: string
+    /** 全局代理端口 */
+    readonly proxyPort: number
     /** 代理作用范围 */
     readonly proxyScope: 'all' | 'modules'
     /** 按模块启用代理 */
@@ -298,6 +302,15 @@ export interface PictureXAppApi {
      * @returns 文件绝对路径；取消返回 null
      */
     pickFile(options?: PickFileOptions): Promise<string | null>
+    /**
+     * 选择多个文件。
+     *
+     * 路径按首次出现去重；用户取消时返回空数组，调用方无需区分取消与空选择。
+     *
+     * @param options 对话框标题与允许的扩展名（不带点）
+     * @returns 文件绝对路径列表；取消返回空数组
+     */
+    pickFiles(options?: PickFileOptions): Promise<string[]>
     /**
      * 用系统浏览器完成 Pixiv OAuth PKCE 登录。
      *

@@ -12,6 +12,7 @@ import { pixivAppHeaders } from './headers'
 import { parseJsonStringArray } from './json-array'
 import { adoptUnlinkedAssetByHash } from './local-cache'
 import { resolveDeviceId } from './store'
+import { pixivTempDir } from './paths'
 
 /** 单页原图体积上限：32MB。 */
 const PAGE_MAX_BYTES = 32 * 1024 * 1024
@@ -234,7 +235,7 @@ export async function downloadMissingPages(
 
     let downloaded = 0
     let failed = 0
-    const tempDir = join(options.dataDir, 'cache', 'pixiv-page')
+    const tempDir = pixivTempDir(options.dataDir, 'page')
     for (const page of missing) {
         if (options.signal?.aborted === true) {
             break

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { AlbumSummary } from '@picturex/contracts'
-import { PxButton, PxIcon } from '@picturex/ui'
+import { PxButton, PxIcon } from '@xeonsky/app-ui'
 import { rescanLinkedAlbum } from '../../lib/engine'
 import { t } from '../../lib/i18n'
 import SettingsRow from '../settings/SettingsRow.vue'

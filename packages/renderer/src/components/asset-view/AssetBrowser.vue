@@ -43,6 +43,7 @@ const emit = defineEmits<{
     favorite: [asset: AssetSummary]
     remove: [asset: AssetSummary]
     restore: [asset: AssetSummary]
+    purge: [asset: AssetSummary]
     'selection-change': [ids: string[]]
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
@@ -86,6 +87,7 @@ const innerProps = computed(() => ({
         @favorite="emit('favorite', $event)"
         @remove="emit('remove', $event)"
         @restore="emit('restore', $event)"
+        @purge="emit('purge', $event)"
         @selection-change="emit('selection-change', $event)"
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"

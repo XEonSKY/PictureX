@@ -85,8 +85,9 @@ describe('resolveRouteTimeout', () => {
         // 清理要删目录并清索引行，按长耗时登记。
         expect(clearPixivCacheRoute.timeout).toBe('long')
         expect(resolveRouteTimeout('DELETE', '/pixiv/cache')).toBe('long')
-        // 图片代理与标签列表保持短超时。
-        expect(resolveRouteTimeout('POST', '/pixiv/image')).toBe('default')
+        // 图片代理要下载原图，按长耗时登记；标签列表仍是短超时。
+        expect(proxyPixivImageRoute.timeout).toBe('long')
+        expect(resolveRouteTimeout('POST', '/pixiv/image')).toBe('long')
         expect(resolveRouteTimeout('GET', '/pixiv/tags')).toBe('default')
         // 与既有缺页补全不互相干扰。
         expect(resolveRouteTimeout('POST', '/albums/abc123/pixiv/fill')).toBe('long')
@@ -129,8 +130,8 @@ describe('Pixiv 0.3 路由与方法', () => {
         expect(() => clearPixivCacheRoute.body.parse({ partitions: ['remote'] })).toThrow()
 
         const stats = readPixivCacheStatsRoute.response.parse({
-            bytes: { thumb: 1, avatar: 0, cover: 0, original: 4 },
-            files: { thumb: 1, avatar: 0, cover: 0, original: 1 },
+            bytes: { thumb: 1, large: 0, avatar: 0, cover: 0, original: 4 },
+            files: { thumb: 1, large: 0, avatar: 0, cover: 0, original: 1 },
             totalBytes: 5,
             measuredAt: 1,
         })

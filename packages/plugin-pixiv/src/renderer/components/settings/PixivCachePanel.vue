@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { PixivCachePartition, PixivCacheStats } from '@picturex/contracts'
-import { PxCheckbox, PxDialog, PxIcon, PxIconButton } from '@picturex/ui'
+import { PxCheckbox, PxDialog, PxIcon, PxIconButton } from '@xeonsky/app-ui'
 import SettingsSection from '@picturex/renderer/components/settings/SettingsSection.vue'
 import { formatBytes } from '@picturex/renderer/lib/format'
 import { t } from '@picturex/renderer/lib/i18n'
@@ -114,7 +114,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.cachePixiv')" :hint="t('settings.cachePixivHint')" wide>
+    <SettingsSection :title="t('settings.cachePixiv')" wide>
         <p v-if="error" class="pixiv-cache__error" role="alert">{{ error }}</p>
         <p v-else-if="loading && !stats" class="pixiv-cache__hint">{{ t('common.loading') }}</p>
         <ul v-else class="pixiv-cache__list">

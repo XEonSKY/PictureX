@@ -10,6 +10,7 @@ import {
     savePixivCredentials,
 } from '../../src/backend/credentials.ts'
 import { readPixivStatus } from '../../src/backend/status.ts'
+import { pixivCredentialsFile } from '../../src/backend/paths.ts'
 
 const detailPayload = {
     illust: {
@@ -288,6 +289,158 @@ describe('Pixiv 客户端', () => {
         expect(latest.nextOffset).toBeNull()
     })
 
+    it('相关作品命中 /v2/illust/related 并按 next_url 翻页', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                urls.push(String(input))
+                return jsonResponse({ illusts: [detailPayload.illust], next_url: 'https://next' })
+            }) as typeof fetch,
+        })
+
+        const page = await client.relatedIllusts('123456', 0, 12)
+        expect(urls[0]).toContain('/v2/illust/related?')
+        expect(urls[0]).toContain('illust_id=123456')
+        expect(urls[0]).toContain('filter=for_android')
+        expect(urls[0]).toContain('limit=12')
+        expect(page.illusts.map((illust) => illust.id)).toEqual(['123456'])
+        expect(page.nextOffset).toBe(12)
+    })
+
+    it('搜索联想去重截断，热门标签带译名', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                urls.push(url)
+                if (url.includes('/v2/search/autocomplete')) {
+                    return jsonResponse({
+                        search_auto_complete_keywords: [' 猫 ', '猫', '', '猫耳', 'ネコ'],
+                    })
+                }
+                return jsonResponse({
+                    trend_tags: [
+                        { tag: '風景', translated_name: '风景' },
+                        { tag: '   ' },
+                        { tag: '猫' },
+                    ],
+                })
+            }) as typeof fetch,
+        })
+
+        const words = await client.searchAutocomplete('猫')
+        expect(urls[0]).toContain('/v2/search/autocomplete?')
+        expect(urls[0]).toContain('merge_plain_keyword_results=true')
+        expect(words).toEqual(['猫', '猫耳', 'ネコ'])
+
+        const tags = await client.trendingTags()
+        expect(urls[1]).toContain('/v1/trending-tags/illust?')
+        expect(urls[1]).toContain('filter=for_android')
+        expect(tags).toEqual([
+            { tag: '風景', translatedName: '风景' },
+            { tag: '猫', translatedName: '' },
+        ])
+    })
+
+    it('评论、推荐画师、特辑与收藏标签解析上游结构', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+                const url = String(input)
+                urls.push(url)
+                if (url.includes('/v3/illust/comments')) {
+                    return jsonResponse({
+                        comments: [
+                            {
+                                id: 11,
+                                comment: '很好',
+                                user: {
+                                    id: '9',
+                                    name: '评论者',
+                                    profile_image_urls: { px_170x170: 'https://a' },
+                                },
+                                created_at: '2026-01-01T00:00:00+09:00',
+                                has_replies: true,
+                            },
+                        ],
+                        next_url: 'https://next',
+                    })
+                }
+                if (url.includes('/v1/illust/comment/add')) {
+                    expect(init?.method).toBe('POST')
+                    return jsonResponse({ comment: { id: 12, created_at: '2026-01-02' } })
+                }
+                if (url.includes('/v1/user/recommended')) {
+                    return jsonResponse({
+                        users: [
+                            {
+                                id: '7',
+                                name: '画师',
+                                account: 'p',
+                                profile_image_urls: { px_170x170: 'https://b' },
+                                is_followed: true,
+                            },
+                        ],
+                        next_url: 'https://next',
+                    })
+                }
+                if (url.includes('/v1/user/bookmark-tags/illust')) {
+                    return jsonResponse({ bookmark_tags: [{ name: '風景', count: 3 }] })
+                }
+                return jsonResponse({
+                    spotlight_articles: [
+                        {
+                            id: 3,
+                            title: '特辑',
+                            thumbnail: 'https://t',
+                            article_url: 'https://article',
+                            publish_date: '2026-01-01',
+                        },
+                    ],
+                    next_url: 'https://next',
+                })
+            }) as typeof fetch,
+        })
+
+        const comments = await client.comments('123', 0, 10)
+        expect(urls[0]).toContain('/v3/illust/comments?')
+        expect(comments.comments[0]).toMatchObject({
+            id: '11',
+            content: '很好',
+            userId: '9',
+            userName: '评论者',
+            hasReplies: true,
+        })
+        expect(comments.nextOffset).toBe(10)
+
+        const added = await client.addComment('123', '新评论')
+        expect(added).toEqual({ id: '12', created: '2026-01-02' })
+
+        const users = await client.usersRecommended(0, 5)
+        expect(users.users[0]).toMatchObject({
+            userId: '7',
+            userName: '画师',
+            following: true,
+        })
+        expect(users.nextOffset).toBe(5)
+
+        const tags = await client.bookmarkTags()
+        expect(tags).toEqual([{ name: '風景', count: 3 }])
+
+        const spots = await client.spotlight()
+        expect(spots.items[0]).toMatchObject({
+            id: '3',
+            title: '特辑',
+            articleUrl: 'https://article',
+        })
+    })
+
     it('未绑定用户 ID 时推荐请求不带 user_id', async () => {
         const urls: string[] = []
         const client = new PixivClient({
@@ -354,7 +507,7 @@ describe('Pixiv 凭据', () => {
                 lastSyncAt: null,
             })
 
-            const path = join(dataDir, 'pixiv.json')
+            const path = pixivCredentialsFile(dataDir)
             expect(existsSync(path)).toBe(true)
             expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
                 refreshToken: 'refresh-token',
@@ -383,7 +536,7 @@ describe('Pixiv 凭据', () => {
                 lastSyncAt: null,
             })
 
-            const raw = readFileSync(join(dataDir, 'pixiv.json'), 'utf8')
+            const raw = readFileSync(pixivCredentialsFile(dataDir), 'utf8')
             expect(raw).toContain('"v": 2')
             expect(raw).not.toContain('refresh-token')
             expect(readPixivCredentials(dataDir)?.refreshToken).toBe('refresh-token')

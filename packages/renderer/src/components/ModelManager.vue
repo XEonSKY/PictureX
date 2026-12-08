@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { EngineEvent, ModelList, ModelStatus } from '@picturex/contracts'
-import { PxButton, PxDialog, PxEmpty, PxIcon, PxIconButton, PxStatePanel } from '@picturex/ui'
+import { PxButton, PxDialog, PxEmpty, PxIcon, PxIconButton, PxStatePanel } from '@xeonsky/app-ui'
 import { cancelTask, deleteModel, downloadModel, listModels, listTasks } from '../lib/engine'
 import { formatBytes } from '../lib/format'
 import { t } from '../lib/i18n'

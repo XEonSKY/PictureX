@@ -1,6 +1,6 @@
 {
     "name": "@picturex/renderer",
-    "version": "0.1.0",
+    "version": "0.2.0-beta.1",
     "private": true,
     "type": "module",
     "main": "./src/index.ts",
@@ -12,8 +12,7 @@
     "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/plugin-api": "workspace:*",
-        "@picturex/ui": "workspace:*",
-        "@vueuse/core": "^15.1.0",
+        "@xeonsky/app-ui": "workspace:*",
         "es-toolkit": "^1.52.0",
         "gifenc": "^1.0.3",
         "scroll-into-view-if-needed": "^3.2.1",

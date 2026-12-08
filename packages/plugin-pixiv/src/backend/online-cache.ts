@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readPixivCacheValue, writePixivCacheValue } from './cache-db'
 
 /** 在线结果缓存条目。 */
 interface CacheEntry<T> {
@@ -18,68 +17,62 @@ const ttlMs = 5 * 60_000
 /** 缓存上限，超出时删除最旧条目。 */
 const maxEntries = 64
 
-/** 持久化文件路径；未配置时只驻留内存。 */
-let cacheFile: string | null = null
+/** 引擎数据目录；未配置时只驻留内存。 */
+let storeDir: string | null = null
 
 /** 是否已从磁盘加载。 */
 let loaded = false
 
+/** 缓存键。 */
+const cacheKey = 'online-cache'
+
 /**
  * 配置在线缓存的持久化位置，并加载上次的内容。
  *
- * @param dataDir 数据目录
+ * @param dataDir 引擎数据目录
  * @returns 无
  */
 export function configurePixivOnlineCache(dataDir: string): void {
-    cacheFile = join(dataDir, 'cache', 'pixiv-online-cache.json')
+    storeDir = dataDir
     loaded = false
     loadFromDisk()
 }
 
-/** 从磁盘加载历史缓存。 */
+/** 从缓存库加载历史缓存。 */
 function loadFromDisk(): void {
-    if (loaded || !cacheFile || !existsSync(cacheFile)) {
+    if (loaded || !storeDir) {
         loaded = true
         return
     }
     loaded = true
-    try {
-        const raw = JSON.parse(readFileSync(cacheFile, 'utf8')) as unknown
-        if (!Array.isArray(raw)) {
-            return
+    const rows = readPixivCacheValue<unknown[]>(storeDir, cacheKey)
+    if (!Array.isArray(rows)) {
+        return
+    }
+    const now = Date.now()
+    for (const item of rows) {
+        const record = item as { key?: unknown; at?: unknown; value?: unknown }
+        if (typeof record.key !== 'string' || typeof record.at !== 'number') {
+            continue
         }
-        const now = Date.now()
-        for (const item of raw) {
-            const record = item as { key?: unknown; at?: unknown; value?: unknown }
-            if (typeof record.key !== 'string' || typeof record.at !== 'number') {
-                continue
-            }
-            if (now - record.at >= ttlMs) {
-                continue
-            }
-            cache.set(record.key, { at: record.at, value: record.value })
+        if (now - record.at >= ttlMs) {
+            continue
         }
-    } catch {
-        // 缓存损坏时按空缓存处理，不影响正常请求。
+        cache.set(record.key, { at: record.at, value: record.value })
     }
 }
 
-/** 把当前缓存写回磁盘。 */
+/** 把当前缓存写回 SQLite。 */
 function persist(): void {
-    if (!cacheFile) {
+    if (!storeDir) {
         return
     }
-    try {
-        mkdirSync(dirname(cacheFile), { recursive: true })
-        const rows = [...cache.entries()].map(([key, entry]) => ({
-            key,
-            at: entry.at,
-            value: entry.value,
-        }))
-        writeFileSync(cacheFile, JSON.stringify(rows), 'utf8')
-    } catch {
-        // 缓存写失败不影响请求结果。
-    }
+    const rows = [...cache.entries()].map(([key, entry]) => ({
+        key,
+        at: entry.at,
+        value: entry.value,
+    }))
+    writePixivCacheValue(storeDir, cacheKey, rows)
 }
 
 /**

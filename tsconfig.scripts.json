@@ -10,7 +10,7 @@
             "@picturex/contracts": ["./packages/contracts/src/index.ts"],
             "@picturex/contracts/*": ["./packages/contracts/src/*"],
             "@picturex/engine": ["./packages/engine/src/index.ts"],
-            "@picturex/ui": ["./packages/ui/src/index.ts"],
+            "@xeonsky/app-ui": ["./packages/app-ui/src/index.ts"],
             "electron": ["./apps/desktop/node_modules/electron/electron.d.ts"]
         }
     },

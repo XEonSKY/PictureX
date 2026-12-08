@@ -12,24 +12,7 @@ export const looseAlbumRootPath = 'px-loose://global'
 /** 设备 ID：8 位小写十六进制。 */
 export const deviceIdSchema = z.string().regex(/^[0-9a-f]{8}$/, '设备 ID 必须是 8 位十六进制')
 
-/** 已合并日志段。 */
-export const includedSegmentSchema = z.object({
-    /** 写入设备 */
-    device: deviceIdSchema,
-    /** 段文件名 */
-    file: z.string().min(1),
-    /** 段 SHA-256 */
-    sha256: z.string().regex(/^[0-9a-f]{64}$/),
-})
-
-/** 相册计数。 */
-export const albumCountsSchema = z.object({
-    assets: z.number().int().nonnegative(),
-    tags: z.number().int().nonnegative(),
-    pixivLinks: z.number().int().nonnegative(),
-})
-
-/** `album.json` 清单。 */
+/** `album.json` 清单：只放人类可读设置，索引与同步状态在各自的 SQLite 库里。 */
 export const albumManifestSchema = z.object({
     /** 12 位相册 ID */
     id: albumIdSchema,
@@ -37,18 +20,6 @@ export const albumManifestSchema = z.object({
     name: z.string().min(1),
     /** 格式版本 */
     formatVersion: z.literal(0),
-    /** 已合并修订号 */
-    revision: z.number().int().nonnegative().default(0),
-    /** 当前快照相对路径 */
-    snapshot: z.string().nullable(),
-    /** 快照 SHA-256 */
-    snapshotSha256: z.string().nullable(),
-    /** 已合并日志段 */
-    includedSegments: z.array(includedSegmentSchema),
-    /** 计数 */
-    counts: albumCountsSchema,
-    /** 已分配最大资产序号 */
-    maxAssetSeq: z.number().int().nonnegative(),
     /** 创建时间（毫秒） */
     createdAt: z.number().int(),
     /** 更新时间（毫秒） */

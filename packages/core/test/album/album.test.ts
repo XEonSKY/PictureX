@@ -10,11 +10,6 @@ import {
     reconnectAlbum,
     renameAlbumPackage,
 } from '../../src/album/index.ts'
-import {
-    manifestAssetsFromRows,
-    readAlbumManifestAssets,
-    writeAlbumManifestAssets,
-} from '../../src/album/manifest.ts'
 
 let workDir: string | undefined
 
@@ -44,9 +39,8 @@ describe('相册包', () => {
         expect(created.manifest.name).toBe('旅行')
         expect(created.mediaRootPath).toBe(root)
         expect(created.dataDir).toBe(join(root, '.px'))
-        expect(listAlbumDirectories(join(root, '.px', 'metadata'))).toContain(
-            join(root, '.px', 'metadata', 'journal'),
-        )
+        // 同步子系统已移除：新建相册只写清单，不再预建任何运行期子目录。
+        expect(listAlbumDirectories(created.dataDir)).toEqual([])
     })
 
     it('打开相册并保持清单一致', () => {
@@ -63,9 +57,7 @@ describe('相册包', () => {
         createAlbumPackage(root, { name: '修复', id: '0a1b2c3d4e5f' })
         const manifestPath = join(root, '.px', 'album.json')
         const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
-        delete raw['counts']
-        delete raw['includedSegments']
-        delete raw['maxAssetSeq']
+        delete raw['id']
         writeFileSync(manifestPath, JSON.stringify(raw))
 
         expect(() => openAlbumPackage(root)).toThrow(AppError)
@@ -108,15 +100,21 @@ describe('相册包', () => {
         expect(opened.manifest.name).toBe('备份')
     })
 
-    it('清单字段缺失时不做内存补齐', () => {
-        const root = join(createWorkDir(), 'album-ro')
-        createAlbumPackage(root, { name: '只读' })
+    it('清单只保留设置，旧批量字段被忽略', () => {
+        const root = join(createWorkDir(), 'album-legacy-fields')
+        const created = createAlbumPackage(root, { name: '带旧字段' })
         const manifestPath = join(root, '.px', 'album.json')
         const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
-        delete raw['counts']
+        raw['counts'] = { assets: 3, tags: 1, pixivLinks: 0 }
+        raw['maxAssetSeq'] = 3
+        raw['includedSegments'] = []
+        raw['assets'] = [{ seq: 1, globalId: 'g', filename: 'a.jpg' }]
         writeFileSync(manifestPath, JSON.stringify(raw))
 
-        expect(() => openAlbumPackage(root)).toThrow(AppError)
+        const opened = openAlbumPackage(root)
+
+        expect(opened.manifest).toEqual(created.manifest)
+        expect(Object.keys(opened)).not.toContain('assets')
     })
 
     it('缺失清单返回 NOT_FOUND', () => {
@@ -135,130 +133,6 @@ describe('相册包', () => {
         const found = reconnectAlbum(created.manifest.id, [original, moved])
         expect(found).toBe(join(moved, '.px'))
         expect(reconnectAlbum('ffffffffffff', [moved])).toBeNull()
-    })
-
-    it('清单没有 assets 字段时正常打开，资产条目为 undefined', () => {
-        const root = join(createWorkDir(), 'album-old-manifest')
-        const created = createAlbumPackage(root, { name: '旧清单' })
-
-        const opened = openAlbumPackage(root)
-
-        expect(opened.assets).toBeUndefined()
-        expect(opened.manifest).toEqual(created.manifest)
-    })
-
-    it('资产条目写入最小 Pixiv 元数据，版本不升且改名后保留', () => {
-        const root = join(createWorkDir(), 'album-assets')
-        createAlbumPackage(root, { name: '带元数据', now: 1000 })
-
-        const document = writeAlbumManifestAssets(
-            root,
-            [
-                {
-                    seq: 1,
-                    globalId: '00000001-0a1b2c3d4e5f-00000001',
-                    filename: '12345678_p0.jpg',
-                    pixiv: {
-                        illustId: '12345678',
-                        pageIndex: 0,
-                        title: '作品标题',
-                        userName: '画师',
-                        tags: ['風景', '空'],
-                        xRestrict: 1,
-                        seriesId: '900',
-                    },
-                },
-            ],
-            2000,
-        )
-
-        // 只加可选字段：格式版本保持 0，更新时间刷新。
-        expect(document.formatVersion).toBe(0)
-        expect(document.updatedAt).toBe(2000)
-        const opened = openAlbumPackage(root)
-        expect(opened.assets?.[0]).toMatchObject({
-            seq: 1,
-            filename: '12345678_p0.jpg',
-            pixiv: { illustId: '12345678', pageIndex: 0, xRestrict: 1, seriesId: '900' },
-        })
-        expect(readAlbumManifestAssets(root)?.[0]?.pixiv?.title).toBe('作品标题')
-
-        // 改名沿用同一份 manifest，资产条目不能丢。
-        renameAlbumPackage(root, '改名后')
-        expect(readAlbumManifestAssets(root)?.[0]?.pixiv?.illustId).toBe('12345678')
-
-        // 清空时写空数组，旧读取方仍按「没有该字段」处理。
-        writeAlbumManifestAssets(root, [])
-        expect(readAlbumManifestAssets(root)).toEqual([])
-    })
-
-    it('数据库行映射成清单条目：普通资产不带 pixiv，坏标签退化为空数组', () => {
-        const rows = [
-            {
-                seq: 1,
-                globalId: 'g1',
-                filename: 'a.jpg',
-                illustId: null,
-                pageIndex: null,
-                title: null,
-                userName: null,
-                tagsJson: null,
-                xRestrict: null,
-                seriesId: null,
-            },
-            {
-                seq: 2,
-                globalId: 'g2',
-                filename: '123_p0.jpg',
-                illustId: '123',
-                pageIndex: 0,
-                title: '标题',
-                userName: '画师',
-                tagsJson: '["风景","天空"]',
-                xRestrict: 2,
-                seriesId: null,
-            },
-            {
-                seq: 3,
-                globalId: 'g3',
-                filename: '456_p1.jpg',
-                illustId: '456',
-                pageIndex: 1,
-                title: null,
-                userName: null,
-                tagsJson: '{bad json',
-                xRestrict: 9,
-                seriesId: '900',
-            },
-        ]
-        const assets = manifestAssetsFromRows(rows)
-        expect(assets[0]).toEqual({ seq: 1, globalId: 'g1', filename: 'a.jpg' })
-        expect(assets[1]?.pixiv).toEqual({
-            illustId: '123',
-            pageIndex: 0,
-            title: '标题',
-            userName: '画师',
-            tags: ['风景', '天空'],
-            xRestrict: 2,
-            seriesId: null,
-        })
-        // 坏标签 JSON 退化为空数组，越界分级收敛到 0。
-        expect(assets[2]?.pixiv?.tags).toEqual([])
-        expect(assets[2]?.pixiv?.xRestrict).toBe(0)
-        expect(assets[2]?.pixiv?.pageIndex).toBe(1)
-    })
-
-    it('损坏的资产条目被忽略而不是让相册打不开', () => {
-        const root = join(createWorkDir(), 'album-bad-assets')
-        createAlbumPackage(root, { name: '坏条目' })
-        const manifestPath = join(root, '.px', 'album.json')
-        const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
-        raw['assets'] = [{ seq: 'bad' }]
-        writeFileSync(manifestPath, JSON.stringify(raw))
-
-        const opened = openAlbumPackage(root)
-        expect(opened.assets).toBeUndefined()
-        expect(opened.manifest.name).toBe('坏条目')
     })
 
     it('重复创建返回 CONFLICT', () => {

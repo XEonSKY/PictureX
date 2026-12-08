@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 // updates 模块在导入时就会读取 app 与 autoUpdater，因此先整体替换这两个依赖。
 const mocks = vi.hoisted(() => {
-    let signature: unknown = async () => null
+    let signature: unknown = undefined
     const autoUpdater = {
         autoDownload: false,
         autoInstallOnAppQuit: false,
@@ -58,15 +58,35 @@ describe('applyUpdatePolicy', () => {
         expect(typeof probe.verifyUpdateCodeSignature).toBe('function')
         expect(probe.allowDowngrade).toBe(false)
     })
+
+    it('预发行通道允许 rc/beta，正式通道不接受', () => {
+        const probe = { allowDowngrade: true, allowPrerelease: false }
+        setupAutoUpdates({ channel: () => 'prerelease' })
+        applyUpdatePolicy(probe)
+        expect(probe.allowPrerelease).toBe(true)
+
+        setupAutoUpdates({ channel: () => 'stable' })
+        applyUpdatePolicy(probe)
+        expect(probe.allowPrerelease).toBe(false)
+        stopAutoUpdates()
+    })
 })
 
 describe('setupAutoUpdates', () => {
-    it('装配后签名校验仍是函数且禁止降级', () => {
+    it('未配置签名证书时不接管签名校验，也不自动下载', () => {
         setupAutoUpdates()
 
-        expect(typeof mocks.autoUpdater.verifyUpdateCodeSignature).toBe('function')
+        // 保留 electron-updater 默认的发布者校验：不写入自定义实现。
+        expect(mocks.autoUpdater.verifyUpdateCodeSignature).toBeUndefined()
+        expect(mocks.autoUpdater.autoDownload).toBe(false)
+        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false)
         expect(mocks.autoUpdater.allowDowngrade).toBe(false)
 
         stopAutoUpdates()
+    })
+
+    it('未签名包不允许触发安装', async () => {
+        const { installDownloadedUpdate } = await import('../../src/main/updates.ts')
+        expect(installDownloadedUpdate()).toBe(false)
     })
 })

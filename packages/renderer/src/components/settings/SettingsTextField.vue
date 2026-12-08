@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { PxInput } from '@picturex/ui'
+import { PxInput } from '@xeonsky/app-ui'
 
 /**
  * 设置页文本输入：本地暂存输入值，失焦或回车才向外提交。

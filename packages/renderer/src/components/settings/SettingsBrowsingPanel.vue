@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '@picturex/contracts'
-import { PxSelect, PxSlider, PxSwitch } from '@picturex/ui'
+import { PxSelect, PxSlider, PxSwitch } from '@xeonsky/app-ui'
 import { assetLayouts, useAssetLayout } from '../../lib/asset-layout'
 import { useAssetSort } from '../../lib/asset-sort'
 import { t } from '../../lib/i18n'
@@ -109,7 +109,7 @@ function onDirectionChange(value: string): void {
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.card.grid')" :hint="t('settings.card.gridHint')">
+    <SettingsSection :title="t('settings.card.grid')">
         <SettingsRow :label="t('asset.layout')" :hint="t('settings.layoutHint')">
             <PxSelect
                 :model-value="assetLayout"

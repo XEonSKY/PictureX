@@ -1,14 +1,27 @@
 import { AppError } from '@picturex/contracts'
 import type {
+    PixivBookmarkTag,
+    PixivCommentPage as PixivCommentPageDto,
     PixivFeedKind,
     PixivOnlineWork,
     PixivOnlineWorkPage,
+    PixivRankingMode,
     PixivSearchSort,
+    PixivSearchTarget,
+    PixivSpotlightPage as PixivSpotlightPageDto,
+    PixivUserPage,
 } from '@picturex/contracts'
 import type { AppDatabase } from '@picturex/core/db'
 import { assertOnlineAuthorKey } from './author-key'
 import { cachedPixivOnline } from './online-cache'
-import type { PixivClient, PixivIllustDetail, PixivIllustListPage } from './client'
+import type {
+    PixivClient,
+    PixivCommentPage,
+    PixivIllustDetail,
+    PixivIllustListPage,
+    PixivSpotlightPage,
+    PixivUserListPage,
+} from './client'
 
 /** 在线作品列表所需的客户端能力。 */
 export interface PixivOnlineClient {
@@ -43,9 +56,15 @@ export interface PixivOnlineClient {
      * @param offset 起始偏移
      * @param limit 单页数量
      * @param mode 榜单类型
+     * @param date 榜单日期（YYYY-MM-DD）；省略表示当日
      * @returns 插画列表分页
      */
-    illustRanking(offset?: number, limit?: number, mode?: 'day'): Promise<PixivIllustListPage>
+    illustRanking(
+        offset?: number,
+        limit?: number,
+        mode?: PixivRankingMode,
+        date?: string,
+    ): Promise<PixivIllustListPage>
     /**
      * 读取最新插画。
      *
@@ -67,9 +86,30 @@ export interface PixivOnlineClient {
         readonly offset?: number
         /** 单页数量 */
         readonly limit?: number
-        /** 排序：由新到旧 / 按人气 */
-        readonly order?: 'date_desc' | 'popular_desc'
+        /** 排序：时间与三种人气排序 */
+        readonly order?:
+            'date_desc' | 'date_asc' | 'popular_desc' | 'popular_male_desc' | 'popular_female_desc'
+        /** 搜索对象 */
+        readonly searchTarget?:
+            'partial_match_for_tags' | 'exact_match_for_tags' | 'title_and_caption'
     }): Promise<PixivIllustListPage>
+}
+
+/** 搜索联想与热门标签所需的客户端能力。 */
+export interface PixivDiscoveryClient {
+    /**
+     * 读取输入联想词。
+     *
+     * @param word 输入中的关键词
+     * @returns 候选词列表
+     */
+    searchAutocomplete(word: string): Promise<string[]>
+    /**
+     * 读取插画热门标签。
+     *
+     * @returns 标签原文与译名
+     */
+    trendingTags(): Promise<readonly { tag: string; translatedName: string }[]>
 }
 
 /** 在线作品查询的公共参数。 */
@@ -86,6 +126,12 @@ export interface PixivOnlineQuery {
      * 过滤在映射层按 xRestrict 完成：关闭时只保留全年龄作品，分页游标仍按上游偏移推进。
      */
     readonly allowR18?: boolean
+    /** 屏蔽标签（大小写不敏感）；命中任一标签的作品不显示 */
+    readonly hiddenTags?: readonly string[]
+    /** 屏蔽作者 ID */
+    readonly hiddenAuthors?: readonly string[]
+    /** 是否隐藏 AI 生成作品 */
+    readonly hideAi?: boolean
 }
 
 /** 作者在线作品查询参数。 */
@@ -101,11 +147,15 @@ export interface ListFeedOnlineOptions extends PixivOnlineQuery {
     /** Pixiv 客户端 */
     readonly client: PixivOnlineClient
     /**
-     * 流来源：推荐（需登录）、排行榜、最新。
+     * 流来源：推荐（需登录）、关注、排行榜、最新。
      *
      * 排行榜与最新在部分接口实现里可能缺少排榜方法，因此对应方法按可选处理。
      */
     readonly kind: PixivFeedKind
+    /** 排行榜模式，仅 kind=ranking 时生效 */
+    readonly mode?: PixivRankingMode
+    /** 排行榜日期（YYYY-MM-DD），仅 kind=ranking 时生效 */
+    readonly date?: string
 }
 
 /** 标签在线作品查询参数。 */
@@ -114,6 +164,14 @@ export interface ListTagWorksOnlineOptions extends PixivOnlineQuery {
     readonly client: PixivOnlineClient
     /** 标签原文 */
     readonly tag: string
+}
+
+/** 相关作品查询参数。 */
+export interface ListRelatedWorksOnlineOptions extends PixivOnlineQuery {
+    /** Pixiv 客户端 */
+    readonly client: PixivClient
+    /** 作为参考的作品 ID */
+    readonly illustId: string
 }
 
 /**
@@ -193,12 +251,25 @@ function toOnlineWork(illust: PixivIllustDetail, bookmarked: Set<string>): Pixiv
 function toOnlinePage(
     database: AppDatabase,
     page: PixivIllustListPage,
-    allowR18 = false,
+    options: Pick<PixivOnlineQuery, 'allowR18' | 'hiddenTags' | 'hiddenAuthors' | 'hideAi'> = {},
 ): PixivOnlineWorkPage {
-    const visible =
-        allowR18 === true
-            ? page.illusts
-            : page.illusts.filter((illust) => (illust.xRestrict ?? 0) === 0)
+    const hiddenTags = new Set((options.hiddenTags ?? []).map((tag) => tag.toLowerCase()))
+    const hiddenAuthors = new Set(options.hiddenAuthors ?? [])
+    const visible = page.illusts.filter((illust) => {
+        if (options.allowR18 !== true && (illust.xRestrict ?? 0) !== 0) {
+            return false
+        }
+        if (options.hideAi === true && illust.aiType === 2) {
+            return false
+        }
+        if (illust.userId !== null && hiddenAuthors.has(illust.userId)) {
+            return false
+        }
+        if (hiddenTags.size > 0 && illust.tags.some((tag) => hiddenTags.has(tag.toLowerCase()))) {
+            return false
+        }
+        return true
+    })
     const bookmarked = readBookmarked(
         database,
         visible.map((illust) => illust.id),
@@ -219,6 +290,8 @@ export async function listMyBookmarksOnline(options: {
     readonly client: PixivClient
     readonly database: AppDatabase
     readonly restrict: 'public' | 'private'
+    /** 收藏标签筛选；省略表示全部 */
+    readonly tag?: string
     readonly cursor?: string | null
     readonly limit?: number
     /** 是否保留 R-18 / R-18G 作品，默认 false */
@@ -226,14 +299,14 @@ export async function listMyBookmarksOnline(options: {
 }): Promise<PixivOnlineWorkPage> {
     const offset = parseOffset(options.cursor ?? undefined)
     const limit = options.limit ?? 30
-    const page = await options.client.bookmarks(offset, limit, options.restrict)
+    const page = await options.client.bookmarks(offset, limit, options.restrict, options.tag)
     return toOnlinePage(
         options.database,
         {
             illusts: page.illusts,
             nextOffset: page.nextOffset,
         },
-        options.allowR18,
+        options,
     )
 }
 
@@ -254,7 +327,7 @@ export async function listAuthorWorksOnline(
         `author:${options.userId}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}`,
         async () => {
             const page = await options.client.userIllusts(options.userId, offset, options.limit)
-            return toOnlinePage(options.database, page, options.allowR18)
+            return toOnlinePage(options.database, page, options)
         },
     )
 }
@@ -278,7 +351,34 @@ export async function listTagWorksOnline(
                 offset,
                 limit: options.limit,
             })
-            return toOnlinePage(options.database, page, options.allowR18)
+            return toOnlinePage(options.database, page, options)
+        },
+    )
+}
+
+/**
+ * 读取与指定作品相关的插画（直接读上游，不落库）。
+ *
+ * 相关作品由上游按标签、系列与收藏行为推荐；结果与其它在线列表同构，
+ * 因此同样带上「本地资料库已有」标记并按分级设置过滤。
+ *
+ * @param options 查询参数
+ * @returns 在线作品分页
+ * @throws {AppError} 游标非法或上游请求失败时抛出
+ */
+export async function listRelatedWorksOnline(
+    options: ListRelatedWorksOnlineOptions,
+): Promise<PixivOnlineWorkPage> {
+    const offset = parseOffset(options.cursor)
+    return cachedPixivOnline(
+        `related:${options.illustId}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}`,
+        async () => {
+            const page = await options.client.relatedIllusts(
+                options.illustId,
+                offset,
+                options.limit,
+            )
+            return toOnlinePage(options.database, page, options)
         },
     )
 }
@@ -300,28 +400,76 @@ export async function searchWorksOnline(
         readonly word: string
         /** 排序方式 */
         readonly sort: PixivSearchSort
+        /** 搜索对象，默认部分匹配标签 */
+        readonly target?: PixivSearchTarget
     },
 ): Promise<PixivOnlineWorkPage> {
     const offset = parseOffset(options.cursor)
-    // 相关度就是上游不带 sort 时的默认顺序；由新到旧与按人气各自显式指定。
+    const target = options.target ?? 'tags'
+    // 相关度就是上游不带 sort 时的默认顺序；其余排序各自显式指定上游取值。
     const order =
-        options.sort === 'popular'
-            ? ('popular_desc' as const)
-            : options.sort === 'new'
-              ? ('date_desc' as const)
-              : undefined
+        options.sort === 'related'
+            ? undefined
+            : options.sort === 'old'
+              ? ('date_asc' as const)
+              : options.sort === 'popular'
+                ? ('popular_desc' as const)
+                : options.sort === 'popular_male'
+                  ? ('popular_male_desc' as const)
+                  : options.sort === 'popular_female'
+                    ? ('popular_female_desc' as const)
+                    : ('date_desc' as const)
+    const searchTarget =
+        target === 'exact_tags'
+            ? ('exact_match_for_tags' as const)
+            : target === 'title_and_caption'
+              ? ('title_and_caption' as const)
+              : ('partial_match_for_tags' as const)
     return cachedPixivOnline(
-        `search:${options.word}:${options.sort}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}`,
+        `search:${options.word}:${options.sort}:${target}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}`,
         async () => {
             const page = await options.client.searchIllust({
                 word: options.word,
                 offset,
                 limit: options.limit,
+                searchTarget,
                 ...(order === undefined ? {} : { order }),
             })
-            return toOnlinePage(options.database, page, options.allowR18)
+            return toOnlinePage(options.database, page, options)
         },
     )
+}
+
+/**
+ * 读取输入联想词（直接读上游，短时缓存）。
+ *
+ * @param options 客户端与关键词
+ * @returns 候选词列表
+ * @throws {AppError} 上游请求失败时抛出
+ */
+export async function searchSuggestionsOnline(options: {
+    readonly client: PixivDiscoveryClient
+    readonly word: string
+}): Promise<string[]> {
+    return cachedPixivOnline(`suggest:${options.word}`, () =>
+        options.client.searchAutocomplete(options.word),
+    )
+}
+
+/**
+ * 读取插画热门标签（直接读上游，短时缓存）。
+ *
+ * @param options 客户端
+ * @returns 标签原文与译名
+ * @throws {AppError} 上游请求失败时抛出
+ */
+export async function listTrendingTagsOnline(options: {
+    readonly client: PixivDiscoveryClient
+}): Promise<{ tag: string; translatedName: string }[]> {
+    return cachedPixivOnline('trending:illust', async () => {
+        const items = await options.client.trendingTags()
+        return items.map((item) => ({ tag: item.tag, translatedName: item.translatedName }))
+    })
 }
 
 /**
@@ -336,12 +484,19 @@ export async function searchWorksOnline(
  */
 export async function listFeedOnline(options: ListFeedOnlineOptions): Promise<PixivOnlineWorkPage> {
     const offset = parseOffset(options.cursor)
+    const mode = options.mode ?? 'day'
+    const date = options.date ?? ''
     return cachedPixivOnline(
-        `feed:${options.kind}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}`,
+        `feed:${options.kind}:${mode}:${date}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}`,
         async () => {
             let page: PixivIllustListPage
             if (options.kind === 'ranking') {
-                page = await options.client.illustRanking(offset, options.limit, 'day')
+                page = await options.client.illustRanking(
+                    offset,
+                    options.limit,
+                    mode,
+                    date.length > 0 ? date : undefined,
+                )
             } else if (options.kind === 'new') {
                 page = await options.client.illustNew(offset, options.limit)
             } else if (options.kind === 'follow') {
@@ -349,7 +504,191 @@ export async function listFeedOnline(options: ListFeedOnlineOptions): Promise<Pi
             } else {
                 page = await options.client.illustRecommended(offset, options.limit)
             }
-            return toOnlinePage(options.database, page, options.allowR18)
+            return toOnlinePage(options.database, page, options)
         },
     )
+}
+
+/**
+ * 把客户端评论分页映射成契约分页。
+ *
+ * @param page 客户端分页
+ * @returns 契约分页
+ */
+function toCommentPage(page: PixivCommentPage): PixivCommentPageDto {
+    return {
+        items: page.comments.map((comment) => ({
+            id: comment.id,
+            content: comment.content,
+            userId: comment.userId,
+            userName: comment.userName,
+            avatarUrl: comment.avatarUrl,
+            parentCommentId: comment.parentCommentId,
+            created: comment.created,
+            hasReplies: comment.hasReplies,
+        })),
+        nextCursor: page.nextOffset === null ? null : String(page.nextOffset),
+    }
+}
+
+/**
+ * 把客户端用户分页映射成契约分页。
+ *
+ * @param page 客户端分页
+ * @returns 契约分页
+ */
+function toUserPage(page: PixivUserListPage): PixivUserPage {
+    return {
+        items: page.users.map((user) => ({
+            userId: user.userId,
+            userName: user.userName,
+            account: user.account,
+            avatarUrl: user.avatarUrl,
+            following: user.following,
+        })),
+        nextCursor: page.nextOffset === null ? null : String(page.nextOffset),
+    }
+}
+
+/**
+ * 读取作品评论分页（直接读上游）。
+ *
+ * @param options 客户端、作品号与分页参数
+ * @returns 评论分页
+ * @throws {AppError} 游标非法或上游请求失败时抛出
+ */
+export async function listCommentsOnline(options: {
+    readonly client: PixivClient
+    readonly illustId: string
+    readonly cursor?: string
+    readonly limit?: number
+}): Promise<PixivCommentPageDto> {
+    const offset = parseOffset(options.cursor)
+    const page = await options.client.comments(options.illustId, offset, options.limit)
+    return toCommentPage(page)
+}
+
+/**
+ * 读取某条评论的回复分页（直接读上游）。
+ *
+ * @param options 客户端、父评论号与分页参数
+ * @returns 评论分页
+ * @throws {AppError} 游标非法或上游请求失败时抛出
+ */
+export async function listCommentRepliesOnline(options: {
+    readonly client: PixivClient
+    readonly commentId: string
+    readonly cursor?: string
+    readonly limit?: number
+}): Promise<PixivCommentPageDto> {
+    const offset = parseOffset(options.cursor)
+    const page = await options.client.commentReplies(options.commentId, offset, options.limit)
+    return toCommentPage(page)
+}
+
+/**
+ * 发表评论或回复。
+ *
+ * @param options 客户端、作品号、正文与可选的父评论号
+ * @returns 新评论 ID 与时间
+ * @throws {AppError} 未登录或上游拒绝时抛出
+ */
+export async function addCommentOnline(options: {
+    readonly client: PixivClient
+    readonly illustId: string
+    readonly comment: string
+    readonly parentCommentId?: string
+}): Promise<{ id: string; created: string }> {
+    return options.client.addComment(options.illustId, options.comment, options.parentCommentId)
+}
+
+/**
+ * 读取推荐画师。
+ *
+ * @param options 客户端与分页参数
+ * @returns 用户分页
+ * @throws {AppError} 游标非法或上游请求失败时抛出
+ */
+export async function listRecommendedUsersOnline(options: {
+    readonly client: PixivClient
+    readonly cursor?: string
+    readonly limit?: number
+}): Promise<PixivUserPage> {
+    const offset = parseOffset(options.cursor)
+    return toUserPage(await options.client.usersRecommended(offset, options.limit))
+}
+
+/**
+ * 读取相关画师。
+ *
+ * @param options 客户端、种子画师与分页参数
+ * @returns 用户分页
+ * @throws {AppError} 种子画师不是数字 ID、游标非法或上游请求失败时抛出
+ */
+export async function listRelatedUsersOnline(options: {
+    readonly client: PixivClient
+    readonly userId: string
+    readonly cursor?: string
+    readonly limit?: number
+}): Promise<PixivUserPage> {
+    assertOnlineAuthorKey(options.userId)
+    const offset = parseOffset(options.cursor)
+    return toUserPage(await options.client.userRelated(options.userId, offset, options.limit))
+}
+
+/**
+ * 搜索画师。
+ *
+ * @param options 客户端、关键词与分页参数
+ * @returns 用户分页
+ * @throws {AppError} 游标非法或上游请求失败时抛出
+ */
+export async function searchUsersOnline(options: {
+    readonly client: PixivClient
+    readonly word: string
+    readonly cursor?: string
+    readonly limit?: number
+}): Promise<PixivUserPage> {
+    const offset = parseOffset(options.cursor)
+    return toUserPage(await options.client.searchUser(options.word, offset, options.limit))
+}
+
+/**
+ * 读取官方特辑分页。
+ *
+ * @param options 客户端与分页参数
+ * @returns 特辑分页
+ * @throws {AppError} 游标非法或上游请求失败时抛出
+ */
+export async function listSpotlightOnline(options: {
+    readonly client: PixivClient
+    readonly cursor?: string
+    readonly limit?: number
+}): Promise<PixivSpotlightPageDto> {
+    const offset = parseOffset(options.cursor)
+    const page: PixivSpotlightPage = await options.client.spotlight(offset, options.limit)
+    return {
+        items: page.items.map((item) => ({
+            id: item.id,
+            title: item.title,
+            thumbnail: item.thumbnail,
+            articleUrl: item.articleUrl,
+            publishDate: item.publishDate,
+        })),
+        nextCursor: page.nextOffset === null ? null : String(page.nextOffset),
+    }
+}
+
+/**
+ * 读取当前账号的收藏标签。
+ *
+ * @param options 客户端
+ * @returns 标签条目
+ * @throws {AppError} 未登录或上游请求失败时抛出
+ */
+export async function listBookmarkTagsOnline(options: {
+    readonly client: PixivClient
+}): Promise<{ items: PixivBookmarkTag[] }> {
+    const tags = await options.client.bookmarkTags()
+    return { items: tags.map((tag) => ({ name: tag.name, count: tag.count })) }
 }

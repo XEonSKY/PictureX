@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '@picturex/contracts'
-import { PxIcon, PxIconButton, PxPixivLogo } from '@picturex/ui'
+import { PxIcon, PxIconButton, PxPixivLogo } from '@xeonsky/app-ui'
 import { carriesFiles, collectDroppedPaths, resolveDroppedPath } from '../lib/drop-import'
 import { startImport } from '../lib/engine'
 import { t } from '../lib/i18n'
@@ -263,11 +263,12 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="album-grid">
-        <!-- 卡片同时是拖放目标：投放时 .stop 阻止窗口级投放层再开一个查看器窗口。 -->
+        <!-- 卡片是独立拖放目标：.stop 阻止窗口级投放层另开查看器；data-px-drop-import 让全局拖入层在卡片上方不弹提示、不接管投放。 -->
         <div
             v-for="album in props.albums"
             :key="album.id"
             class="album-card"
+            data-px-drop-import="true"
             :class="{
                 'album-card--offline': album.status === 'offline',
                 'album-card--drop': dragOverAlbumId === album.id,
@@ -595,19 +596,19 @@ onBeforeUnmount(() => {
 }
 
 .album-card__action:hover {
-    border: 0 !important;
-    background: color-mix(in srgb, var(--px-color-bg-1) 92%, transparent) !important;
-    color: var(--px-color-text-1) !important;
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-bg-1) 92%, transparent);
+    color: var(--px-color-text-1);
 }
 
 .album-card__action--danger:hover {
-    border: 0 !important;
-    background: color-mix(in srgb, var(--px-color-bg-1) 92%, transparent) !important;
-    color: var(--px-color-danger-fg) !important;
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-bg-1) 92%, transparent);
+    color: var(--px-color-danger-fg);
 }
 
 .album-card__action:focus-visible {
-    outline: 2px solid var(--px-color-brand) !important;
+    outline: 2px solid var(--px-color-brand);
     outline-offset: -2px;
 }
 

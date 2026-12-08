@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AiDevice, BenchmarkInferenceResult } from '@picturex/contracts'
-import { PxButton, PxIcon, PxIconButton, PxSelect, PxStatePanel } from '@picturex/ui'
+import { PxButton, PxIcon, PxIconButton, PxSelect, PxStatePanel } from '@xeonsky/app-ui'
 import { benchmarkInference, getAiDevice, listModels } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'

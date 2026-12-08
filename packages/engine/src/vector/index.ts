@@ -7,6 +7,8 @@ import {
     modelDirOf,
 } from '../ai/embedding'
 import { composeEnglishQuery, getQueryTranslator, needsTranslation } from '../ai/translate'
+import { probeInference, resolveInferenceTarget, toRuntimeDevice } from '../ai/device'
+import { loadSettings } from '@picturex/core/settings'
 
 /** 相册向量索引：序号与稠密矩阵一一对应。 */
 export interface AlbumVectorIndex {
@@ -303,20 +305,18 @@ export async function searchAlbumSemantics(input: {
     let preferredTier = 'qwen3-0.6b'
     if (!input.embedder) {
         // 沿用推理引擎设置解析设备，向量化与打标共用同一加速设备。
-        const settings = (await import('@picturex/core/settings')).loadSettings(input.dataDir)
+        const settings = loadSettings(input.dataDir)
         if (input.translate === undefined) {
             translateEnabled = settings.queryTranslation
         }
         preferredTier = settings.queryTranslationModel
-        const probe = await (await import('../ai/device')).probeInference()
-        const target = (await import('../ai/device')).resolveInferenceTarget(
+        const probe = await probeInference()
+        const target = resolveInferenceTarget(
             probe,
             settings.inferenceEngine,
             settings.inferenceDevice,
         )
-        device =
-            input.device ??
-            (await import('../ai/device')).toRuntimeDevice(target.engine, target.device).device
+        device = input.device ?? toRuntimeDevice(target.engine, target.device).device
     }
     let query = rawQuery
     let translatedQuery: string | undefined

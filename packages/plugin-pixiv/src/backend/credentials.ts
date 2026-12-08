@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { pixivCredentialsFile } from './paths'
 import { AppError } from '@picturex/contracts'
 import { pixivFetch } from './pixiv-connection'
 import { pixivAppHeaders } from './headers'
@@ -10,9 +11,6 @@ const clientId = 'MOBrBDS8blbauoSck0ZfDbtuzpyT'
 
 /** OAuth 客户端密钥（Pixiv Android 公开客户端）。 */
 const clientSecret = 'lsACyCD94FhDUtGTXi3QzcFE2uU1hqtDaKeqrdwj'
-
-/** 凭据文件名。 */
-const credentialsFile = 'pixiv.json'
 
 /**
  * 凭据始终写在自己的一把文件里（`pixiv.json`），与 `config.json`、数据库分开：
@@ -288,7 +286,8 @@ export function credentialStorageMode(): 'encrypted' | 'plaintext' {
  * @returns 无
  */
 export function savePixivCredentials(dataDir: string, credentials: PixivCredentials): void {
-    const path = join(dataDir, credentialsFile)
+    const path = pixivCredentialsFile(dataDir)
+    mkdirSync(dirname(path), { recursive: true })
     const key = credentialKey()
     const payload = key ? sealCredentials(credentials, key) : credentials
     writeFileSync(path, `${JSON.stringify(payload, null, 4)}\n`, { mode: 0o600 })
@@ -303,7 +302,7 @@ export function savePixivCredentials(dataDir: string, credentials: PixivCredenti
  * @returns 凭据，未配置、损坏或缺少密钥时返回 null
  */
 export function readPixivCredentials(dataDir: string): PixivCredentials | null {
-    const path = join(dataDir, credentialsFile)
+    const path = pixivCredentialsFile(dataDir)
     if (!existsSync(path)) {
         return null
     }
@@ -327,7 +326,7 @@ export function readPixivCredentials(dataDir: string): PixivCredentials | null {
  * @returns 无
  */
 export function clearPixivCredentials(dataDir: string): void {
-    rmSync(join(dataDir, credentialsFile), { force: true })
+    rmSync(pixivCredentialsFile(dataDir), { force: true })
 }
 
 /** 读取可用凭据的参数。 */

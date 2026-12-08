@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { AlbumSummary, EngineEvent, TaskStatus, TaskSummary } from '@picturex/contracts'
-import { PxButton, PxIcon, PxProgress } from '@picturex/ui'
+import { PxButton, PxIcon, PxProgress } from '@xeonsky/app-ui'
 import {
     cancelTask,
     listTasks,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { ClearCacheScope, Settings, StorageInfo } from '@picturex/contracts'
-import { PxButton, PxCheckbox, PxDialog, PxIcon, PxIconButton, PxSlider } from '@picturex/ui'
+import { PxButton, PxCheckbox, PxDialog, PxIcon, PxIconButton, PxSlider } from '@xeonsky/app-ui'
 import { clearStorageCache, getStorageInfo } from '../../lib/engine'
 import { formatBytes } from '../../lib/format'
 import { describeIpcError } from '../../lib/ipc-error'
@@ -159,7 +159,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.storage')" :hint="t('settings.storageHint')">
+    <SettingsSection :title="t('settings.storage')">
         <SettingsRow :label="t('settings.quality')" :hint="qualityHint" control="grow">
             <PxSlider v-model="thumbnailQuality" :min="1" :max="100" />
             <span class="storage__value">{{ thumbnailQuality }}</span>
@@ -186,7 +186,7 @@ onMounted(() => {
         <p v-if="migrateError" class="storage__error" role="alert">{{ migrateError }}</p>
     </SettingsSection>
 
-    <SettingsSection :title="t('settings.cache')" :hint="t('settings.cacheSelectHint')" wide>
+    <SettingsSection :title="t('settings.cache')" wide>
         <p v-if="storageError" class="storage__error" role="alert">{{ storageError }}</p>
         <p v-else-if="storageLoading" class="storage__hint">{{ t('common.loading') }}</p>
         <ul v-else-if="storage" class="storage__list">
@@ -340,7 +340,7 @@ onMounted(() => {
 /* 合计行靠「留白 + 更亮的文字」与上面的明细分开，不使用分割线。 */
 .storage__total {
     margin-block-start: var(--px-space-8);
-    color: var(--px-color-text-1) !important;
+    color: var(--px-color-text-1);
 }
 
 .storage__actions {

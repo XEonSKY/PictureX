@@ -5,7 +5,7 @@ import { createRequest, requestData } from './core'
 /** 导入选项。 */
 export interface ImportOptions {
     /** 内容重复时的处理方式：skip 跳过，rename 另存为新文件 */
-    onDuplicate?: 'skip' | 'rename'
+    onDuplicate?: 'auto' | 'overwrite' | 'skip' | 'coexist'
     /** 导入成功后追加的标签 ID */
     autoTagIds?: string[]
 }

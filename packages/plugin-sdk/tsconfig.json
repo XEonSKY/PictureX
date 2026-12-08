@@ -6,5 +6,5 @@
         "rootDir": "."
     },
     "include": ["src/**/*.ts"],
-    "references": [{ "path": "../contracts" }, { "path": "../plugin-api" }, { "path": "../ui" }]
+    "references": [{ "path": "../contracts" }, { "path": "../plugin-api" }, { "path": "../app-ui" }]
 }

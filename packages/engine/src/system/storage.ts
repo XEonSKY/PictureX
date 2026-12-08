@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { readdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ClearCacheResult, ClearCacheScope, StorageInfo } from '@picturex/contracts'
-import type { AppDatabase } from '@picturex/core/db'
+import { thumbsPrepare, type AppDatabase } from '@picturex/core/db'
 
 /** 缩略图 pack 文件名前缀。 */
 const packPrefix = 'pack-'
@@ -50,7 +50,7 @@ async function directoryBytes(path: string): Promise<number> {
  * @returns 字节数
  */
 function thumbBytesOf(dataDir: string): Promise<number> {
-    return directoryBytes(join(dataDir, 'cache', 'thumbs'))
+    return directoryBytes(join(dataDir, 'thumbs', 'packs'))
 }
 
 /**
@@ -60,7 +60,7 @@ function thumbBytesOf(dataDir: string): Promise<number> {
  * @returns 索引行数
  */
 function thumbEntriesOf(database: AppDatabase): number {
-    const row = database.prepare('SELECT COUNT(*) AS count FROM thumb_cache').get() as
+    const row = thumbsPrepare(database, 'SELECT COUNT(*) AS count FROM thumb_index').get() as
         { count: number } | undefined
     return row?.count ?? 0
 }
@@ -105,7 +105,7 @@ const allScopes: readonly ClearCacheScope[] = ['thumb', 'remote']
 /**
  * 清空指定范围的缓存。
  *
- * 缩略图范围删除 pack 文件并清空 `thumb_cache` 索引，远程范围删除远程图片缓存目录，
+ * 缩略图范围删除 pack 文件并清空 `thumb_index` 索引，远程范围删除远程图片缓存目录，
  * Pixiv 范围等价于清空四个 Pixiv 缓存分区（含索引行）；
  * 未勾选的部分原样保留，相册原图始终不受影响。
  *
@@ -126,7 +126,7 @@ export async function clearStorageCache(
     let removedEntries = 0
     if (clearThumb) {
         removedBytes += await thumbBytesOf(dataDir)
-        const packDir = join(cacheDir, 'thumbs')
+        const packDir = join(dataDir, 'thumbs', 'packs')
         if (existsSync(packDir)) {
             let names: string[]
             try {
@@ -146,7 +146,7 @@ export async function clearStorageCache(
             }
         }
         removedEntries = thumbEntriesOf(database)
-        database.prepare('DELETE FROM thumb_cache').run()
+        thumbsPrepare(database, 'DELETE FROM thumb_index').run()
     }
     if (clearRemote) {
         const remoteDir = join(cacheDir, 'remote')

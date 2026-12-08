@@ -1,5 +1,8 @@
+import { existsSync, mkdirSync } from 'node:fs'
+import { mainLogger } from './logger'
 import { resolve } from 'node:path'
 import { readAppConfig, writeAppConfigDataDir } from './app-config'
+import { directoryHasEntries } from './data-dirs'
 
 /** 迁移目标目录的问题。 */
 export type DataDirTargetProblem = 'empty-path' | 'same-dir' | 'not-empty' | 'not-writable'
@@ -142,4 +145,80 @@ export function restoreDataLocation(configDir: string, previous: string | null):
  */
 export function resolveDataDir(configDir: string, defaultDir: string): string {
     return readDataLocation(configDir) ?? defaultDir
+}
+
+/** 数据目录解析来源。 */
+type DataDirResolutionSource = 'pointer' | 'default' | 'legacy'
+
+/** 数据目录解析结果。 */
+export interface DataDirResolution {
+    /** 实际使用的数据目录绝对路径 */
+    readonly dir: string
+    /** 路径来源：已迁移指针、新默认目录或旧目录原地接管 */
+    readonly source: DataDirResolutionSource
+    /** 是否已把旧目录写入 `config.json` 的 `dataDir` 指针 */
+    readonly persisted: boolean
+}
+
+/**
+ * 解析启动时的数据目录，并兼容旧版目录。
+ *
+ * 优先级：
+ * 1. `config.json` 里已有的 `dataDir` 指针；
+ * 2. 新默认目录存在且非空；
+ * 3. 旧版目录（旧 `Picture`、`PictureX`、旧 userData 含 `app.db` 的目录）
+ *    中存在内容的一个，原地接管并写回指针，不搬移、不删除旧数据；
+ * 4. 都不满足时使用新默认目录，必要时创建它。
+ *
+ * 指针写入失败（例如配置目录只读）时仍返回旧目录，让本次运行照常使用，
+ * 下次启动会再次尝试接管。
+ *
+ * @param configDir Electron 数据目录
+ * @param defaultDir 新默认数据目录
+ * @param legacyCandidates 旧版数据目录候选
+ * @returns 数据目录解析结果
+ */
+export function resolveEngineDataLocation(
+    configDir: string,
+    defaultDir: string,
+    legacyCandidates: readonly string[] = [],
+): DataDirResolution {
+    const pointer = readDataLocation(configDir)
+    if (pointer) {
+        return { dir: pointer, source: 'pointer', persisted: false }
+    }
+    if (directoryHasEntries(defaultDir)) {
+        return { dir: defaultDir, source: 'default', persisted: false }
+    }
+    const seen: string[] = []
+    for (const candidate of legacyCandidates) {
+        const normalized = normalizeDataDir(candidate)
+        if (
+            !normalized ||
+            isSameDataDir(normalized, defaultDir) ||
+            seen.some((existing) => isSameDataDir(existing, normalized)) ||
+            !directoryHasEntries(normalized)
+        ) {
+            continue
+        }
+        seen.push(normalized)
+        try {
+            writeDataLocation(configDir, normalized)
+            return { dir: normalized, source: 'legacy', persisted: true }
+        } catch (error) {
+            mainLogger.warn(
+                '[data] Failed to write legacy data directory pointer; using the old directory for this run:',
+                error,
+            )
+            return { dir: normalized, source: 'legacy', persisted: false }
+        }
+    }
+    if (!existsSync(defaultDir)) {
+        try {
+            mkdirSync(defaultDir, { recursive: true })
+        } catch (error) {
+            mainLogger.warn('[data] Failed to create default data directory:', error)
+        }
+    }
+    return { dir: defaultDir, source: 'default', persisted: false }
 }

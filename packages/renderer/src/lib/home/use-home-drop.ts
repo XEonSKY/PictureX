@@ -9,15 +9,11 @@ export interface UseHomeDropOptions {
     onImportStarted: () => void
 }
 
-/** 首页拖放导入与导入导出弹窗组合式。 */
+/** 首页拖放导入与导出弹窗组合式。 */
 export interface UseHomeDrop {
-    /** 导入向导是否可见 */
-    importOpen: Ref<boolean>
     /** 导出对话框是否可见 */
     exportOpen: Ref<boolean>
-    /** 打开导入向导 */
-    openImport: () => void
-    /** 导入任务创建后收起向导并通知页面 */
+    /** 导入任务创建后通知页面刷新 */
     onImportStarted: () => void
     /** 处理拖拽到相册卡片后已提交的导入任务 */
     onAlbumDropImported: (payload: { album: AlbumSummary; count: number }) => void
@@ -31,25 +27,14 @@ export interface UseHomeDrop {
  */
 export function useHomeDrop(options: UseHomeDropOptions): UseHomeDrop {
     const { loadAlbums, onImportStarted: notifyImportStarted } = options
-    const importOpen = ref(false)
     const exportOpen = ref(false)
 
     /**
-     * 打开导入向导。
-     *
-     * @returns 无
-     */
-    function openImport(): void {
-        importOpen.value = true
-    }
-
-    /**
-     * 处理导入任务创建：收起向导并通知页面。
+     * 处理导入任务创建：通知页面刷新。
      *
      * @returns 无
      */
     function onImportStarted(): void {
-        importOpen.value = false
         notifyImportStarted()
     }
 
@@ -70,9 +55,7 @@ export function useHomeDrop(options: UseHomeDropOptions): UseHomeDrop {
     }
 
     return {
-        importOpen,
         exportOpen,
-        openImport,
         onImportStarted,
         onAlbumDropImported,
     }

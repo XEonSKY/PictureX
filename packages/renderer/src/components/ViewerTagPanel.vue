@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { GlobalTag, TagSummary } from '@picturex/contracts'
-import { PxButton, PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '@picturex/ui'
+import { PxButton, PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '@xeonsky/app-ui'
 import { deleteTag, getAssetTags, listGlobalTags, setAssetTags } from '../lib/engine'
 import { invalidateGlobalTags } from '../lib/global-tags'
 import { APP_EVENTS, dispatchAppEvent } from '../lib/app-events'
@@ -446,9 +446,9 @@ watch(
 }
 
 .tag-panel__bind:hover {
-    border: 0 !important;
-    background: var(--px-color-media-fill-hover) !important;
-    color: var(--px-color-text-on-accent) !important;
+    border: 0;
+    background: var(--px-color-media-fill-hover);
+    color: var(--px-color-text-on-accent);
 }
 
 .tag-panel__name {
@@ -472,9 +472,9 @@ watch(
 }
 
 .tag-panel__remove:hover {
-    border: 0 !important;
-    background: var(--px-color-media-fill-hover) !important;
-    color: var(--px-color-danger-fg) !important;
+    border: 0;
+    background: var(--px-color-media-fill-hover);
+    color: var(--px-color-danger-fg);
 }
 
 .tag-panel__status {
