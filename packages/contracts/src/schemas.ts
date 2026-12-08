@@ -761,6 +761,10 @@ export const assetGroupSchema = z.array(assetSummarySchema)
 /** 分组列表。 */
 export const assetGroupListSchema = z.object({
     items: z.array(assetGroupSchema),
+    /** 命中分组总数；可能大于 items.length */
+    total: z.number().int().nonnegative().optional(),
+    /** 是否因为数量上限只返回了一部分分组 */
+    truncated: z.boolean().optional(),
 })
 
 /** 创建标签请求。 */
@@ -2798,6 +2802,8 @@ export const rescanLinkedAlbumSchema = z.object({
     added: z.number().int().nonnegative(),
     /** 因文件消失而解除关联的资产数 */
     removed: z.number().int().nonnegative(),
+    /** 文件大小变化、记录已刷新的资产数 */
+    modified: z.number().int().nonnegative().default(0),
 })
 
 /** 关联相册的离线校验结果。 */
@@ -2809,6 +2815,12 @@ export const verifyLinkedAlbumSchema = z.object({
 /** Pixiv 模式开关请求。 */
 export const setAlbumPixivModeBodySchema = z.object({
     enabled: z.boolean(),
+})
+
+/** 相册形态转换请求。 */
+export const setAlbumKindBodySchema = z.object({
+    /** owned：相册包（目录内带 .px）；linked：只登记外部文件夹 */
+    kind: z.enum(['owned', 'linked']),
 })
 
 /** 重命名相册请求。 */

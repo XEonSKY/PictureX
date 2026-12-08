@@ -128,6 +128,7 @@ import {
     renameAssetBodySchema,
     rescanLinkedAlbumSchema,
     rewriteAssetBodySchema,
+    setAlbumKindBodySchema,
     setAlbumPixivModeBodySchema,
     setAssetTagsBodySchema,
     setPixivWorkTagsBodySchema,
@@ -295,6 +296,8 @@ export const listAssetsRoute = defineRoute({
         search: z.string().trim().max(200).optional(),
         /** 开启后按语义检索，search 作为自然语言查询 */
         semantic: z.enum(['true', 'false']).optional(),
+        /** 随机访问起点：按当前排序跳过前 N 条，用于虚拟滚动直接定位到目标区域 */
+        offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
     }),
     response: assetPageSchema,
 })
@@ -330,6 +333,15 @@ export const setAlbumPixivModeRoute = defineRoute({
     path: '/albums/:albumId/pixiv-mode',
     params: albumParamsSchema,
     body: setAlbumPixivModeBodySchema,
+    response: albumSummarySchema,
+})
+
+/** 相册形态转换路由：关联相册与内置相册互相转换。 */
+export const setAlbumKindRoute = defineRoute({
+    method: 'POST',
+    path: '/albums/:albumId/kind',
+    params: albumParamsSchema,
+    body: setAlbumKindBodySchema,
     response: albumSummarySchema,
 })
 

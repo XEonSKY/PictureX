@@ -2,7 +2,7 @@ import type { AppDatabase } from '@picturex/core/db'
 import { existsSync, statSync } from 'node:fs'
 import { AppError } from '@picturex/contracts'
 import { isLooseAlbum } from '@picturex/core/album/loose'
-import { unlinkMissingAssets } from '@picturex/core/album/linked'
+import { unlinkMissingAssetsAsync } from '@picturex/core/album/linked'
 import { unbindLooseAssets } from '@picturex/core/album/loose'
 import {
     buildMediaUrl,
@@ -81,6 +81,8 @@ export interface EngineReader {
     sweepLinkedAlbumsThrottled(): Promise<void>
     /** 本轮扫描读不到内容的关联相册；路由层会按需增删 */
     readonly unreadableAlbums: Set<string>
+    /** 引擎关闭前调用：取消尚未执行的延迟扫描，避免关闭后访问数据库 */
+    dispose(): void
 }
 
 /**
@@ -134,7 +136,7 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                             AND z.deleted_at IS NULL),
                          (SELECT y.seq FROM assets y
                           WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                          ORDER BY y.taken_at DESC, y.seq DESC LIMIT 1))
+                          ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1))
                      LIMIT 1) AS cover_asset_id,
                     COALESCE(
                         (SELECT z.seq FROM assets z
@@ -142,7 +144,7 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                            AND z.deleted_at IS NULL),
                         (SELECT y.seq FROM assets y
                          WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                         ORDER BY y.taken_at DESC, y.seq DESC LIMIT 1)) AS cover_seq
+                         ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1)) AS cover_seq
                  FROM albums a WHERE a.id = ?`,
             )
             .get(albumId) as AlbumRow | undefined
@@ -156,14 +158,14 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                     `SELECT COUNT(*) AS assets,
                         COALESCE(SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END), 0) AS images,
                         COALESCE(SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END), 0) AS videos
-                     FROM assets WHERE deleted_at IS NULL`,
+                     FROM assets INDEXED BY assets_album_kind_idx WHERE deleted_at IS NULL`,
                 )
                 .get() as { assets: number; images: number; videos: number }
             const cover = database
                 .prepare(
                     `SELECT album_id, seq, global_id FROM assets
                      WHERE deleted_at IS NULL
-                     ORDER BY taken_at DESC, album_id ASC, seq DESC LIMIT 1`,
+                     ORDER BY COALESCE(taken_at, added_at) DESC, album_id DESC, seq DESC LIMIT 1`,
                 )
                 .get() as { album_id: string; seq: number; global_id: string } | undefined
             return {
@@ -215,6 +217,15 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
     const unreadableLinkedAlbums = new Set<string>()
 
     /**
+     * 关联相册在线状态的短缓存。
+     *
+     * 源目录可能位于机械硬盘、移动硬盘或网络盘，一次 stat 在冷启动时能到数百毫秒；
+     * 相册列表每行都会问一次状态，没有缓存时翻页与首页会被反复拖慢。
+     */
+    const linkedStatusCache = new Map<string, { at: number; status: AlbumStatusValue }>()
+    const linkedStatusTtlMs = 5_000
+
+    /**
      * 关联相册按源目录是否仍存在决定在线状态。
      *
      * 文件被移走或删除时相册自动转为离线（数据仍留在本地库，目录恢复后自动回到在线），
@@ -243,15 +254,35 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
         if (unreadableLinkedAlbums.has(albumId)) {
             return 'error'
         }
-        try {
-            return statSync(rootPath).isDirectory() ? 'online' : 'offline'
-        } catch {
-            return 'offline'
+        const key = `${albumId}:${rootPath}`
+        const now = Date.now()
+        const cached = linkedStatusCache.get(key)
+        if (cached && now - cached.at < linkedStatusTtlMs) {
+            return cached.status
         }
+        const status: AlbumStatusValue = (() => {
+            try {
+                return statSync(rootPath).isDirectory() ? 'online' : 'offline'
+            } catch {
+                return 'offline'
+            }
+        })()
+        linkedStatusCache.delete(key)
+        linkedStatusCache.set(key, { at: now, status })
+        while (linkedStatusCache.size > 32) {
+            const oldest = linkedStatusCache.keys().next().value
+            if (oldest === undefined) {
+                break
+            }
+            linkedStatusCache.delete(oldest)
+        }
+        return status
     }
 
     /** 全局库首次读取时的失效关联清理是否已执行。 */
     let linkedSweepDone = false
+    /** 引擎是否已关闭：延迟扫描在关闭后必须直接退出。 */
+    let disposed = false
 
     /**
      * 清理所有关联相册中已消失文件的记录。
@@ -262,7 +293,7 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
      * @returns 无
      */
     async function sweepLinkedAlbums(): Promise<void> {
-        if (linkedSweepDone) {
+        if (linkedSweepDone || disposed) {
             return
         }
         linkedSweepDone = true
@@ -270,6 +301,9 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
             .prepare("SELECT id, root_path FROM albums WHERE kind = 'linked'")
             .all() as { id: string; root_path: string }[]
         for (const row of rows) {
+            if (disposed) {
+                return
+            }
             // 散装媒体逐条校验绝对路径：文件不在了、或已被别的相册收录，就解绑。
             if (isLooseAlbum('linked', row.root_path)) {
                 try {
@@ -292,7 +326,7 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                 continue
             }
             try {
-                const result = unlinkMissingAssets(database, row.id, row.root_path)
+                const result = await unlinkMissingAssetsAsync(database, row.id, row.root_path)
                 if (result.skipped) {
                     // 读不到内容或待删比例过大：保留记录，只把相册标成异常，等用户确认。
                     unreadableLinkedAlbums.add(row.id)
@@ -320,11 +354,26 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
      */
     async function sweepLinkedAlbumsThrottled(): Promise<void> {
         const now = Date.now()
-        if (now - lastLinkedSweepAt < linkedSweepIntervalMs) {
+        if (disposed || now - lastLinkedSweepAt < linkedSweepIntervalMs) {
             return
         }
         lastLinkedSweepAt = now
-        await sweepLinkedAlbums()
+        // 让当前请求先返回：首轮扫描要访问可能很慢的磁盘（机械盘/网络盘），
+        // 不能把它算进图库首屏的响应时间。
+        await new Promise((resolve) => {
+            setTimeout(resolve, 0)
+        })
+        if (disposed) {
+            return
+        }
+        try {
+            await sweepLinkedAlbums()
+        } catch (error) {
+            // 后台扫描失败只记日志：它不承载用户请求，不应变成未处理的拒绝。
+            logger.warn('Linked-album sweep failed', {
+                error: error instanceof Error ? error.message : String(error),
+            })
+        }
     }
 
     return {
@@ -333,5 +382,8 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
         sweepLinkedAlbums,
         sweepLinkedAlbumsThrottled,
         unreadableAlbums: unreadableLinkedAlbums,
+        dispose: () => {
+            disposed = true
+        },
     }
 }

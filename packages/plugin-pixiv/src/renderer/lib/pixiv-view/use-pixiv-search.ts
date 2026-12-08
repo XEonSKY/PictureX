@@ -3,6 +3,7 @@ import type { PixivTrendingTag } from '@picturex/contracts'
 import { matchesGlobalShortcut } from '@picturex/renderer/lib/keybindings'
 import { usePreferences } from '@picturex/renderer/lib/preferences'
 import { listPixivTrendingTags, suggestPixivSearch } from '../../api/pixiv'
+import { usePixivOfflineMode } from '../pixiv-offline'
 import { createPixivRevisionSignal } from './use-pixiv-revision'
 
 /** 搜索组合式的参数。 */
@@ -137,6 +138,8 @@ export function usePixivSearch(
     const trending = ref<PixivTrendingTag[]>([])
     /** 热门标签是否已经在途/已完成，避免每次聚焦都重拉。 */
     let trendingLoaded = false
+    /** 本地模式：联想词与热门标签都不请求上游。 */
+    const offline = usePixivOfflineMode()
     /** 联想输入防抖计时器。 */
     let suggestTimer: ReturnType<typeof setTimeout> | undefined
     /** 当前联想请求序号：输入变化后丢弃过期结果。 */
@@ -159,7 +162,7 @@ export function usePixivSearch(
      * @returns 无
      */
     async function loadTrending(): Promise<void> {
-        if (trendingLoaded) {
+        if (trendingLoaded || offline.value) {
             return
         }
         trendingLoaded = true
@@ -180,7 +183,7 @@ export function usePixivSearch(
      */
     async function loadSuggestions(word: string): Promise<void> {
         const token = ++suggestToken
-        if (word === '') {
+        if (word === '' || offline.value) {
             suggestWords.value = []
             return
         }

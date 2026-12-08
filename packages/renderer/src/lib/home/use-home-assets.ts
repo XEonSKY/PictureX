@@ -10,6 +10,9 @@ import type { AssetSortDirection, AssetSortField } from '../asset-sort'
 import { listAssets } from '../engine'
 import { nextAssetPageItems, nextAssetTotal, toggleTagId } from './asset-list'
 
+/** 跨区跳转的页对齐步长：与渲染层资产分页大小保持一致。 */
+const assetSeekPage = 200
+
 /** 首页资产筛选条件。 */
 export interface HomeFilters {
     /** 关键词 */
@@ -64,6 +67,14 @@ export interface UseHomeAssets {
     assetCursor: Ref<string | null>
     /** 收藏页游标 */
     favoritesCursor: Ref<string | null>
+    /** 媒体页窗口在完整列表中的起始下标 */
+    assetStart: Ref<number>
+    /** 收藏页窗口在完整列表中的起始下标 */
+    favoriteStart: Ref<number>
+    /** 直接加载媒体页某个下标所在的区域 */
+    seekAssets: (index: number) => void
+    /** 直接加载收藏页某个下标所在的区域 */
+    seekFavorites: (index: number) => void
     /** 媒体页资产总数 */
     assetTotal: Ref<number | null>
     /** 收藏页资产总数 */
@@ -144,6 +155,8 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
     const favorites = ref<AssetSummary[]>([])
     const assetCursor = ref<string | null>(null)
     const favoritesCursor = ref<string | null>(null)
+    const assetStart = ref(0)
+    const favoriteStart = ref(0)
     const assetTotal = ref<number | null>(null)
     const favoriteTotal = ref<number | null>(null)
     const favoritesLoaded = ref(false)
@@ -200,11 +213,23 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      * @param album 相册摘要
      * @param append 是否追加下一页
      * @param quiet 检索时静默刷新，不卸载列表与搜索框
+     * @param offset 直接加载的起始下标；省略时从 0 或游标开始
      * @returns 无
      */
-    async function loadAssets(album: AlbumSummary, append = false, quiet = false): Promise<void> {
+    async function loadAssets(
+        album: AlbumSummary,
+        append = false,
+        quiet = false,
+        offset?: number,
+    ): Promise<void> {
         if (append) {
             if (!assetCursor.value || loadingMore.value) {
+                return
+            }
+            loadingMore.value = true
+        } else if (offset !== undefined) {
+            // 跨区跳转：保留旧内容直到新窗口到达，滚动条不闪回顶部。
+            if (loadingMore.value) {
                 return
             }
             loadingMore.value = true
@@ -222,6 +247,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             const semantic = isSemanticQuery()
             const page = await listAssets(album.id, {
                 ...(!semantic && append && assetCursor.value ? { cursor: assetCursor.value } : {}),
+                ...(!semantic && offset !== undefined && !append ? { offset } : {}),
                 search: filters.value.search || undefined,
                 ...(semantic ? { semantic: true } : {}),
                 ...(filters.value.tagIds.length > 0 ? { tagIds: filters.value.tagIds } : {}),
@@ -233,7 +259,15 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             if (requestId !== assetRequestId) {
                 return
             }
-            assets.value = nextAssetPageItems(assets.value, page.items, append, semantic)
+            if (!append && offset !== undefined) {
+                assetStart.value = offset
+                assets.value = page.items
+            } else {
+                assets.value = nextAssetPageItems(assets.value, page.items, append, semantic)
+                if (!append) {
+                    assetStart.value = 0
+                }
+            }
             // 语义检索一次返回完整结果，不再翻页
             assetCursor.value = semantic ? null : page.nextCursor
             assetTotal.value = nextAssetTotal(
@@ -274,18 +308,25 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      * @param album 相册摘要
      * @param append 是否追加下一页
      * @param quiet 检索时静默刷新，不卸载列表与搜索框
+     * @param offset 直接加载的起始下标；省略时从 0 或游标开始
      * @returns 无
      */
     async function loadFavorites(
         album: AlbumSummary,
         append = false,
         quiet = false,
+        offset?: number,
     ): Promise<void> {
-        if (!append && !quiet && favoritesLoaded.value) {
+        if (!append && !quiet && offset === undefined && favoritesLoaded.value) {
             return
         }
         if (append) {
             if (!favoritesCursor.value || loadingMore.value) {
+                return
+            }
+            loadingMore.value = true
+        } else if (offset !== undefined) {
+            if (loadingMore.value) {
                 return
             }
             loadingMore.value = true
@@ -305,6 +346,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
                 ...(!semantic && append && favoritesCursor.value
                     ? { cursor: favoritesCursor.value }
                     : {}),
+                ...(!semantic && offset !== undefined && !append ? { offset } : {}),
                 favorite: true,
                 search: filters.value.search || undefined,
                 ...(semantic ? { semantic: true } : {}),
@@ -315,7 +357,15 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             if (requestId !== favoriteRequestId) {
                 return
             }
-            favorites.value = nextAssetPageItems(favorites.value, page.items, append, semantic)
+            if (!append && offset !== undefined) {
+                favoriteStart.value = offset
+                favorites.value = page.items
+            } else {
+                favorites.value = nextAssetPageItems(favorites.value, page.items, append, semantic)
+                if (!append) {
+                    favoriteStart.value = 0
+                }
+            }
             favoritesCursor.value = semantic ? null : page.nextCursor
             favoriteTotal.value = nextAssetTotal(
                 favoriteTotal.value,
@@ -362,6 +412,49 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
     }
 
     /**
+     * 直接加载媒体页某个下标所在的区域。
+     *
+     * 目标已经在当前窗口内时不做任何事；否则一次取回目标页并替换窗口，
+     * 大相册上拖动滚动条不必逐页补齐。
+     *
+     * @param index 完整列表中的目标下标
+     * @returns 无
+     */
+    function seekAssets(index: number): void {
+        const album = activeAlbum.value
+        if (!album || isSemanticQuery()) {
+            return
+        }
+        const target = Math.max(0, Math.floor(index))
+        if (target >= assetStart.value && target < assetStart.value + assets.value.length) {
+            return
+        }
+        // 按页对齐：拖到列表底部时也能取到完整一页，而不是只剩最后一条。
+        void loadAssets(album, false, false, Math.floor(target / assetSeekPage) * assetSeekPage)
+    }
+
+    /**
+     * 直接加载收藏页某个下标所在的区域。
+     *
+     * @param index 完整列表中的目标下标
+     * @returns 无
+     */
+    function seekFavorites(index: number): void {
+        const album = activeAlbum.value
+        if (!album || isSemanticQuery()) {
+            return
+        }
+        const target = Math.max(0, Math.floor(index))
+        if (
+            target >= favoriteStart.value &&
+            target < favoriteStart.value + favorites.value.length
+        ) {
+            return
+        }
+        void loadFavorites(album, false, false, Math.floor(target / assetSeekPage) * assetSeekPage)
+    }
+
+    /**
      * 刷新当前相册资产并保留已加载页数。
      *
      * 保留筛选条件与已加载页数，刷新后分页与滚动位置不丢失。
@@ -374,7 +467,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             return
         }
         const loadedCount = assets.value.length
-        await loadAssets(album)
+        await loadAssets(album, false, false, assetStart.value)
         while (assets.value.length < loadedCount && assetCursor.value && !loadingMore.value) {
             await loadAssets(album, true)
         }
@@ -560,6 +653,14 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         if (token !== revealToken || activeAlbum.value?.id !== album.id) {
             return
         }
+        // 当前窗口可能已跳到相册中部：先回第一批，再按游标向下找目标序号。
+        if (assetStart.value > 0) {
+            assetLoad = loadAssets(album, false, false, 0)
+            await assetLoad.catch(() => undefined)
+            if (token !== revealToken || activeAlbum.value?.id !== album.id) {
+                return
+            }
+        }
         // 目标资产可能在首批之后：续页直到命中或没有更多。
         for (let guard = 0; guard < 50; guard += 1) {
             const index = assets.value.findIndex((asset) => asset.seq === seq)
@@ -588,8 +689,10 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         favoritesLoaded.value = false
         favoritesCursor.value = null
         favoriteTotal.value = null
+        favoriteStart.value = 0
         assetCursor.value = null
         assetTotal.value = null
+        assetStart.value = 0
     }
 
     /**
@@ -600,8 +703,10 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
     function clearForHome(): void {
         assets.value = []
         assetCursor.value = null
+        assetStart.value = 0
         favorites.value = []
         favoritesCursor.value = null
+        favoriteStart.value = 0
     }
 
     /**
@@ -619,6 +724,10 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         favorites,
         assetCursor,
         favoritesCursor,
+        assetStart,
+        favoriteStart,
+        seekAssets,
+        seekFavorites,
         assetTotal,
         favoriteTotal,
         favoritesLoaded,

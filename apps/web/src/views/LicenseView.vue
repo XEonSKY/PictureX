@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { PxButton, PxIcon, PxPageHeader } from '@xeonsky/app-ui'
 import { t } from '@picturex/renderer/lib/i18n'
+import { resetScrollTop, useNavHome } from '@picturex/renderer/lib/use-nav-home'
 
 /**
  * 开源许可证页面。
@@ -12,6 +14,15 @@ const emit = defineEmits<{
     /** 返回设置页 */
     back: []
 }>()
+
+/** 许可证页整页滚动容器：侧栏回到首页时复位到顶部。 */
+const pageRef = ref<HTMLElement | null>(null)
+
+// 侧栏点击时若仍停在许可证页，同样回到页面顶部。
+useNavHome({
+    view: 'license',
+    reset: () => resetScrollTop(() => pageRef.value),
+})
 
 /** 许可证条目。 */
 interface LicenseEntry {
@@ -100,7 +111,7 @@ SOFTWARE.`
 </script>
 
 <template>
-    <section class="license px-page-scroll">
+    <section ref="pageRef" class="license px-page-scroll">
         <PxPageHeader :title="t('license.title')" :subtitle="t('license.subtitle')">
             <template #actions>
                 <PxButton size="small" @click="emit('back')">

@@ -8,6 +8,8 @@ import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { listPixivAuthors, searchPixivUsers } from '../../api/pixiv'
 import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
+import { useInfiniteScroll } from '../../lib/use-infinite-scroll'
+import { mergeIncrementalItems } from '../../lib/pixiv-merge'
 
 /** 组件属性。 */
 const props = defineProps<{
@@ -16,6 +18,9 @@ const props = defineProps<{
     /** 数据来源：本地作者只显示本地代表图，在线模式可回源头像 */
     source: 'local' | 'online'
 }>()
+
+/** 单页作者条数：后端契约上限 200，取 120。 */
+const PAGE_SIZE = 120
 
 /** 组件事件。 */
 const emit = defineEmits<{
@@ -45,6 +50,34 @@ const searchWord = ref('')
 const searchBusy = ref(false)
 /** 画师搜索结果；非空时覆盖本地作者列表。 */
 const searchResults = ref<PixivUserPage['items']>([])
+
+/** 是否处于搜索结果模式；此时隐藏本地列表，也不再触底加载。 */
+const searchMode = computed<boolean>(() => searchResults.value.length > 0)
+
+/**
+ * 是否允许自动触底加载。
+ *
+ * 加载中、没有下一页、已出错或处于搜索结果模式时必须返回 false，
+ * 避免滚动事件重复请求本地作者列表。
+ *
+ * @returns 可以加载时为 true
+ */
+function canAutoLoad(): boolean {
+    return (
+        !loading.value &&
+        !loadingMore.value &&
+        !searchMode.value &&
+        error.value === null &&
+        cursor.value !== null
+    )
+}
+
+/** 滚动到底部自动加载；手动按钮保留为兜底。 */
+const { setScrollElement, onScroll } = useInfiniteScroll({
+    canLoad: canAutoLoad,
+    load: loadMore,
+    threshold: 300,
+})
 
 /**
  * 搜索上游画师。
@@ -76,7 +109,7 @@ async function load(): Promise<void> {
     loading.value = true
     error.value = null
     try {
-        const page = await listPixivAuthors({ limit: 60 })
+        const page = await listPixivAuthors({ limit: PAGE_SIZE })
         authors.value = page.items
         total.value = page.total
         cursor.value = page.nextCursor
@@ -93,12 +126,13 @@ async function load(): Promise<void> {
  * @returns 无
  */
 async function loadMore(): Promise<void> {
-    if (loadingMore.value || cursor.value === null) {
+    if (loading.value || loadingMore.value || cursor.value === null) {
         return
     }
     loadingMore.value = true
+    error.value = null
     try {
-        const page = await listPixivAuthors({ cursor: cursor.value, limit: 60 })
+        const page = await listPixivAuthors({ cursor: cursor.value, limit: PAGE_SIZE })
         authors.value = [...authors.value, ...page.items]
         total.value = page.total
         cursor.value = page.nextCursor
@@ -106,6 +140,32 @@ async function loadMore(): Promise<void> {
         error.value = describeIpcError(caught, t('common.error'))
     } finally {
         loadingMore.value = false
+    }
+}
+
+/**
+ * 数据变化时增量刷新第一页作者。
+ *
+ * 新作者插到头部，已加载作者原位更新；不清空列表、不动游标，滚动位置保持不变。
+ *
+ * @returns 无
+ */
+async function refreshLatest(): Promise<void> {
+    if (loading.value || loadingMore.value) {
+        return
+    }
+    if (authors.value.length === 0) {
+        await load()
+        return
+    }
+    try {
+        const page = await listPixivAuthors({ limit: PAGE_SIZE })
+        authors.value = mergeIncrementalItems(authors.value, page.items, {
+            keyOf: (author) => author.userId,
+        })
+        total.value = page.total
+    } catch {
+        // 增量刷新失败静默：已加载作者继续可用，下一次数据变化再试。
     }
 }
 
@@ -126,13 +186,18 @@ onMounted(() => {
 watch(
     () => props.revision,
     () => {
-        void load()
+        void refreshLatest()
     },
 )
 </script>
 
 <template>
-    <section class="pixiv-authors" :aria-label="t('pixiv.section.authors')">
+    <section
+        :ref="setScrollElement"
+        class="pixiv-authors"
+        :aria-label="t('pixiv.section.authors')"
+        @scroll.passive="onScroll"
+    >
         <header class="pixiv-authors__head">
             <div>
                 <h2 class="pixiv-authors__title">{{ t('pixiv.section.authors') }}</h2>

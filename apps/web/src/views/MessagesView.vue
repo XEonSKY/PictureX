@@ -21,6 +21,7 @@ import { formatDateTime } from '@picturex/renderer/lib/format'
 import { localizeMessageText } from '@picturex/renderer/lib/system-message'
 import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
+import { resetScrollTop, useNavHome } from '@picturex/renderer/lib/use-nav-home'
 
 /**
  * 系统消息中心。
@@ -32,6 +33,9 @@ const emit = defineEmits<{
     /** 请求切换视图 */
     navigate: [view: 'tasks' | 'settings' | 'pixiv' | 'albums']
 }>()
+
+/** 消息列表整页滚动容器：侧栏回到首页时复位到顶部。 */
+const pageRef = ref<HTMLElement | null>(null)
 
 /** 消息列表。 */
 const items = ref<SystemMessage[]>([])
@@ -243,6 +247,12 @@ watch(unreadOnly, () => {
     void load()
 })
 
+// 侧栏点击「消息」：回到消息列表顶部。
+useNavHome({
+    view: 'messages',
+    reset: () => resetScrollTop(() => pageRef.value),
+})
+
 onMounted(() => {
     void load()
     unsubscribeEvents = window.picturex.engine.onEvent((event) => {
@@ -275,7 +285,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <section class="messages px-page-scroll">
+    <section ref="pageRef" class="messages px-page-scroll">
         <PxPageHeader :title="t('messages.title')">
             <template #subtitle>
                 {{ t('messages.subtitle', { unread: unread ?? 0 }) }}

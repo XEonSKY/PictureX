@@ -127,18 +127,23 @@ describe('Pixiv 缺页下载', () => {
             })
         }
 
+        const progress: { done: number; total: number }[] = []
         const result = await syncAlbumPixiv({
             database: db,
             dataDir: workDir as string,
             albumId,
             clientFactory: () => ({ illustDetail: async () => makeDetail() }),
             fetchImpl,
+            onProgress: (value) => progress.push({ done: value.done, total: value.total }),
         })
 
         expect(requested).toEqual([
             `https://i.pximg.net/${illustId}_p1.jpg`,
             `https://i.pximg.net/${illustId}_p2.jpg`,
         ])
+        // 补页新增 2 个资产：分母从 1 增加到 3，完成数同步增加，最终两者相等。
+        expect(progress[0]).toEqual({ done: 0, total: 1 })
+        expect(progress.at(-1)).toEqual({ done: 3, total: 3 })
         expect(result).toMatchObject({
             linked: 1,
             missing: 0,

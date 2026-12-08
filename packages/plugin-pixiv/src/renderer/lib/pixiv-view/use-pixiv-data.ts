@@ -1,4 +1,5 @@
-import { ref, type Ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
+import type { EngineEvent } from '@picturex/contracts'
 import { createPixivRevisionSignal } from './use-pixiv-revision'
 
 /** Pixiv 页面共享的数据代次。 */
@@ -32,6 +33,8 @@ export function usePixivData(): PixivDataState {
     const online = createPixivRevisionSignal('pixiv.online.revision')
     const filters = createPixivRevisionSignal('pixiv.filters.revision')
     const profile = createPixivRevisionSignal('pixiv.profile.revision')
+    /** pixiv.refresh 事件订阅句柄，卸载时释放。 */
+    let unsubscribe: (() => void) | undefined
 
     /**
      * 标记数据已变化：作品库与侧栏在下一次渲染后各自重载一次。
@@ -55,6 +58,32 @@ export function usePixivData(): PixivDataState {
     function bumpWorks(): void {
         works.bump()
     }
+
+    /**
+     * 后台数据变化事件：只推进作品库代次，让列表面板走增量刷新。
+     *
+     * 作者与标签聚合不跟着每条事件重排，避免同步过程中侧栏闪烁。
+     *
+     * @param event 引擎事件
+     * @returns 无
+     */
+    function onEngineEvent(event: EngineEvent): void {
+        if (event.type !== 'pixiv.refresh') {
+            return
+        }
+        if (event.scope === 'works' || event.scope === 'all') {
+            bumpWorks()
+        }
+    }
+
+    onMounted(() => {
+        unsubscribe = window.picturex.engine.onEvent(onEngineEvent)
+    })
+
+    onBeforeUnmount(() => {
+        unsubscribe?.()
+        unsubscribe = undefined
+    })
 
     return {
         worksTotal,

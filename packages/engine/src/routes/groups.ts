@@ -55,21 +55,25 @@ export interface GroupRouteDeps {
 export function registerGroupRoutes(router: Router, deps: GroupRouteDeps): void {
     const { database, options, toGroupSummary } = deps
 
-    router.get(listDuplicateGroupsRoute, (ctx) => ({
-        items: findDuplicateGroups(database, ctx.params.albumId).map((group) =>
-            group.map(toGroupSummary),
-        ),
-    }))
+    router.get(listDuplicateGroupsRoute, (ctx) => {
+        const result = findDuplicateGroups(database, ctx.params.albumId)
+        return {
+            items: result.groups.map((group) => group.map(toGroupSummary)),
+            total: result.total,
+            truncated: result.truncated,
+        }
+    })
 
-    router.get(listSimilarGroupsRoute, (ctx) => {
+    router.get(listSimilarGroupsRoute, async (ctx) => {
         // 阈值来自设置百分比，换算成 64 位汉明距离；查询参数仅用于内部调试。
         const similarThreshold = getSettingsStore(options.dataDir).get('browsing.similarThreshold')
         const maxDistance =
             ctx.query.maxDistance ?? Math.round(((100 - similarThreshold) / 100) * 64)
+        const result = await findSimilarGroups(database, ctx.params.albumId, maxDistance)
         return {
-            items: findSimilarGroups(database, ctx.params.albumId, maxDistance).map((group) =>
-                group.map(toGroupSummary),
-            ),
+            items: result.groups.map((group) => group.map(toGroupSummary)),
+            total: result.total,
+            truncated: result.truncated,
         }
     })
 

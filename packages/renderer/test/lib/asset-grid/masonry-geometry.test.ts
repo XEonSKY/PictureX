@@ -81,4 +81,18 @@ describe('masonry geometry', () => {
         expect(visible.length).toBeGreaterThan(0)
         expect(visible.length).toBeLessThan(items.length)
     })
+    it('窗口偏移把瓦片整体下移，排序结果可直接用于可见裁剪', () => {
+        const metrics = resolveMasonryMetrics({ viewportWidth: 1000, gutter: 16 })
+        const items = Array.from({ length: 30 }, (_, index) => makeAsset(index, 1000, 800))
+        const base = buildMasonryGeometry(items, metrics, 16)
+        const shifted = buildMasonryGeometry(items, metrics, 16, 5000)
+        expect(shifted.tiles[0]!.y - base.tiles[0]!.y).toBe(5000)
+        expect(shifted.loadedHeight - base.loadedHeight).toBe(5000)
+        expect(shifted.orderedTiles.length).toBe(shifted.tiles.length)
+        for (let index = 1; index < shifted.orderedTiles.length; index += 1) {
+            expect(shifted.orderedTiles[index]!.y).toBeGreaterThanOrEqual(
+                shifted.orderedTiles[index - 1]!.y,
+            )
+        }
+    })
 })

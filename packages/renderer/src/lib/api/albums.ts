@@ -14,6 +14,7 @@ import {
     probeAlbumFolderRoute,
     rescanLinkedAlbumRoute,
     setAlbumCoverRoute,
+    setAlbumKindRoute,
     startAlbumAnalyzeRoute,
     updateAlbumRoute,
     verifyLinkedAlbumRoute,
@@ -122,12 +123,27 @@ export function verifyLinkedAlbum(albumId: string): Promise<{ removed: number }>
 }
 
 /**
+ * 转换相册形态：关联相册与内置相册互相转换。
+ *
+ * @param albumId 相册 ID
+ * @param kind 目标形态
+ * @returns 转换后的相册摘要
+ */
+export function setAlbumKind(albumId: string, kind: 'owned' | 'linked'): Promise<AlbumSummary> {
+    return requestData<AlbumSummary>(
+        createRequest('POST', buildPath(setAlbumKindRoute, { albumId }), { body: { kind } }),
+    )
+}
+
+/**
  * 重新扫描关联相册的源文件夹：登记新文件并解除失效文件。
  *
  * @param albumId 相册 ID
- * @returns 新增与解除数量
+ * @returns 新增、解除与修改数量
  */
-export function rescanLinkedAlbum(albumId: string): Promise<{ added: number; removed: number }> {
+export function rescanLinkedAlbum(
+    albumId: string,
+): Promise<{ added: number; removed: number; modified: number }> {
     return requestData(
         createRequest('POST', buildPath(rescanLinkedAlbumRoute, { albumId }), {
             body: {},

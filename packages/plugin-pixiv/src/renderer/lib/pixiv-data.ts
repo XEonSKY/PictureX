@@ -30,6 +30,8 @@ import { EngineRequestError } from '@picturex/renderer/lib/api/core'
 import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { createResource, invalidateResource } from '@picturex/renderer/lib/resource'
+import { mergeIncrementalItems } from './pixiv-merge'
+import { usePixivOfflineMode } from './pixiv-offline'
 
 /**
  * 一页列表数据。
@@ -67,6 +69,12 @@ interface PixivListData<T> {
     errorCause: Ref<unknown>
     /** 重新读取第一页 */
     reload: () => Promise<void>
+    /**
+     * 增量刷新：重读第一页，已加载条目原位更新，新条目插到头部。
+     *
+     * 不重置游标、不清空列表，供数据变化信号使用；失败时保留已加载内容。
+     */
+    refreshLatest: () => Promise<void>
     /** 追加下一页 */
     loadMore: () => Promise<void>
     /** 清空列表并取消在途请求 */
@@ -86,11 +94,13 @@ type PixivFirstPage<T> =
  *
  * @param key 资源键，按 `pixiv.<领域>.firstPage` 命名
  * @param fetchPage 按游标取一页数据的函数
+ * @param keyOf 取条目唯一键，增量合并时用于去重
  * @returns 分页列表状态与方法
  */
 function usePixivListData<T>(
     key: string,
     fetchPage: (cursor: string | undefined) => Promise<PixivDataPage<T>>,
+    keyOf: (item: T) => string,
 ): PixivListData<T> {
     const resource = createResource<PixivFirstPage<T>>(key, async () => {
         try {
@@ -140,6 +150,57 @@ function usePixivListData<T>(
         items.value = result.page.items
         nextCursor.value = result.page.nextCursor
         total.value = result.page.total ?? result.page.items.length
+    }
+
+    /**
+     * 增量刷新第一页。
+     *
+     * 只把第一页覆盖到的条目原位更新，并把新增条目插到头部；不动游标与已加载页，
+     * 因此底部还能继续翻页、滚动位置也不会跳。列表为空时按首次加载处理。
+     *
+     * @returns 无
+     */
+    async function refreshLatest(): Promise<void> {
+        if (loading.value || loadingMore.value) {
+            return
+        }
+        const current = generation
+        const loaded = new Set(items.value.map(keyOf))
+        try {
+            const first = await fetchPage(undefined)
+            if (current !== generation) {
+                return
+            }
+            if (items.value.length === 0) {
+                items.value = first.items
+                nextCursor.value = first.nextCursor
+                total.value = first.total ?? first.items.length
+                return
+            }
+            // 新数据可能超过一页：继续向后取，直到碰到已加载条目或没有下一页。
+            // 只用于补齐头部新增，已加载尾部游标保持不变。
+            let incoming = first.items
+            let cursor = first.nextCursor
+            let scanned = 1
+            while (
+                cursor !== null &&
+                scanned < 20 &&
+                incoming.length > 0 &&
+                !incoming.some((item) => loaded.has(keyOf(item)))
+            ) {
+                const next = await fetchPage(cursor)
+                if (current !== generation) {
+                    return
+                }
+                incoming = [...incoming, ...next.items]
+                cursor = next.nextCursor
+                scanned += 1
+            }
+            items.value = mergeIncrementalItems(items.value, incoming, { keyOf })
+            total.value = first.total ?? Math.max(total.value, items.value.length)
+        } catch {
+            // 增量刷新失败静默：已加载内容继续可用，下一次数据变化再试。
+        }
     }
 
     /**
@@ -204,6 +265,7 @@ function usePixivListData<T>(
         error,
         errorCause,
         reload,
+        refreshLatest,
         loadMore,
         reset,
     }
@@ -250,12 +312,15 @@ export interface PixivWorksData extends PixivListData<PixivWorkSummary> {
  * @returns 列表数据与收藏动作
  */
 export function usePixivWorksData(options: PixivWorksDataOptions): PixivWorksData {
-    const list = usePixivListData<PixivWorkSummary>('pixiv.works.firstPage', (cursor) =>
-        listPixivWorks({
-            ...(cursor ? { cursor } : {}),
-            sort: options.sort(),
-            direction: options.direction(),
-        }),
+    const list = usePixivListData<PixivWorkSummary>(
+        'pixiv.works.firstPage',
+        (cursor) =>
+            listPixivWorks({
+                ...(cursor ? { cursor } : {}),
+                sort: options.sort(),
+                direction: options.direction(),
+            }),
+        (work) => work.illustId,
     )
 
     /**
@@ -288,13 +353,27 @@ export function usePixivWorksData(options: PixivWorksDataOptions): PixivWorksDat
         return result
     }
 
+    // 排序是真正的查询条件变化：整表重载并回到顶部。
     watch(
-        [options.revision, options.sort, options.direction],
+        [options.sort, options.direction],
         () => {
             options.onReset?.()
             void reload()
         },
         { flush: 'sync' },
+    )
+
+    // 数据变化只做增量合并：新作品插到头部，已加载内容、游标与滚动位置都保留。
+    watch(
+        () => options.revision(),
+        () => {
+            if (list.items.value.length === 0) {
+                options.onReset?.()
+                void reload()
+                return
+            }
+            void list.refreshLatest()
+        },
     )
 
     return { ...list, reload, bookmark }
@@ -332,6 +411,7 @@ export function usePixivLocalWorksData(options: PixivLocalWorksDataOptions): Pix
                     ? { authorId: options.id() }
                     : { tag: options.id() }),
             }),
+        (work) => work.illustId,
     )
 
     /**
@@ -363,13 +443,26 @@ export function usePixivLocalWorksData(options: PixivLocalWorksDataOptions): Pix
         return result
     }
 
+    // 作者或标签变化才整体刷新；刷新信号只增量合并，保住已加载页与滚动位置。
     watch(
-        [options.kind, options.id, options.revision],
+        [options.kind, options.id],
         () => {
             options.onReset?.()
             void reload()
         },
         { flush: 'sync' },
+    )
+
+    watch(
+        () => options.revision(),
+        () => {
+            if (list.items.value.length === 0) {
+                options.onReset?.()
+                void reload()
+                return
+            }
+            void list.refreshLatest()
+        },
     )
 
     return { ...list, reload, bookmark }
@@ -420,6 +513,7 @@ export function usePixivOnlineData(options: PixivOnlineDataOptions): PixivOnline
             options.kind() === 'author'
                 ? listPixivAuthorOnlineWorks(options.id(), cursor ? { cursor } : {})
                 : listPixivTagOnlineWorks(options.id(), cursor ? { cursor } : {}),
+        (work) => work.illustId,
     )
 
     /**
@@ -555,13 +649,16 @@ function isLoginError(caught: unknown): boolean {
  * @returns 列表数据、登录引导与收藏动作
  */
 export function usePixivFeedData(options: PixivFeedDataOptions): PixivFeedData {
-    const list = usePixivListData<PixivOnlineWork>('pixiv.feed.firstPage', (cursor) =>
-        listPixivFeed(options.kind(), {
-            limit: 30,
-            mode: options.mode?.() ?? 'day',
-            ...(options.date?.() ? { date: options.date() } : {}),
-            ...(cursor ? { cursor } : {}),
-        }),
+    const list = usePixivListData<PixivOnlineWork>(
+        'pixiv.feed.firstPage',
+        (cursor) =>
+            listPixivFeed(options.kind(), {
+                limit: 30,
+                mode: options.mode?.() ?? 'day',
+                ...(options.date?.() ? { date: options.date() } : {}),
+                ...(cursor ? { cursor } : {}),
+            }),
+        (work) => work.illustId,
     )
     const needLogin = ref(false)
     /** 是否已经开始过读取：未进入过在线象限时不响应刷新信号。 */
@@ -764,13 +861,17 @@ export function usePixivSearchData(options: PixivSearchDataOptions): PixivSearch
                 limit: 30,
                 ...(cursor ? { cursor } : {}),
             }),
+        (work) => work.illustId,
     )
-    const localList = usePixivListData<PixivWorkSummary>('pixiv.search.local.firstPage', (cursor) =>
-        listPixivWorks({
-            search: options.word(),
-            limit: 30,
-            ...(cursor ? { cursor } : {}),
-        }),
+    const localList = usePixivListData<PixivWorkSummary>(
+        'pixiv.search.local.firstPage',
+        (cursor) =>
+            listPixivWorks({
+                search: options.word(),
+                limit: 30,
+                ...(cursor ? { cursor } : {}),
+            }),
+        (work) => work.illustId,
     )
 
     const online = computed<boolean>(() => options.source() === 'online')
@@ -1031,6 +1132,8 @@ export function usePixivTagProfile(options: PixivTagProfileOptions): PixivTagPro
     const coverLocalUrl = ref<string | null>(null)
     const coverRemoteUrl = ref<string | null>(null)
     const summaryTranslated = ref('')
+    /** 本地模式：标签代表图与资料补全都不碰上游。 */
+    const offline = usePixivOfflineMode()
 
     /**
      * 读取标签资料。
@@ -1062,8 +1165,8 @@ export function usePixivTagProfile(options: PixivTagProfileOptions): PixivTagPro
             const match = page.items.find((entry) => entry.tag === options.tag())
             coverLocalUrl.value = match?.coverLocalUrl ?? null
             coverRemoteUrl.value = match?.coverRemoteUrl ?? null
-            // 在线模式直接取该标签最新一页作品的首图，比历史推荐图更接近“最新在线图”。
-            if (options.source() === 'online') {
+            // 只有在线且已登录才取该标签最新一页作品的首图；本地模式不碰上游。
+            if (!offline.value) {
                 try {
                     const online = await listPixivTagOnlineWorks(options.tag(), { limit: 1 })
                     coverRemoteUrl.value = online.items[0]?.thumbUrl ?? coverRemoteUrl.value
@@ -1071,11 +1174,10 @@ export function usePixivTagProfile(options: PixivTagProfileOptions): PixivTagPro
                     // 未登录或上游失败时保留推荐图。
                 }
             }
-            // 本地模式只用本标签最新本地图；在线模式优先最新在线推荐图，缺失再退回本地。
-            coverUrl.value =
-                options.source() === 'online'
-                    ? (coverRemoteUrl.value ?? coverLocalUrl.value)
-                    : coverLocalUrl.value
+            // 在线且已登录时优先最新在线推荐图；其余情况只用本标签最新本地图。
+            coverUrl.value = !offline.value
+                ? (coverRemoteUrl.value ?? coverLocalUrl.value)
+                : coverLocalUrl.value
             summaryTranslated.value = match?.translatedName ?? ''
         } catch {
             // 聚合失败只影响代表图与兜底译名，详情区仍然可用。
@@ -1118,7 +1220,7 @@ export function usePixivTagProfile(options: PixivTagProfileOptions): PixivTagPro
         { immediate: true },
     )
     watch(
-        () => [options.tag(), options.source()] as const,
+        () => [options.tag(), options.source(), offline.value] as const,
         () => {
             void loadSummary()
         },

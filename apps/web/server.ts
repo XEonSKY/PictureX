@@ -5,7 +5,14 @@
  * 开发模式由 Vite 以 middleware 方式挂进来，生产模式直接托管 `dist/out/web`。
  */
 import { randomBytes } from 'node:crypto'
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import {
+    createReadStream,
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    statSync,
+    writeFileSync,
+} from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { createEngine } from '@picturex/engine'
@@ -38,6 +45,19 @@ import {
 
 /** 仓库根目录。 */
 const repoRoot = resolve(import.meta.dirname, '../..')
+/** 应用版本：与根 package.json 保持一致，供引擎系统信息展示。 */
+if (!process.env['PX_APP_VERSION']) {
+    try {
+        const manifest = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
+            version?: unknown
+        }
+        if (typeof manifest.version === 'string') {
+            process.env['PX_APP_VERSION'] = manifest.version
+        }
+    } catch {
+        // 读取失败时保留引擎自身的兜底版本，不影响 Web 模式启动。
+    }
+}
 /** 前端构建产物目录。 */
 const webDist = join(repoRoot, 'dist', 'out', 'web')
 /** 开发数据目录；可用 PX_DATA_DIR 覆盖。 */

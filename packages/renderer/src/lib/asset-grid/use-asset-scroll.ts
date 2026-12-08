@@ -26,6 +26,21 @@ export interface AssetScrollOptions {
     loadedHeight: () => number
     /** 请求下一页 */
     onLoadMore: () => void
+    /** 当前窗口在完整列表中的起始下标；省略表示窗口从 0 开始 */
+    startIndex?: () => number
+    /** 窗口在虚拟画布上的顶部像素位置 */
+    windowTop?: () => number
+    /** 窗口在虚拟画布上的底部像素位置 */
+    windowBottom?: () => number
+    /**
+     * 把滚动位置换算成完整列表下标。
+     *
+     * 拖动滚动条跳到远离已加载窗口的位置时，用它把滚动位置换成目标下标，
+     * 一次取到对应区域，而不是逐页补过去。
+     */
+    seekTarget?: (scrollTop: number) => number | null
+    /** 请求直接跳到某个下标 */
+    onSeek?: (index: number) => void
 }
 
 /** 无限滚动状态。 */
@@ -55,6 +70,9 @@ const scrollIdleMs = 160
 /** 常规预取节流间隔；越界补页不受此限制。 */
 const prefetchThrottleMs = 300
 
+/** 跨区跳转的最小间隔：连续拖动滚动条时只处理最新一次。 */
+const seekThrottleMs = 240
+
 /**
  * 观测滚动容器并驱动无限滚动分页。
  *
@@ -76,6 +94,8 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
     let pendingWidth = 0
     let pendingHeight = 0
     let lastLoadRequest = 0
+    /** 上次跨区跳转的时间戳。 */
+    let lastSeekAt = 0
     /** 上次同步页边距时的宽度分档，避免每帧读取计算样式。 */
     let gutterBucket = -1
 
@@ -122,6 +142,28 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
         const bottom = element.scrollTop + options.viewportHeight.value
         const loaded = options.loadedHeight()
         beyondLoaded.value = options.hasMore() && bottom > loaded + 1
+        const viewport = options.viewportHeight.value
+        const windowTop = options.windowTop?.() ?? 0
+        const windowBottom = options.windowBottom?.() ?? loaded
+        const target = options.seekTarget?.(element.scrollTop) ?? null
+        /*
+         * 滚动条被拖到远离已加载窗口的位置时，直接按目标下标取一页：
+         * 逐页补过去要等几十次往返，大相册上完全不可用。
+         */
+        if (
+            target !== null &&
+            options.onSeek &&
+            !options.loadingMore() &&
+            (element.scrollTop + viewport < windowTop - viewport ||
+                element.scrollTop > windowBottom + viewport)
+        ) {
+            const now = Date.now()
+            if (now - lastSeekAt >= seekThrottleMs) {
+                lastSeekAt = now
+                options.onSeek(target)
+                return
+            }
+        }
         if (options.hasMore() && loaded - bottom < 600) {
             requestMore(beyondLoaded.value)
         }

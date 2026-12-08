@@ -86,7 +86,7 @@ export interface PixivClientOptions {
     readonly userId?: string | null
     /** API 基地址 */
     readonly baseUrl?: string
-    /** 最小请求间隔毫秒，默认 1000 */
+    /** 最小请求间隔毫秒，默认 400 */
     readonly minIntervalMs?: number
     /** 最大重试次数，默认 3 */
     readonly maxRetries?: number
@@ -602,7 +602,7 @@ export class PixivClient {
         this.userId =
             typeof options.userId === 'string' && options.userId.length > 0 ? options.userId : null
         this.baseUrl = (options.baseUrl ?? 'https://app-api.pixiv.net').replace(/\/$/, '')
-        this.minIntervalMs = options.minIntervalMs ?? 1000
+        this.minIntervalMs = options.minIntervalMs ?? 400
         this.maxRetries = options.maxRetries ?? 3
         this.timeoutMs = options.timeoutMs ?? 20_000
         this.fetchImpl = options.fetchImpl ?? null

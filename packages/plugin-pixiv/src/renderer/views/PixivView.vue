@@ -36,7 +36,7 @@ import { usePixivSearch } from '../lib/pixiv-view/use-pixiv-search'
 import { usePixivSource } from '../lib/pixiv-view/use-pixiv-source'
 import { usePixivSync } from '../lib/pixiv-view/use-pixiv-sync'
 import { usePixivViewer } from '../lib/pixiv-view/use-pixiv-viewer'
-import { setPixivOfflineMode } from '../lib/pixiv-offline'
+import { isPixivLocalMode, setPixivOfflineMode } from '../lib/pixiv-offline'
 
 /**
  * Pixiv 页面。
@@ -73,8 +73,14 @@ const { worksTotal, worksRevision, onlineRevision, profileRevision, bumpData, bu
 const { status, error, loaded, configured, accountRevision, source, offlineFallback, loadStatus } =
     usePixivSource({ ready: () => props.ready })
 
-// 本地模式与在线内容彻底隔离：组件只读取这个开关，不再各自判断。
-watch(source, (value) => setPixivOfflineMode(value === 'local'), { immediate: true })
+// 本地模式与在线内容彻底隔离：来源为本地或未登录都算本地模式，判定只在这里做一次。
+watch(
+    [source, configured],
+    ([nextSource, nextConfigured]) => {
+        setPixivOfflineMode(isPixivLocalMode(nextSource, nextConfigured))
+    },
+    { immediate: true },
+)
 const { onPanelError, onPanelRecovered } = usePixivOnlineFallback({ source, notice })
 const { syncing, syncDone, syncTotal, syncNote, syncError, syncText, syncLibrary } = usePixivSync({
     reloadStatus: loadStatus,

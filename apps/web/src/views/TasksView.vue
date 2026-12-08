@@ -35,6 +35,10 @@ import {
     type TaskGroupKey,
 } from '@picturex/renderer/components/tasks/task-format'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
+import { resetScrollTop, useNavHome } from '@picturex/renderer/lib/use-nav-home'
+
+/** 任务列表整页滚动容器：侧栏回到任务首页时复位到顶部。 */
+const pageRef = ref<HTMLElement | null>(null)
 
 const tasks = ref<TaskSummary[]>([])
 const loading = ref(true)
@@ -506,6 +510,12 @@ function stopPolling(): void {
     }
 }
 
+// 侧栏点击「任务」：回到列表顶部，不改变当前筛选条件。
+useNavHome({
+    view: 'tasks',
+    reset: () => resetScrollTop(() => pageRef.value),
+})
+
 onMounted(() => {
     void load()
     void listAlbums()
@@ -553,7 +563,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <section v-px-scrollbar class="tasks px-page-scroll">
+    <section ref="pageRef" v-px-scrollbar class="tasks px-page-scroll">
         <PxPageHeader :title="t('tasks.title')" :subtitle="t('tasks.subtitle')">
             <template #actions>
                 <label class="tasks__toggle">

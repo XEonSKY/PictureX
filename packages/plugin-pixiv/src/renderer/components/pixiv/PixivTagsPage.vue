@@ -6,6 +6,9 @@ import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { listPixivTags } from '../../api/pixiv'
 import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
+import { useInfiniteScroll } from '../../lib/use-infinite-scroll'
+import { mergeIncrementalItems } from '../../lib/pixiv-merge'
+import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 
 /** 组件属性。 */
 const props = defineProps<{
@@ -14,6 +17,9 @@ const props = defineProps<{
     /** 数据来源：本地模式只显示本地代表图，在线模式可回源封面 */
     source: 'local' | 'online'
 }>()
+
+/** 单页标签条数：后端契约上限 200，取 120。 */
+const PAGE_SIZE = 120
 
 /** 组件事件。 */
 const emit = defineEmits<{
@@ -37,9 +43,29 @@ const loadingMore = ref(false)
 const error = ref<string | null>(null)
 /** 搜索防抖定时器。 */
 let searchTimer: number | undefined
+/** 本地模式：标签卡只用本地代表图，不回源远程封面。 */
+const offline = usePixivOfflineMode()
 
 /** 是否还有下一页。 */
 const hasMore = computed<boolean>(() => cursor.value !== null)
+
+/**
+ * 是否允许自动触底加载。
+ *
+ * 加载中、没有下一页或已出错时返回 false，避免滚动事件重复请求标签列表。
+ *
+ * @returns 可以加载时为 true
+ */
+function canAutoLoad(): boolean {
+    return !loading.value && !loadingMore.value && error.value === null && cursor.value !== null
+}
+
+/** 滚动到底部自动加载；手动按钮保留为兜底。 */
+const { setScrollElement, onScroll } = useInfiniteScroll({
+    canLoad: canAutoLoad,
+    load: loadMore,
+    threshold: 300,
+})
 
 /**
  * 读取第一页标签。
@@ -51,7 +77,7 @@ async function load(): Promise<void> {
     error.value = null
     try {
         const page = await listPixivTags({
-            limit: 60,
+            limit: PAGE_SIZE,
             ...(search.value.trim() ? { search: search.value.trim() } : {}),
         })
         tags.value = page.items
@@ -70,14 +96,15 @@ async function load(): Promise<void> {
  * @returns 无
  */
 async function loadMore(): Promise<void> {
-    if (loadingMore.value || cursor.value === null) {
+    if (loading.value || loadingMore.value || cursor.value === null) {
         return
     }
     loadingMore.value = true
+    error.value = null
     try {
         const page = await listPixivTags({
             cursor: cursor.value,
-            limit: 60,
+            limit: PAGE_SIZE,
             ...(search.value.trim() ? { search: search.value.trim() } : {}),
         })
         tags.value = [...tags.value, ...page.items]
@@ -87,6 +114,35 @@ async function loadMore(): Promise<void> {
         error.value = describeIpcError(caught, t('common.error'))
     } finally {
         loadingMore.value = false
+    }
+}
+
+/**
+ * 数据变化时增量刷新第一页标签。
+ *
+ * 新标签插到头部，已加载标签原位更新；不清空列表、不动游标，滚动位置保持不变。
+ *
+ * @returns 无
+ */
+async function refreshLatest(): Promise<void> {
+    if (loading.value || loadingMore.value) {
+        return
+    }
+    if (tags.value.length === 0) {
+        await load()
+        return
+    }
+    try {
+        const page = await listPixivTags({
+            limit: PAGE_SIZE,
+            ...(search.value.trim() ? { search: search.value.trim() } : {}),
+        })
+        tags.value = mergeIncrementalItems(tags.value, page.items, {
+            keyOf: (entry) => entry.tag,
+        })
+        total.value = page.total
+    } catch {
+        // 增量刷新失败静默：已加载标签继续可用，下一次数据变化再试。
     }
 }
 
@@ -112,7 +168,7 @@ onMounted(() => {
 watch(
     () => props.revision,
     () => {
-        void load()
+        void refreshLatest()
     },
 )
 
@@ -124,7 +180,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <section class="pixiv-tags" :aria-label="t('pixiv.section.tags')">
+    <section
+        :ref="setScrollElement"
+        class="pixiv-tags"
+        :aria-label="t('pixiv.section.tags')"
+        @scroll.passive="onScroll"
+    >
         <header class="pixiv-tags__head">
             <div>
                 <h2 class="pixiv-tags__title">{{ t('pixiv.section.tags') }}</h2>
@@ -169,12 +230,8 @@ onBeforeUnmount(() => {
                 >
                     <span class="pixiv-tag-card__cover">
                         <PixivRemoteThumb
-                            :local-url="props.source === 'local' ? entry.coverLocalUrl : null"
-                            :remote-url="
-                                props.source === 'online'
-                                    ? entry.coverRemoteUrl
-                                    : entry.coverRemoteUrl
-                            "
+                            :local-url="offline ? entry.coverLocalUrl : null"
+                            :remote-url="offline ? null : entry.coverRemoteUrl"
                             usage="cover"
                             :show-ring="false"
                         >

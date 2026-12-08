@@ -21,8 +21,10 @@ import { resolveFfmpegPath } from '@picturex/core/media/image'
 export interface LinkedScanResult {
     /** 新登记的资产数 */
     readonly added: number
-    /** 已登记而跳过的文件数 */
+    /** 已登记且文件大小未变的文件数 */
     readonly skipped: number
+    /** 文件大小变化、已刷新记录的资产数 */
+    readonly modified: number
 }
 
 /** 一次「解除失效关联」的结果。 */
@@ -113,13 +115,10 @@ export async function linkFolder(options: {
     /** 可注入时钟 */
     readonly now?: () => number
 }): Promise<LinkedScanResult> {
-    const existing = new Set(
-        (
-            options.database
-                .prepare('SELECT storage_key FROM assets WHERE album_id = ?')
-                .all(options.albumId) as { storage_key: string }[]
-        ).map((row) => row.storage_key),
-    )
+    const existingRows = options.database
+        .prepare('SELECT storage_key, seq, size FROM assets WHERE album_id = ?')
+        .all(options.albumId) as { storage_key: string; seq: number; size: number }[]
+    const existing = new Map(existingRows.map((row) => [row.storage_key, row]))
     const maxRow = options.database
         .prepare('SELECT MAX(seq) AS max_seq FROM assets WHERE album_id = ?')
         .get(options.albumId) as { max_seq: number | null } | undefined
@@ -129,16 +128,54 @@ export async function linkFolder(options: {
             filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
     )
+    // 文件被外部编辑后，旧缩略图、LQIP 与向量都失效，必须一并清掉重新生成。
+    const clearThumbs = thumbsPrepare(
+        options.database,
+        'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
+    )
+    const clearLqip = options.database.prepare(
+        'DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?',
+    )
+    const clearVectors = options.database.prepare(
+        'DELETE FROM asset_vectors WHERE album_id = ? AND asset_seq = ?',
+    )
+    const updateAsset = options.database.prepare(
+        `UPDATE assets SET size = ?, width = ?, height = ?, ext = ?, mime = ?, filename = ?,
+            phash = NULL
+         WHERE album_id = ? AND seq = ?`,
+    )
     let added = 0
     let skipped = 0
+    let modified = 0
     const now = options.now ?? ((): number => Date.now())
     for await (const entry of scanMediaFiles(
         options.root,
         options.maxFiles === undefined ? {} : { maxFiles: options.maxFiles },
     )) {
         const storageKey = linkedStorageKey(entry.relativePath)
-        if (existing.has(storageKey)) {
-            skipped += 1
+        const current = existing.get(storageKey)
+        if (current) {
+            // 大小不变就视为未修改：关联相册不存 mtime，逐文件哈希的成本不适合每次扫描。
+            if (current.size === entry.size) {
+                skipped += 1
+                continue
+            }
+            const size = await probeSize(entry.path, entry.kind)
+            updateAsset.run(
+                entry.size,
+                size.width,
+                size.height,
+                entry.ext,
+                entry.mime,
+                basename(entry.path),
+                options.albumId,
+                current.seq,
+            )
+            clearThumbs.run(options.albumId, current.seq)
+            clearLqip.run(options.albumId, current.seq)
+            clearVectors.run(options.albumId, current.seq)
+            current.size = entry.size
+            modified += 1
             continue
         }
         const size = await probeSize(entry.path, entry.kind)
@@ -160,10 +197,10 @@ export async function linkFolder(options: {
             size.height,
             now(),
         )
-        existing.add(storageKey)
+        existing.set(storageKey, { storage_key: storageKey, seq, size: entry.size })
         added += 1
     }
-    return { added, skipped }
+    return { added, skipped, modified }
 }
 
 /**
@@ -286,6 +323,44 @@ async function probeLinkedFile(path: string): Promise<{
 }
 
 /**
+ * 判断本轮是否因删除比例过大而熔断。
+ *
+ * @param total 当前有效资产数
+ * @param missing 待删资产数
+ * @param force 是否跳过熔断
+ * @returns 需要整体跳过时为 true
+ */
+function shouldSkipRemoval(total: number, missing: number, force: boolean | undefined): boolean {
+    return force !== true && missing >= MAX_REMOVAL_MIN_COUNT && missing > total * MAX_REMOVAL_RATIO
+}
+
+/**
+ * 批量硬删除失效关联并广播事件。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param seqs 待删资产序号
+ * @returns 删除数量
+ */
+function applyMissingRemoval(
+    database: AppDatabase,
+    albumId: string,
+    seqs: readonly number[],
+): number {
+    if (seqs.length === 0) {
+        return 0
+    }
+    // transaction 回调是同步立即执行的，返回值就是回调结果，不需要再调用一次。
+    database.transaction((): void => {
+        for (const seq of seqs) {
+            unbindAsset(database, albumId, seq)
+        }
+    })
+    emit('album.unlinked', { database, albumId })
+    return seqs.length
+}
+
+/**
  * 解除所有已消失文件的关联（硬删除记录，不碰用户目录）。
  *
  * 源目录不可读、为空，或单轮待删条数超过阈值时整体跳过：这些情况多半是网络盘、
@@ -322,23 +397,83 @@ export function unlinkMissingAssets(
         return { removed: 0, skipped: true }
     }
     const missing = rows.filter((row) => !existsSync(resolve(root, row.storage_key)))
-    if (
-        options.force !== true &&
-        missing.length >= MAX_REMOVAL_MIN_COUNT &&
-        missing.length > rows.length * MAX_REMOVAL_RATIO
-    ) {
+    if (shouldSkipRemoval(rows.length, missing.length, options.force)) {
         return { removed: 0, skipped: true }
     }
-    // transaction 回调是同步立即执行的，返回值就是回调结果，不需要再调用一次。
-    database.transaction((): void => {
-        for (const row of missing) {
-            unbindAsset(database, albumId, row.seq)
-        }
-    })
-    if (missing.length > 0) {
-        emit('album.unlinked', { database, albumId })
+    return {
+        removed: applyMissingRemoval(
+            database,
+            albumId,
+            missing.map((row) => row.seq),
+        ),
+        skipped: false,
     }
-    return { removed: missing.length, skipped: false }
+}
+
+/**
+ * 让出一次事件循环。
+ *
+ * @returns 让出完成后兑现
+ */
+function yieldToEventLoop(): Promise<void> {
+    return new Promise((resolve) => {
+        setTimeout(resolve, 0)
+    })
+}
+
+/**
+ * 分块解除已消失文件的关联，适合启动/后台扫描。
+ *
+ * 与同步版本的判定完全一致，只是每 512 条让出一次事件循环：
+ * 几万张图的关联相册不会在扫描期间把引擎的其它请求全部堵住。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param root 源目录
+ * @param options force 为真时跳过比例熔断
+ * @returns 解除关联的资产数与是否跳过本轮
+ */
+export async function unlinkMissingAssetsAsync(
+    database: AppDatabase,
+    albumId: string,
+    root: string,
+    options: { readonly force?: boolean } = {},
+): Promise<LinkedUnlinkResult> {
+    // 先把整个扫描推到下一帧：调用方（图库首屏）拿回响应之前一行都不查。
+    await yieldToEventLoop()
+    const rows = database
+        .prepare(
+            `SELECT seq, storage_key FROM assets
+             WHERE album_id = ? AND deleted_at IS NULL`,
+        )
+        .all(albumId) as { seq: number; storage_key: string }[]
+    if (rows.length === 0) {
+        return { removed: 0, skipped: false }
+    }
+    let entries: string[]
+    try {
+        entries = readdirSync(root)
+    } catch {
+        return { removed: 0, skipped: true }
+    }
+    if (entries.length === 0) {
+        return { removed: 0, skipped: true }
+    }
+    const missing: number[] = []
+    for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index]!
+        if (!existsSync(resolve(root, row.storage_key))) {
+            missing.push(row.seq)
+        }
+        // 先让出再开始：后台扫描不应在调用方拿回响应之前同步跑掉第一批 stat。
+        if ((index & 0x1ff) === 0) {
+            await yieldToEventLoop()
+        }
+    }
+    if (shouldSkipRemoval(rows.length, missing.length, options.force)) {
+        return { removed: 0, skipped: true }
+    }
+    return { removed: applyMissingRemoval(database, albumId, missing), skipped: false }
 }
 
 /**

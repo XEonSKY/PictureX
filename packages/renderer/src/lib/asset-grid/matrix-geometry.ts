@@ -138,7 +138,7 @@ export function matrixVisibleRange(input: {
 /**
  * 生成矩阵可见瓦片。
  *
- * @param input 资产列表、几何参数、页面边距与行区间
+ * @param input 资产列表、几何参数、页面边距、行区间与列表起始下标
  * @returns 带绝对坐标的瓦片
  */
 export function matrixTiles(input: {
@@ -147,21 +147,24 @@ export function matrixTiles(input: {
     gutter: number
     startRow: number
     endRow: number
+    /** 当前窗口在完整列表中的起始下标；省略时从 0 开始 */
+    offset?: number
 }): PositionedAsset[] {
     const { metrics } = input
     const result: PositionedAsset[] = []
-    const startIndex = input.startRow * metrics.columns
-    const endIndex = Math.min(input.items.length, input.endRow * metrics.columns)
-    for (let index = startIndex; index < endIndex; index += 1) {
-        const item = input.items[index]
+    const offset = Math.max(0, input.offset ?? 0)
+    const startIndex = Math.max(input.startRow * metrics.columns, offset)
+    const endIndex = Math.min(offset + input.items.length, input.endRow * metrics.columns)
+    for (let absolute = startIndex; absolute < endIndex; absolute += 1) {
+        const item = input.items[absolute - offset]
         if (!item) {
             continue
         }
-        const row = Math.floor(index / metrics.columns)
-        const column = index % metrics.columns
+        const row = Math.floor(absolute / metrics.columns)
+        const column = absolute % metrics.columns
         result.push({
             item,
-            index,
+            index: absolute - offset,
             x: input.gutter + column * metrics.stride,
             y: input.gutter + row * metrics.stride,
             width: metrics.tile,

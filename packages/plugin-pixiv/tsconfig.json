@@ -5,7 +5,7 @@
         "outDir": "../../dist/types/plugin-pixiv",
         "rootDir": "."
     },
-    "include": ["src/**/*.ts"],
+    "include": ["src/**/*.ts", "package.json"],
     "exclude": ["test/**/*.ts", "src/renderer/**/*"],
     "references": [
         { "path": "../contracts" },

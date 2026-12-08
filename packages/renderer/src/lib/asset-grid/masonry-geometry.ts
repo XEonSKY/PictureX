@@ -22,6 +22,8 @@ export interface MasonryMetrics {
 export interface MasonryGeometry {
     /** 全部已加载瓦片 */
     readonly tiles: PositionedAsset[]
+    /** 按纵向位置排好序的瓦片，供可见区间二分查找直接使用 */
+    readonly orderedTiles: PositionedAsset[]
     /** 已加载部分的高度 */
     readonly loadedHeight: number
     /** 单张瓦片的平均占位高度（含间距），用于估算未加载部分 */
@@ -52,14 +54,16 @@ export function resolveMasonryMetrics(input: {
  * @param items 已加载资产
  * @param metrics 几何参数
  * @param gutter 页面边距
+ * @param topOffset 窗口之前已跳过的内容高度（像素）
  * @returns 瓦片、已加载高度与平均高度
  */
 export function buildMasonryGeometry(
     items: readonly PositionedAsset['item'][],
     metrics: MasonryMetrics,
     gutter: number,
+    topOffset = 0,
 ): MasonryGeometry {
-    const heights = Array.from({ length: metrics.columns }, () => gutter)
+    const heights = Array.from({ length: metrics.columns }, () => gutter + topOffset)
     const tiles: PositionedAsset[] = []
     for (let index = 0; index < items.length; index += 1) {
         const item = items[index]
@@ -91,7 +95,9 @@ export function buildMasonryGeometry(
         tiles.length > 0
             ? tiles.reduce((sum, tile) => sum + tile.height + metrics.gap, 0) / tiles.length
             : (metrics.columnWidth + metrics.gap) * 1.2
-    return { tiles, loadedHeight, averageHeight }
+    // 排一次序，滚动帧内的可见裁剪直接二分，不用每帧重排上千个瓦片。
+    const orderedTiles = [...tiles].sort((left, right) => left.y - right.y)
+    return { tiles, orderedTiles, loadedHeight, averageHeight }
 }
 
 /**
@@ -121,6 +127,7 @@ export function masonryContentHeight(input: {
  * @param scrollTop 滚动位置
  * @param viewportHeight 视口高度
  * @param overscan 上下缓冲
+ * @param sorted 传入的瓦片是否已按 y 排序（几何结果里的 orderedTiles）
  * @returns 可见瓦片
  */
 export function masonryVisibleTiles(
@@ -128,17 +135,18 @@ export function masonryVisibleTiles(
     scrollTop: number,
     viewportHeight: number,
     overscan: number,
+    sorted = false,
 ): PositionedAsset[] {
     if (tiles.length === 0) {
         return []
     }
-    const sorted = [...tiles].sort((left, right) => left.y - right.y)
+    const ordered = sorted ? tiles : [...tiles].sort((left, right) => left.y - right.y)
     const top = scrollTop - overscan
     let low = 0
-    let high = sorted.length
+    let high = ordered.length
     while (low < high) {
         const middle = (low + high) >> 1
-        const tile = sorted[middle]
+        const tile = ordered[middle]
         if (tile && tile.y + tile.height < top) {
             low = middle + 1
         } else {
@@ -147,8 +155,8 @@ export function masonryVisibleTiles(
     }
     const bottom = scrollTop + viewportHeight + overscan
     const result: PositionedAsset[] = []
-    for (let index = low; index < sorted.length; index += 1) {
-        const tile = sorted[index]
+    for (let index = low; index < ordered.length; index += 1) {
+        const tile = ordered[index]
         if (!tile || tile.y > bottom) {
             break
         }

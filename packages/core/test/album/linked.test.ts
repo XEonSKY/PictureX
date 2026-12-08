@@ -9,6 +9,7 @@ import {
     linkSingleFile,
     linkedStorageKey,
     unlinkMissingAssets,
+    unlinkMissingAssetsAsync,
 } from '../../src/album/linked.ts'
 
 const albumId = '0a1b2c3d4e5f'
@@ -72,7 +73,7 @@ describe('关联相册', () => {
         const { db, root } = await setup(['a.jpg'])
         await linkFolder({ database: db, albumId, root, deviceId })
         const second = await linkFolder({ database: db, albumId, root, deviceId })
-        expect(second).toEqual({ added: 0, skipped: 1 })
+        expect(second).toEqual({ added: 0, skipped: 1, modified: 0 })
     })
 
     it('文件消失后解除关联', async () => {
@@ -100,6 +101,21 @@ describe('关联相册', () => {
                 .get(albumId) as { c: number }
             expect(left.c).toBe(0)
         }
+    })
+
+    it('分块清理与同步清理结果一致并清掉关联行', async () => {
+        const { db, root } = await setup(['a.jpg', 'b.jpg', 'c.jpg'])
+        await linkFolder({ database: db, albumId, root, deviceId })
+        rmSync(join(root, 'b.jpg'))
+
+        expect(await unlinkMissingAssetsAsync(db, albumId, root)).toEqual({
+            removed: 1,
+            skipped: false,
+        })
+        const rows = db
+            .prepare('SELECT storage_key FROM assets WHERE album_id = ? ORDER BY storage_key')
+            .all(albumId) as { storage_key: string }[]
+        expect(rows.map((row) => row.storage_key)).toEqual(['a.jpg', 'c.jpg'])
     })
 
     it('源目录为空时跳过清理，不清空资产', async () => {

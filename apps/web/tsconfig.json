@@ -10,6 +10,7 @@
         "src/**/*.ts",
         "src/**/*.vue",
         "server.ts",
+        "package.json",
         "vite.config.ts",
         "../../packages/renderer/src/lib/gifenc.d.ts"
     ]

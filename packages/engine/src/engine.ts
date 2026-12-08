@@ -467,7 +467,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                         COUNT(*) AS asset_count,
                         SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END) AS image_count,
                         SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END) AS video_count
-                 FROM assets WHERE deleted_at IS NULL GROUP BY album_id`,
+                 FROM assets INDEXED BY assets_album_kind_idx
+                 WHERE deleted_at IS NULL GROUP BY album_id`,
             )
             .all() as {
             album_id: string
@@ -914,7 +915,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     }
 
     options.events?.({ type: 'engine.ready', seq: 1, pid: process.pid })
-    resumeInterruptedTasks()
     await pluginHost.use(
         createRoutePlugin({
             id: 'system',
@@ -1176,6 +1176,11 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         canInstallExternal: () => settingsStore.snapshot().externalPluginsEnabled,
     })
     await pluginManager.start()
+    /*
+     * 自动续跑必须等插件装载完成：Pixiv 等外部插件在 apply 阶段才登记任务重启器，
+     * 提前续跑会因「引擎不认识该任务类型」而失败，用户的同步任务就再也接不上。
+     */
+    resumeInterruptedTasks()
     // 能力审计：把每个外部插件实际获得的权限写进日志，便于用户核对授权范围。
     for (const plugin of pluginManager.list().filter((item) => item.source !== 'builtin')) {
         logger.info('External plugin capabilities', {
@@ -1216,6 +1221,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         },
         close: () => {
             closing = true
+            // 先取消延迟扫描，再停任务与关库：否则后台 sweep 会在库关闭后触发未处理拒绝。
+            reader.dispose()
             unsubscribeExternalPlugins()
             // 必须先停止任务再关库：取消信号会让导入/分析流水线在下一个检查点退出，
             // 避免回调在数据库关闭后继续写库导致异常或 WAL 未落盘。

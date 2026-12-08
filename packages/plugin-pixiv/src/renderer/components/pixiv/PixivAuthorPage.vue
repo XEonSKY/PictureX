@@ -58,21 +58,32 @@ const emit = defineEmits<{
     'related-author': [target: { userId: string; userName: string; online: boolean }]
 }>()
 
+/** 本地模式：不请求上游资料与相关画师。 */
+const offline = usePixivOfflineMode()
+
 /** 相关画师：与当前作者相似的上游画师，只在在线象限出现。 */
 const relatedUsers = ref<PixivUserPage['items']>([])
+/** 相关画师请求代次：切本地或换作者后丢弃过期响应。 */
+let relatedToken = 0
 
-// 换作者就重拉相关画师；纯本地键没有上游 ID，直接跳过。
+// 换作者、切来源或登录态变化时重拉相关画师；本地模式与纯本地键直接跳过。
 watch(
-    () => props.userId,
-    async (userId) => {
+    () => [props.userId, offline.value] as const,
+    async ([userId, isOffline]) => {
+        const token = ++relatedToken
         relatedUsers.value = []
-        if (!/^\d+$/.test(userId.trim())) {
+        if (isOffline || !/^\d+$/.test(userId.trim())) {
             return
         }
         try {
-            relatedUsers.value = (await listPixivRelatedUsers(userId.trim(), { limit: 12 })).items
+            const items = (await listPixivRelatedUsers(userId.trim(), { limit: 12 })).items
+            if (token === relatedToken) {
+                relatedUsers.value = items
+            }
         } catch {
-            relatedUsers.value = []
+            if (token === relatedToken) {
+                relatedUsers.value = []
+            }
         }
     },
     { immediate: true },
@@ -105,10 +116,10 @@ const following = computed<boolean>(() => detail.value?.following === true)
 const autoCompleteTried = ref(false)
 
 watch(
-    () => [props.userId, props.source, detail.value] as const,
+    () => [props.userId, offline.value, detail.value] as const,
     () => {
         if (
-            props.source !== 'online' ||
+            offline.value ||
             !detail.value ||
             complete.value ||
             profileBusy.value ||
@@ -137,8 +148,6 @@ const complete = computed<boolean>(() => detail.value?.complete === true)
 const onlineAvailable = computed<boolean>(() => detail.value?.online ?? props.online)
 /** 是否处于在线象限；没有上游 ID 时「在线不可用」的提示只在这一象限出现。 */
 const onlineSource = computed<boolean>(() => props.source === 'online')
-/** 本地模式：不加载任何远程封面。 */
-const offline = usePixivOfflineMode()
 
 /** 远程封面经代理后的签名地址；本地封面缺失时用它兜底。 */
 const remoteCover = ref<string | null>(null)

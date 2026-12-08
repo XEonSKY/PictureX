@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '@picturex/contracts'
 import { PxButton, PxEmpty, PxSegmented, PxStatePanel, PxTag } from '@xeonsky/app-ui'
 import type { PxSegmentedItem } from '@xeonsky/app-ui'
@@ -27,7 +27,7 @@ import type { AlbumTab } from '@picturex/renderer/components/home/types'
 import ViewerOverlay from '@picturex/renderer/components/viewer/ViewerOverlay.vue'
 import { useAssetPages, type AssetLayout } from '@picturex/renderer/lib/asset-layout'
 import { useAssetSort } from '@picturex/renderer/lib/asset-sort'
-import { APP_EVENTS, appEventDetail, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
+import { APP_EVENTS, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
 import { importableMediaExtensions } from '@picturex/contracts'
 import { startImport, verifyLinkedAlbum } from '@picturex/renderer/lib/engine'
 import { ensureGlobalTags, invalidateGlobalTags } from '@picturex/renderer/lib/global-tags'
@@ -47,6 +47,7 @@ import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { notifyError, notifySuccess } from '@picturex/renderer/lib/notify'
 import { usePreferences } from '@picturex/renderer/lib/preferences'
+import { resetScrollTop, useNavHome } from '@picturex/renderer/lib/use-nav-home'
 
 /** 相册内容页签，按固定顺序展示。 */
 const albumTabs: readonly AlbumTab[] = ['assets', 'groups', 'tags', 'trash', 'settings']
@@ -79,23 +80,6 @@ watch(activeAlbum, (album) => {
 
 onBeforeUnmount(() => {
     dispatchAppEvent(APP_EVENTS.albumOpen, false)
-    window.removeEventListener(APP_EVENTS.navHome, onNavHome)
-})
-
-/**
- * 侧边栏点击「相册」：无论当前停在哪个相册，都回到相册列表首页。
- *
- * @param event 应用级导航事件
- * @returns 无
- */
-function onNavHome(event: Event): void {
-    if (appEventDetail(event) === 'albums') {
-        goHome()
-    }
-}
-
-onMounted(() => {
-    window.addEventListener(APP_EVENTS.navHome, onNavHome)
 })
 
 /** 当前打开的是全局相册：内容为全库媒体与全局标签，不再走相册资产流水线。 */
@@ -103,6 +87,8 @@ const isGlobalAlbum = computed<boolean>(() => {
     const album = activeAlbum.value
     return album !== null && album.kind === 'linked' && album.rootPath === looseAlbumRootPath
 })
+/** 相册列表滚动容器：侧栏回到相册首页时复位到顶部。 */
+const albumListRef = ref<HTMLElement | null>(null)
 /** 当前相册页签。 */
 const tab = ref<AlbumTab>('assets')
 /** 重复与相似页的二级模式；切换器在页头「更多」左侧。 */
@@ -158,8 +144,13 @@ const {
     favorites,
     assetCursor,
     favoritesCursor,
+    assetStart,
+    favoriteStart,
+    seekAssets,
+    seekFavorites,
     assetTotal,
     favoriteTotal,
+    currentAssets,
     favoritesLoaded,
     mergedAssets,
     tagFilterNamesText,
@@ -199,6 +190,44 @@ const {
     },
     clearSelection: () => clearSelectionProxy(),
 })
+
+/**
+ * 分组卡片与原始资产的比例。
+ *
+ * 插件可能把同一作品的多个分P 合成一张卡片；窗口下标与画布高度都在卡片空间里计算，
+ * 而引擎分页按原始资产计数，因此两处需要按比例换算。
+ */
+const mergedScale = computed<number>(() =>
+    currentAssets.value.length > 0 ? mergedAssets.value.length / currentAssets.value.length : 1,
+)
+
+/** 卡片空间里的窗口起点。 */
+const displayAssetStart = computed<number>(() =>
+    Math.round(
+        (tab.value === 'favorites' ? favoriteStart.value : assetStart.value) * mergedScale.value,
+    ),
+)
+
+/** 卡片空间里的资产总数。 */
+const displayAssetTotal = computed<number | undefined>(() => {
+    const total = tab.value === 'favorites' ? favoriteTotal.value : assetTotal.value
+    return total === null ? undefined : Math.round(total * mergedScale.value)
+})
+
+/**
+ * 把视图的卡片下标换算回原始资产下标，再直接取目标区域。
+ *
+ * @param index 卡片空间里的目标下标
+ * @returns 无
+ */
+function onGridSeek(index: number): void {
+    const raw = Math.max(0, Math.round(index / mergedScale.value))
+    if (tab.value === 'favorites') {
+        seekFavorites(raw)
+    } else {
+        seekAssets(raw)
+    }
+}
 
 /** 回收站列表组合式。 */
 const {
@@ -859,6 +888,15 @@ useHomeNavigation({
         disposeSelection()
     },
 })
+
+// 侧栏点击「相册」：无论当前停在相册详情还是列表中部，都回到相册列表首页顶部。
+useNavHome({
+    view: 'albums',
+    reset: () => {
+        goHome()
+        return resetScrollTop(() => albumListRef.value)
+    },
+})
 </script>
 
 <template>
@@ -989,18 +1027,16 @@ useHomeNavigation({
                         :loading-more="loadingMore"
                         :thumb-revision="thumbRevision"
                         :album-id="activeAlbum.id"
-                        :total="
-                            tab === 'favorites'
-                                ? (favoriteTotal ?? undefined)
-                                : (assetTotal ?? undefined)
-                        "
+                        :total="displayAssetTotal"
                         :selected-ids="selectedIds"
+                        :start-index="displayAssetStart"
                         @open="openMergedViewer"
                         @favorite="toggleFavorite"
                         @remove="requestDelete"
                         @selection-change="onGridSelection"
                         @context-menu="openAssetMenu"
                         @load-more="tab === 'favorites' ? loadMoreFavorites() : loadMoreAssets()"
+                        @seek="onGridSeek"
                     />
                     <!-- 拖放高亮覆盖层：不拦截指针，投放仍由 asset-page 处理。 -->
                     <div
@@ -1031,6 +1067,7 @@ useHomeNavigation({
                         :album-id="activeAlbum.id"
                         :total="assetTotal ?? undefined"
                         :selected-ids="selectedIds"
+                        :start-index="assetStart"
                         @update:layout="onPageChange"
                         @open="openViewer"
                         @favorite="toggleFavorite"
@@ -1039,6 +1076,7 @@ useHomeNavigation({
                         @context-menu="openAssetMenu"
                         @search="onSearchQuery"
                         @load-more="loadMoreAssets()"
+                        @seek="seekAssets($event)"
                     />
                 </div>
                 <GroupBoard
@@ -1082,7 +1120,7 @@ useHomeNavigation({
                 />
             </div>
 
-            <div v-else v-px-scrollbar :key="'album-list'" class="home__albums">
+            <div v-else ref="albumListRef" v-px-scrollbar :key="'album-list'" class="home__albums">
                 <!-- 内容分区：最近照片与收藏，带动首页从「列表」变成「相册首页」。 -->
                 <HomeDiscover
                     v-if="!albumQuery.search"

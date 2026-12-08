@@ -26,6 +26,8 @@ const props = withDefaults(
         albumId?: string
         /** 受控选中集合（资产 ID） */
         selectedIds?: string[]
+        /** 当前窗口在完整列表中的起始下标 */
+        startIndex?: number
     }>(),
     {
         trash: false,
@@ -35,6 +37,7 @@ const props = withDefaults(
         thumbRevision: 0,
         albumId: '',
         selectedIds: undefined,
+        startIndex: 0,
     },
 )
 
@@ -48,6 +51,8 @@ const emit = defineEmits<{
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
     'thumbs-warmed': []
+    /** 请求直接跳到完整列表的某个下标 */
+    seek: [index: number]
 }>()
 
 /**
@@ -76,6 +81,7 @@ const innerProps = computed(() => ({
     thumbRevision: props.thumbRevision,
     albumId: props.albumId,
     selectedIds: props.selectedIds,
+    startIndex: props.startIndex,
 }))
 </script>
 
@@ -92,5 +98,6 @@ const innerProps = computed(() => ({
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
         @thumbs-warmed="emit('thumbs-warmed')"
+        @seek="emit('seek', $event)"
     />
 </template>

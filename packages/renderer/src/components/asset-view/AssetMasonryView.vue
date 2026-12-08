@@ -37,6 +37,8 @@ const props = withDefaults(
         albumId?: string
         /** 受控选中集合（资产 ID）；由宿主持有，切换视图时不丢选择 */
         selectedIds?: string[]
+        /** 当前窗口在完整列表中的起始下标；滚动条跳转时按窗口渲染 */
+        startIndex?: number
     }>(),
     {
         trash: false,
@@ -46,6 +48,7 @@ const props = withDefaults(
         thumbRevision: 0,
         albumId: '',
         selectedIds: undefined,
+        startIndex: 0,
     },
 )
 
@@ -60,6 +63,8 @@ const emit = defineEmits<{
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
     'thumbs-warmed': []
+    /** 请求直接跳到完整列表的某个下标 */
+    seek: [index: number]
 }>()
 
 /** 滚动容器。 */
@@ -92,6 +97,30 @@ const { focusIndex, onKeydown: onGridKeydown } = useRovingFocus({
     onSelectAll: () => selectAll(props.items.map((item) => item.id)),
 })
 
+/** 窗口在完整列表中的起始下标。 */
+const startIndex = computed(() => Math.max(0, Math.floor(props.startIndex)))
+
+/** 瀑布流几何参数。 */
+const metrics = computed(() =>
+    resolveMasonryMetrics({
+        viewportWidth: viewportWidth.value,
+        gutter: gutter.value,
+    }),
+)
+
+/** 只从窗口顶部开始的瓦片几何，用于估算窗口之前的滚动高度。 */
+const baseGeometry = computed(() => buildMasonryGeometry(props.items, metrics.value, gutter.value))
+
+/** 窗口之前的估算高度：按平均瓦片高度换算出跳过的行数。 */
+const topOffset = computed(() =>
+    Math.round((startIndex.value * baseGeometry.value.averageHeight) / metrics.value.columns),
+)
+
+/** 全部已加载瓦片的几何（含窗口之前的偏移）。 */
+const geometry = computed(() =>
+    buildMasonryGeometry(props.items, metrics.value, gutter.value, topOffset.value),
+)
+
 const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
     scroller,
     viewportWidth,
@@ -104,26 +133,27 @@ const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
     loadingMore: () => props.loadingMore,
     loadedHeight: () => geometry.value.loadedHeight,
     onLoadMore: () => emit('load-more'),
+    startIndex: () => startIndex.value,
+    windowTop: () => topOffset.value,
+    windowBottom: () => geometry.value.loadedHeight,
+    seekTarget: (offsetTop) => {
+        const average = baseGeometry.value.averageHeight
+        if (average <= 0 || totalCount.value <= 0) {
+            return null
+        }
+        const index = Math.round((offsetTop * metrics.value.columns) / average)
+        return Math.min(totalCount.value - 1, Math.max(0, index))
+    },
+    onSeek: (index) => emit('seek', index),
 })
-
-/** 瀑布流几何参数。 */
-const metrics = computed(() =>
-    resolveMasonryMetrics({
-        viewportWidth: viewportWidth.value,
-        gutter: gutter.value,
-    }),
-)
-
-/** 全部已加载瓦片的几何。 */
-const geometry = computed(() => buildMasonryGeometry(props.items, metrics.value, gutter.value))
 
 /** 总数：已加载数量与远端总数取大者。 */
 const totalCount = computed(() => {
     const total = props.total
     if (total === undefined || !Number.isFinite(total)) {
-        return props.items.length
+        return startIndex.value + props.items.length
     }
-    return Math.max(props.items.length, Math.floor(total))
+    return Math.max(startIndex.value + props.items.length, Math.floor(total))
 })
 
 /** 画布高度。 */
@@ -132,7 +162,7 @@ const contentHeight = computed(() =>
         loadedHeight: geometry.value.loadedHeight,
         averageHeight: geometry.value.averageHeight,
         columns: metrics.value.columns,
-        remaining: totalCount.value - props.items.length,
+        remaining: totalCount.value - (startIndex.value + props.items.length),
     }),
 )
 
@@ -147,10 +177,11 @@ const overscan = computed(() => {
 /** 可见瓦片。 */
 const visibleTiles = computed(() =>
     masonryVisibleTiles(
-        geometry.value.tiles,
+        geometry.value.orderedTiles,
         scrollTop.value,
         viewportHeight.value,
         overscan.value,
+        true,
     ),
 )
 

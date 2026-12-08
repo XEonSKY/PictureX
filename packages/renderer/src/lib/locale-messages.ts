@@ -172,9 +172,22 @@ export const messages: Record<AppLocale, Record<string, string>> = {
         'album.linkedSection': '关联文件夹',
         'album.linkedSectionHint':
             '文件夹内已有 .px 时直接复用其中的相册数据；否则索引与缩略图保存在应用数据目录的 link 下，不改动文件夹里的媒体文件。目录被移走后相册转为离线，放回原处即恢复。',
-        'album.linkedRescan': '重新扫描文件夹',
+        'album.linkedRescan': '检查文件变化',
         'album.linkedClear': '清除本地数据',
-        'album.linkedRescanDone': '已登记 {added} 个新文件，解除 {removed} 条失效关联',
+        'album.linkedRescanDone':
+            '新增 {added} 个文件，移除 {removed} 条失效关联，刷新 {modified} 个已修改文件',
+        'album.convert.title': '转换相册形态',
+        'album.convert.toOwned': '转为内置相册',
+        'album.convert.toOwnedHint': '会在相册目录内写入索引，媒体文件原地保留。',
+        'album.convert.toOwnedConfirm':
+            '将在 {path} 内写入内置相册数据，文件不会被移动；此后该目录由 PictureX 管理。确定继续？',
+        'album.convert.toOwnedDone': '已转为内置相册，媒体文件仍保留在原目录',
+        'album.convert.toLinked': '转为关联相册',
+        'album.convert.toLinkedHint':
+            '不再由应用管理目录，适合用其它工具编辑文件；文件夹内的索引保留但不再更新。',
+        'album.convert.toLinkedConfirm':
+            '转为关联相册后，文件夹不再由 PictureX 管理；已有的索引保留但不再更新。确定继续？',
+        'album.convert.toLinkedDone': '已转为关联相册，可在设置中检查文件变化',
         'album.chooseLinkedFolder': '选择要关联的文件夹',
         'album.chooseFolder': '选择文件夹',
         'album.createFailed': '创建相册失败',
@@ -770,6 +783,8 @@ export const messages: Record<AppLocale, Record<string, string>> = {
         'groups.keepBestConfirm': '将保留 {groups} 组中的最佳一张，另将 {removed} 张移入回收站。',
         'groups.keepBestDone': '已保留 {kept} 组最佳，{removed} 张移入回收站',
         'groups.empty': '没有发现分组',
+        'groups.truncated': '共 {total} 组，先显示前 {shown} 组；清理后可再次进入查看后续分组',
+        'groups.showMore': '再显示 {count} 组',
         'groups.count': '{count} 张',
         'album.settings.export': '导出媒体',
         'album.settings.exportHint': '选择目标文件夹后导出当前相册的全部媒体。',
@@ -1423,9 +1438,23 @@ export const messages: Record<AppLocale, Record<string, string>> = {
         'album.linkedSection': 'Linked folder',
         'album.linkedSectionHint':
             'If the folder already has .px, its album data is reused; otherwise the index and thumbnails are stored under link in the app data directory, leaving your media files untouched. If the folder moves away the album turns offline and recovers once it is back.',
-        'album.linkedRescan': 'Rescan folder',
+        'album.linkedRescan': 'Check file changes',
         'album.linkedClear': 'Clear local data',
-        'album.linkedRescanDone': 'Linked {added} new files, unlinked {removed} missing ones',
+        'album.linkedRescanDone':
+            'Added {added} files, removed {removed} missing links, refreshed {modified} changed files',
+        'album.convert.title': 'Convert album type',
+        'album.convert.toOwned': 'Convert to built-in',
+        'album.convert.toOwnedHint':
+            'Writes the index inside the album folder; media files stay where they are.',
+        'album.convert.toOwnedConfirm':
+            'Built-in album data will be written into {path}. Files are not moved; PictureX will manage this folder afterwards. Continue?',
+        'album.convert.toOwnedDone': 'Converted to a built-in album; media stayed in place',
+        'album.convert.toLinked': 'Convert to linked',
+        'album.convert.toLinkedHint':
+            'PictureX stops managing the folder; the existing index stays but is no longer updated.',
+        'album.convert.toLinkedConfirm':
+            'After converting to a linked album, PictureX no longer manages this folder; the existing index stays but is not updated. Continue?',
+        'album.convert.toLinkedDone': 'Converted to a linked album; check file changes in settings',
         'album.chooseLinkedFolder': 'Choose the folder to link',
         'album.chooseFolder': 'Choose folder',
         'album.createFailed': 'Failed to create album',
@@ -2049,6 +2078,9 @@ export const messages: Record<AppLocale, Record<string, string>> = {
             'Keep the best shot in {groups} groups and move {removed} assets to trash.',
         'groups.keepBestDone': 'Kept the best in {kept} groups; {removed} assets moved to trash',
         'groups.empty': 'No groups found',
+        'groups.truncated':
+            '{total} groups found; showing the first {shown}. Reopen after cleanup to see more.',
+        'groups.showMore': 'Show {count} more groups',
         'groups.count': '{count} photos',
         'album.settings.export': 'Export media',
         'album.settings.exportHint': 'Pick a folder to export every media in this album.',

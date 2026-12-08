@@ -62,6 +62,8 @@ export function listAssets(
         semantic?: boolean
         sort?: 'takenAt' | 'addedAt' | 'seq'
         direction?: 'asc' | 'desc'
+        /** 随机访问起点：跳过前 N 条，用于滚动条直接跳到目标区域 */
+        offset?: number
     } = {},
 ): Promise<AssetPage> {
     // 路径来自契约，查询参数统一收敛：参数名改动会在编译期暴露，而不是运行期 404。
@@ -77,6 +79,7 @@ export function listAssets(
         semantic: options.semantic === true ? 'true' : undefined,
         sort: options.sort,
         direction: options.direction,
+        offset: options.offset,
     })
     return requestData<AssetPage>(createRequest('GET', path, { query }))
 }

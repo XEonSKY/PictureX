@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS pixiv_illusts (
 
 CREATE INDEX IF NOT EXISTS pixiv_links_illust_page_idx ON pixiv_links (illust_id, page_index);
 CREATE INDEX IF NOT EXISTS pixiv_links_illust_idx ON pixiv_links (illust_id);
+
+/*
+ * assets 表由核心创建；这里只补一个覆盖同步队列排序与文件名过滤的索引。
+ * 同步游标按 (added_at DESC, seq DESC) 单向下行，把 filename 一并放进索引后，
+ * 判断「像不像 Pixiv 文件名」不再需要回表。
+ */
+CREATE INDEX IF NOT EXISTS pixiv_assets_sync_idx
+    ON assets (album_id, deleted_at, added_at DESC, seq DESC, filename);
 CREATE INDEX IF NOT EXISTS pixiv_illusts_fetched_idx ON pixiv_illusts (fetched_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS pixiv_illusts_user_present_idx
     ON pixiv_illusts (user_id)

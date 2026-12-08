@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { APP_EVENTS, appEventDetail, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { Component } from 'vue'
 import type { EngineConnectionState, OpenFileRequest, Settings } from '@picturex/contracts'
 import { defaultSettings } from '@picturex/contracts'
@@ -53,6 +53,7 @@ import {
 import { taskTypeLabel } from '@picturex/renderer/components/tasks/task-format'
 import { installTooltipDelegate } from '@picturex/renderer/lib/tooltip-delegate'
 import { invalidateResource } from '@picturex/renderer/lib/resource'
+import { resetPageScroll } from '@picturex/renderer/lib/use-nav-home'
 
 /** 全局提示层的卸载函数。 */
 let teardownTooltip: (() => void) | null = null
@@ -620,15 +621,39 @@ function onEngineState(state: EngineConnectionState): void {
 }
 
 /**
- * Switch view.
+ * 侧边栏选择视图：切换后通知目标页回到自己的首页。
  *
- * @param next Target view
- * @returns Nothing
+ * 信号必须在 KeepAlive 完成激活之后再发：缓存页失活时会解绑导航监听，
+ * 先发后切会让深层的插件页面错过这次复位。滚动位置由主壳按页面根节点兜底，
+ * 这样不依赖插件自己暴露滚动容器。
+ *
+ * @param next 目标视图
+ * @returns 无
  */
 function selectView(next: ShellView): void {
-    // 侧边栏点击先通知目标页回到自己的首页，再切视图。
-    dispatchAppEvent(APP_EVENTS.navHome, next)
     switchView(next)
+    void nextTick(() => {
+        dispatchAppEvent(APP_EVENTS.navHome, next)
+        void resetPageScroll(() => findViewPage(next))
+    })
+}
+
+/**
+ * 找到当前视图的页面根节点。
+ *
+ * 页面切换过渡期间新旧根节点可能同时存在，按 data-view 精确定位目标页，
+ * 避免把滚动复位作用到正在离场的旧页面。
+ *
+ * @param view 目标视图键
+ * @returns 页面根节点；尚未挂载时为 null
+ */
+function findViewPage(view: ShellView, scope: ParentNode = document): HTMLElement | null {
+    for (const node of scope.querySelectorAll<HTMLElement>('.app-shell__page')) {
+        if (node.dataset['view'] === view) {
+            return node
+        }
+    }
+    return null
 }
 
 /**

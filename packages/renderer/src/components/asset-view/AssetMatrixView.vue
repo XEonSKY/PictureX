@@ -17,7 +17,6 @@ import { useRovingFocus } from '../../lib/asset-grid/roving-focus'
 import { useThumbLod } from '../../lib/asset-grid/use-thumb-lod'
 import {
     matrixContentHeight,
-    matrixLoadedHeight,
     matrixTiles,
     matrixVisibleRange,
     resolveMatrixMetrics,
@@ -46,6 +45,8 @@ const props = withDefaults(
         albumId?: string
         /** 受控选中集合（资产 ID）；由宿主持有，切换视图时不丢选择 */
         selectedIds?: string[]
+        /** 当前窗口在完整列表中的起始下标；滚动条跳转时按窗口渲染 */
+        startIndex?: number
     }>(),
     {
         trash: false,
@@ -55,6 +56,7 @@ const props = withDefaults(
         thumbRevision: 0,
         albumId: '',
         selectedIds: undefined,
+        startIndex: 0,
     },
 )
 
@@ -69,6 +71,8 @@ const emit = defineEmits<{
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
     'thumbs-warmed': []
+    /** 请求直接跳到完整列表的某个下标 */
+    seek: [index: number]
 }>()
 
 /** 滚动容器。 */
@@ -110,6 +114,20 @@ const { focusIndex, onKeydown: onGridKeydown } = useRovingFocus({
     onSelectAll: () => selectAll(props.items.map((item) => item.id)),
 })
 
+/** 窗口在完整列表中的起始下标。 */
+const startIndex = computed(() => Math.max(0, Math.floor(props.startIndex)))
+
+/** 窗口顶部在画布上的像素位置。 */
+const windowTop = computed(
+    () =>
+        gutter.value + Math.floor(startIndex.value / metrics.value.columns) * metrics.value.stride,
+)
+
+/** 窗口底部在画布上的像素位置。 */
+const windowBottom = computed(() =>
+    matrixContentHeight(metrics.value, startIndex.value + props.items.length, gutter.value),
+)
+
 const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
     scroller,
     viewportWidth,
@@ -120,8 +138,19 @@ const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
     layout: () => 'grid',
     hasMore: () => props.hasMore,
     loadingMore: () => props.loadingMore,
-    loadedHeight: () => loadedHeight.value,
+    loadedHeight: () => windowBottom.value,
     onLoadMore: () => emit('load-more'),
+    startIndex: () => startIndex.value,
+    windowTop: () => windowTop.value,
+    windowBottom: () => windowBottom.value,
+    seekTarget: (offsetTop) => {
+        if (totalCount.value <= 0) {
+            return null
+        }
+        const row = Math.max(0, Math.floor((offsetTop - gutter.value) / metrics.value.stride))
+        return Math.min(totalCount.value - 1, row * metrics.value.columns)
+    },
+    onSeek: (index) => emit('seek', index),
 })
 
 /** 矩阵几何参数。 */
@@ -137,9 +166,9 @@ const metrics = computed(() =>
 const totalCount = computed(() => {
     const total = props.total
     if (total === undefined || !Number.isFinite(total)) {
-        return props.items.length
+        return startIndex.value + props.items.length
     }
-    return Math.max(props.items.length, Math.floor(total))
+    return Math.max(startIndex.value + props.items.length, Math.floor(total))
 })
 
 /** 画布高度。 */
@@ -147,10 +176,8 @@ const contentHeight = computed(() =>
     matrixContentHeight(metrics.value, totalCount.value, gutter.value),
 )
 
-/** 已加载部分高度。 */
-const loadedHeight = computed(() =>
-    matrixLoadedHeight(metrics.value, props.items.length, gutter.value),
-)
+/** 已加载部分高度，用于分页触发与加载提示定位。 */
+const loadedHeight = computed(() => windowBottom.value)
 
 /** 上下缓冲：拖动窗口时归零，只渲染真正可见的行。 */
 const overscan = computed(() => {
@@ -167,7 +194,7 @@ const visibleTiles = computed(() => {
         scrollTop: scrollTop.value,
         viewportHeight: viewportHeight.value,
         overscan: overscan.value,
-        count: props.items.length,
+        count: totalCount.value,
     })
     return matrixTiles({
         items: props.items,
@@ -175,6 +202,7 @@ const visibleTiles = computed(() => {
         startRow: range.startRow,
         endRow: range.endRow,
         gutter: gutter.value,
+        offset: startIndex.value,
     })
 })
 

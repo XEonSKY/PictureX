@@ -74,6 +74,7 @@ const emit = defineEmits<{
                             :is="props.viewComponent"
                             :key="props.view"
                             class="app-shell__page"
+                            :data-view="props.view"
                             v-bind="props.viewProps"
                             v-on="props.viewListeners"
                         />

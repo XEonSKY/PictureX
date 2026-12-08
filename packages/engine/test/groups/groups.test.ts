@@ -100,15 +100,17 @@ describe('重复与相似分组', () => {
         insertAsset(db, { seq: 6, sha256: sha, addedAt: 60, deletedAt: 70 })
         insertAsset(db, { seq: 7, sha256: null, addedAt: 70 })
 
-        const groups = findDuplicateGroups(db, albumId)
+        const result = findDuplicateGroups(db, albumId)
 
-        expect(groups).toHaveLength(2)
-        expect(groups[0]!.map((row) => row.seq)).toEqual([1, 2, 3])
-        expect(groups[1]!.map((row) => row.seq)).toEqual([4, 5])
-        expect(groups[0]![0]!.seqHex).toBe('00000001')
-        expect(groups[0]![0]!.globalId).toBe(`${machineId}-${albumId}-00000001`)
-        expect(groups[0]![0]!.size).toBe(1024)
-        expect(groups[0]![0]!.sha256).toBe(sha)
+        expect(result.total).toBe(2)
+        expect(result.truncated).toBe(false)
+        expect(result.groups).toHaveLength(2)
+        expect(result.groups[0]!.map((row) => row.seq)).toEqual([1, 2, 3])
+        expect(result.groups[1]!.map((row) => row.seq)).toEqual([4, 5])
+        expect(result.groups[0]![0]!.seqHex).toBe('00000001')
+        expect(result.groups[0]![0]!.globalId).toBe(`${machineId}-${albumId}-00000001`)
+        expect(result.groups[0]![0]!.size).toBe(1024)
+        expect(result.groups[0]![0]!.sha256).toBe(sha)
     })
 
     it('清理时保留指定资产并软删除其余资产', () => {
@@ -128,12 +130,12 @@ describe('重复与相似分组', () => {
             { seq: 2, deleted_at: null },
             { seq: 3, deleted_at: 12345 },
         ])
-        expect(findDuplicateGroups(db, albumId)).toHaveLength(0)
+        expect(findDuplicateGroups(db, albumId).groups).toHaveLength(0)
         expect(cleanupDuplicateGroup(db, albumId, [1, 2, 3], 2, 67890)).toBe(0)
         expect(() => cleanupDuplicateGroup(db, albumId, [1, 2, 3], 9)).toThrow(RangeError)
     })
 
-    it('按汉明距离连通相似资产并排除已删除与空 phash', () => {
+    it('按代表哈希聚合相似资产并排除已删除与空 phash', async () => {
         const db = setup()
         insertAsset(db, { seq: 1, phash: '0000000000000000', addedAt: 10 })
         insertAsset(db, { seq: 2, phash: '000000000000000f', addedAt: 20 })
@@ -142,15 +144,17 @@ describe('重复与相似分组', () => {
         insertAsset(db, { seq: 5, phash: null, addedAt: 50 })
         insertAsset(db, { seq: 6, phash: '0000000000000000', addedAt: 60, deletedAt: 70 })
 
-        const groups = findSimilarGroups(db, albumId, 4)
+        const result = await findSimilarGroups(db, albumId, 4)
 
-        expect(groups).toHaveLength(1)
-        expect(groups[0]!.map((row) => row.seq)).toEqual([1, 2, 3])
-        expect(findSimilarGroups(db, albumId, 0)).toHaveLength(0)
-        expect(() => findSimilarGroups(db, albumId, -1)).toThrow(RangeError)
+        expect(result.total).toBe(1)
+        expect(result.groups).toHaveLength(1)
+        // 3 号与 1 号距离 8、与代表 1 号仍超阈值：只按代表聚合，不做链式传递。
+        expect(result.groups[0]!.map((row) => row.seq)).toEqual([1, 2])
+        await expect(findSimilarGroups(db, albumId, 0)).resolves.toMatchObject({ total: 0 })
+        await expect(findSimilarGroups(db, albumId, -1)).rejects.toThrow(RangeError)
     })
 
-    it('写入 phash 后可参与相似分组', () => {
+    it('写入 phash 后可参与相似分组', async () => {
         const db = setup()
         insertAsset(db, { seq: 1 })
         insertAsset(db, { seq: 2 })
@@ -158,9 +162,43 @@ describe('重复与相似分组', () => {
         setAssetPhash(db, albumId, 1, 'abcdef0123456789')
         setAssetPhash(db, albumId, 2, 'abcdef0123456789')
 
-        const groups = findSimilarGroups(db, albumId, 0)
+        const groups = (await findSimilarGroups(db, albumId, 0)).groups
         expect(groups).toHaveLength(1)
         expect(groups[0]!.map((row) => row.phash)).toEqual(['abcdef0123456789', 'abcdef0123456789'])
+    })
+
+    it('感知哈希相同但字节不同的资产也算重复', () => {
+        const db = setup()
+        insertAsset(db, { seq: 1, sha256: 'a'.repeat(64), phash: '0000000000000000', addedAt: 10 })
+        insertAsset(db, { seq: 2, sha256: 'b'.repeat(64), phash: '0000000000000000', addedAt: 20 })
+        insertAsset(db, { seq: 3, sha256: 'c'.repeat(64), phash: 'ffffffffffffffff', addedAt: 30 })
+
+        const result = findDuplicateGroups(db, albumId)
+
+        expect(result.total).toBe(1)
+        expect(result.groups[0]!.map((row) => row.seq)).toEqual([1, 2])
+    })
+
+    it('相似分组不因链式相似把整库串成超大组', async () => {
+        const db = setup()
+        insertAsset(db, { seq: 1, phash: '0000000000000000', addedAt: 10 })
+        insertAsset(db, { seq: 2, phash: '0000000000000001', addedAt: 20 })
+        insertAsset(db, { seq: 3, phash: '0000000000000003', addedAt: 30 })
+
+        const result = await findSimilarGroups(db, albumId, 1)
+
+        expect(result.groups.map((group) => group.map((row) => row.seq))).toEqual([[1, 2]])
+    })
+
+    it('相似分组单组最多 12 张，超出后另起一组', async () => {
+        const db = setup()
+        for (let seq = 1; seq <= 15; seq += 1) {
+            insertAsset(db, { seq, phash: '0000000000000000', addedAt: seq })
+        }
+
+        const result = await findSimilarGroups(db, albumId, 1)
+
+        expect(result.groups.map((group) => group.length)).toEqual([12, 3])
     })
 
     it('计算汉明距离并校验输入', () => {

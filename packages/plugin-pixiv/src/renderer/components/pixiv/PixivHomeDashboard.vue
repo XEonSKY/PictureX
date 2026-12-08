@@ -14,6 +14,8 @@ import {
 import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { formatBytes, formatDateTime } from '@picturex/renderer/lib/format'
+import { mergeIncrementalItems } from '../../lib/pixiv-merge'
+import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 
 /** 组件属性。 */
 const props = defineProps<{
@@ -55,6 +57,23 @@ const cache = ref<PixivCacheStats | null>(null)
 const status = ref<PixivStatus | null>(null)
 /** 最近作品（首页图片卡预览）。 */
 const recent = ref<PixivWorkSummary[]>([])
+/** 本地模式：官方特辑与推荐画师整块不渲染，也不发在线请求。 */
+const offline = usePixivOfflineMode()
+/** 是否已经读取过首页：就绪信号晚到时只补一次首屏。 */
+let started = false
+/** 首页汇总读取结果。 */
+type HomeSummary = {
+    /** 最近作品分页 */
+    works: Awaited<ReturnType<typeof listPixivWorks>>
+    /** 作者聚合分页 */
+    authors: Awaited<ReturnType<typeof listPixivAuthors>>
+    /** 标签聚合分页 */
+    tags: Awaited<ReturnType<typeof listPixivTags>>
+    /** 缓存占用 */
+    cacheStats: Awaited<ReturnType<typeof getPixivCacheStats>>
+    /** 账号与同步状态 */
+    pixivStatus: Awaited<ReturnType<typeof getPixivStatus>>
+}
 
 /** 上次同步文案。 */
 const lastSyncText = computed<string>(() =>
@@ -98,6 +117,45 @@ const entries = [
 const needsLogin = computed<boolean>(() => status.value !== null && !status.value.loggedIn)
 
 /**
+ * 读取首页汇总：本地统计、缓存占用与账号状态。
+ *
+ * @returns 首页汇总
+ */
+async function readSummary(): Promise<HomeSummary> {
+    const [works, authors, tags, cacheStats, pixivStatus] = await Promise.all([
+        listPixivWorks({ limit: 12, sort: 'updated', direction: 'desc' }),
+        listPixivAuthors({ limit: 1 }),
+        listPixivTags({ limit: 1 }),
+        getPixivCacheStats(),
+        getPixivStatus(),
+    ])
+    return { works, authors, tags, cacheStats, pixivStatus }
+}
+
+/**
+ * 把汇总写回页面。
+ *
+ * @param summary 首页汇总
+ * @param incremental 为 true 时最近作品增量合并，否则整表替换
+ * @returns 无
+ */
+function applySummary(summary: HomeSummary, incremental: boolean): void {
+    counts.value = {
+        works: summary.works.total,
+        authors: summary.authors.total,
+        tags: summary.tags.total,
+    }
+    recent.value = incremental
+        ? mergeIncrementalItems(recent.value, summary.works.items, {
+              keyOf: (work) => work.illustId,
+              limit: 12,
+          })
+        : summary.works.items
+    cache.value = summary.cacheStats
+    status.value = summary.pixivStatus
+}
+
+/**
  * 读取首页统计。
  *
  * @returns 无
@@ -106,24 +164,35 @@ async function load(): Promise<void> {
     if (!props.ready) {
         return
     }
+    started = true
     loading.value = true
     error.value = null
     try {
-        const [works, authors, tags, cacheStats, pixivStatus] = await Promise.all([
-            listPixivWorks({ limit: 12, sort: 'updated', direction: 'desc' }),
-            listPixivAuthors({ limit: 1 }),
-            listPixivTags({ limit: 1 }),
-            getPixivCacheStats(),
-            getPixivStatus(),
-        ])
-        counts.value = { works: works.total, authors: authors.total, tags: tags.total }
-        recent.value = works.items
-        cache.value = cacheStats
-        status.value = pixivStatus
+        applySummary(await readSummary(), false)
     } catch (caught) {
         error.value = describeIpcError(caught, t('common.error'))
     } finally {
         loading.value = false
+    }
+}
+
+/**
+ * 数据变化时增量刷新：最近作品插到头部，统计与缓存占用静默更新。
+ *
+ * @returns 无
+ */
+async function refreshLatest(): Promise<void> {
+    if (!props.ready) {
+        return
+    }
+    if (!started) {
+        await load()
+        return
+    }
+    try {
+        applySummary(await readSummary(), true)
+    } catch {
+        // 增量刷新失败保留已展示内容，避免首页闪回骨架。
     }
 }
 
@@ -132,9 +201,18 @@ onMounted(() => {
 })
 
 watch(
-    () => [props.ready, props.revision] as const,
+    () => props.ready,
+    (ready) => {
+        if (ready && !started) {
+            void load()
+        }
+    },
+)
+
+watch(
+    () => props.revision,
     () => {
-        void load()
+        void refreshLatest()
     },
 )
 </script>
@@ -278,8 +356,8 @@ watch(
                 </div>
             </div>
 
-            <!-- 发现条：官方特辑与推荐画师，先于最近作品出现，给首页一个在线入口。 -->
-            <PixivDiscoveryStrip @author="emit('open-author', $event)" />
+            <!-- 发现条：官方特辑与推荐画师只在登录后的在线模式出现，本地模式整块不渲染。 -->
+            <PixivDiscoveryStrip v-if="!offline" @author="emit('open-author', $event)" />
 
             <!-- 最近作品：封面缩略图网格，点击进入查看器，让首页有真实图片展示。 -->
             <div v-if="recent.length > 0" class="pixiv-home__recent">

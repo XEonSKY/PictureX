@@ -539,6 +539,8 @@ async function startEngine(dataDir: string = resolveEngineDataDir()): Promise<vo
             ...process.env,
             PX_DATA_DIR: dataDir,
             PX_CONFIG_DIR: resolveConfigDir(),
+            // 引擎的系统信息与关于页读取该版本号，必须与 application 版本完全一致。
+            PX_APP_VERSION: app.getVersion(),
             PX_MEDIA_SECRET: mediaSecret,
             // 打包版把环境标记为 production：引擎据此关闭逐条响应契约校验，省掉每页几百条的 Zod 解析。
             ...(app.isPackaged ? { NODE_ENV: 'production' } : {}),

@@ -306,7 +306,7 @@ let commentsLoadedFor = ''
  * @returns 无
  */
 async function loadComments(illustId: string, more = false): Promise<void> {
-    if (illustId === '') {
+    if (illustId === '' || offline.value) {
         return
     }
     if (more) {
@@ -391,7 +391,7 @@ async function postComment(): Promise<void> {
  * @returns 无
  */
 async function loadRelated(illustId: string): Promise<void> {
-    if (illustId === '' || relatedLoadedFor === illustId) {
+    if (illustId === '' || offline.value || relatedLoadedFor === illustId) {
         return
     }
     relatedLoadedFor = illustId
@@ -1719,9 +1719,17 @@ watch(
 )
 
 // 抽屉打开或切到另一件作品时补一次相关作品；同一件作品只请求一次。
+// 本地模式不请求相关作品与评论，并清掉可能残留的在线区块。
 watch(
-    () => [drawerOpen.value, activeIllustId.value] as const,
-    ([open, illustId]) => {
+    () => [drawerOpen.value, activeIllustId.value, offline.value] as const,
+    ([open, illustId, isOffline]) => {
+        if (isOffline) {
+            related.value = []
+            relatedLoading.value = false
+            comments.value = []
+            commentLoading.value = false
+            return
+        }
         if (!open || illustId === '') {
             return
         }
@@ -2090,7 +2098,7 @@ onBeforeUnmount(() => {
 
                 <!-- 相关作品：上游按标签与系列推荐，点击直接在同一查看器里切换。 -->
                 <ViewerDetailSection
-                    v-if="relatedLoading || related.length > 0"
+                    v-if="!offline && (relatedLoading || related.length > 0)"
                     media
                     :title="t('pixiv.related.title')"
                 >
@@ -2119,8 +2127,8 @@ onBeforeUnmount(() => {
                     </div>
                 </ViewerDetailSection>
 
-                <!-- 评论：首屏 20 条，可继续翻页；输入框直接发送顶层评论。 -->
-                <ViewerDetailSection media :title="t('pixiv.comments.title')">
+                <!-- 评论：首屏 20 条，可继续翻页；输入框直接发送顶层评论。本地模式没有评论可读，整块不渲染。 -->
+                <ViewerDetailSection v-if="!offline" media :title="t('pixiv.comments.title')">
                     <p v-if="commentLoading" class="pixiv-drawer__hint">
                         {{ t('common.loading') }}
                     </p>

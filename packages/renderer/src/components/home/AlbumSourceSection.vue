@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { AlbumSummary } from '@picturex/contracts'
-import { PxButton, PxIcon } from '@xeonsky/app-ui'
-import { rescanLinkedAlbum } from '../../lib/engine'
+import { PxButton, PxDialog, PxIcon } from '@xeonsky/app-ui'
+import { rescanLinkedAlbum, setAlbumKind } from '../../lib/engine'
 import { t } from '../../lib/i18n'
 import SettingsRow from '../settings/SettingsRow.vue'
 import SettingsSection from '../settings/SettingsSection.vue'
@@ -31,6 +31,51 @@ const rescanning = ref<boolean>(false)
 /** 重新扫描结果或失败提示。 */
 const rescanNotice = ref<string | null>(null)
 
+/** 形态转换进行中。 */
+const converting = ref<boolean>(false)
+
+/** 等待确认的转换目标；null 表示对话框关闭。 */
+const confirmKind = ref<'owned' | 'linked' | null>(null)
+
+/**
+ * 打开形态转换确认。
+ *
+ * @param kind 目标形态
+ * @returns 无
+ */
+function requestConvert(kind: 'owned' | 'linked'): void {
+    if (converting.value) {
+        return
+    }
+    confirmKind.value = kind
+}
+
+/**
+ * 执行相册形态转换。
+ *
+ * @returns 无
+ */
+async function convert(): Promise<void> {
+    const kind = confirmKind.value
+    confirmKind.value = null
+    if (!kind || converting.value) {
+        return
+    }
+    converting.value = true
+    rescanNotice.value = null
+    try {
+        const updated = await setAlbumKind(props.album.id, kind)
+        emit('updated', updated)
+        rescanNotice.value = t(
+            kind === 'owned' ? 'album.convert.toOwnedDone' : 'album.convert.toLinkedDone',
+        )
+    } catch (caught) {
+        rescanNotice.value = describeIpcError(caught, t('common.error'))
+    } finally {
+        converting.value = false
+    }
+}
+
 /**
  * 重新扫描关联相册的源目录。
  *
@@ -47,6 +92,7 @@ async function rescan(): Promise<void> {
         rescanNotice.value = t('album.linkedRescanDone', {
             added: result.added,
             removed: result.removed,
+            modified: result.modified,
         })
         emit('updated', { ...props.album, assetCount: props.album.assetCount + result.added })
     } catch (caught) {
@@ -74,11 +120,21 @@ function requestRemove(): void {
                 <PxIcon name="refresh" :size="14" />
                 {{ t('album.linkedRescan') }}
             </PxButton>
+            <PxButton
+                size="small"
+                :loading="converting"
+                :disabled="converting"
+                @click="requestConvert('owned')"
+            >
+                <PxIcon name="album" :size="14" />
+                {{ t('album.convert.toOwned') }}
+            </PxButton>
             <PxButton size="small" danger @click="requestRemove">
                 <PxIcon name="close" :size="14" />
                 {{ t('album.settings.unlink') }}
             </PxButton>
         </div>
+        <p class="source__hint">{{ t('album.convert.toOwnedHint') }}</p>
         <p v-if="rescanNotice" class="source__notice" role="status">{{ rescanNotice }}</p>
     </SettingsSection>
 
@@ -86,7 +142,37 @@ function requestRemove(): void {
         <SettingsRow :label="t('album.settings.path')">
             <span class="source__value">{{ t('album.settings.state.owned') }}</span>
         </SettingsRow>
+        <div class="source__actions">
+            <PxButton
+                size="small"
+                :loading="converting"
+                :disabled="converting"
+                @click="requestConvert('linked')"
+            >
+                <PxIcon name="link" :size="14" />
+                {{ t('album.convert.toLinked') }}
+            </PxButton>
+        </div>
+        <p class="source__hint">{{ t('album.convert.toLinkedHint') }}</p>
+        <p v-if="rescanNotice" class="source__notice" role="status">{{ rescanNotice }}</p>
     </SettingsSection>
+
+    <PxDialog
+        :open="confirmKind !== null"
+        :title="t('album.convert.title')"
+        :ok-text="t('common.confirm')"
+        :cancel-text="t('common.cancel')"
+        @confirm="convert"
+        @cancel="confirmKind = null"
+    >
+        <p class="source__confirm">
+            {{
+                confirmKind === 'owned'
+                    ? t('album.convert.toOwnedConfirm', { path: props.album.rootPath ?? '' })
+                    : t('album.convert.toLinkedConfirm')
+            }}
+        </p>
+    </PxDialog>
 </template>
 
 <style scoped>

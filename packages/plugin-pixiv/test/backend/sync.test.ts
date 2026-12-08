@@ -250,6 +250,85 @@ describe('Pixiv 同步', () => {
         ).toEqual({ n: 0 })
     })
 
+    it('批次中途中断时从最近处理位置续跑，不重扫已处理资产', async () => {
+        const db = createFixture()
+        // 只保留本用例自己造的行，确保数量和顺序可预测。
+        db.prepare('DELETE FROM assets WHERE album_id = ? AND seq IN (1, 2, 3)').run(albumId)
+        const insertAsset = db.prepare(
+            `INSERT INTO assets (
+                album_id, seq, seq_hex, origin_device, global_id, storage_key,
+                filename, ext, mime, kind, added_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        db.transaction(() => {
+            for (let index = 0; index < 30; index += 1) {
+                const seq = 3000 + index
+                const illustId = String(900000 + index)
+                const hex = seq.toString(16).padStart(8, '0')
+                insertAsset.run(
+                    albumId,
+                    seq,
+                    hex,
+                    '00000001',
+                    `00000001-${albumId}-${hex}`,
+                    `media/${illustId}.jpg`,
+                    `${illustId}.jpg`,
+                    'jpg',
+                    'image/jpeg',
+                    'image',
+                    30_000 + index,
+                )
+            }
+        })
+
+        const controller = new AbortController()
+        const firstRun: string[] = []
+        await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            signal: controller.signal,
+            clientFactory: () => ({
+                illustDetail: async (id) => {
+                    firstRun.push(id)
+                    // 第 25 条请求中途取消：前面 24 条已处理，当前条目也已返回。
+                    if (firstRun.length === 25) {
+                        controller.abort()
+                    }
+                    return makeDetail(id)
+                },
+            }),
+        })
+        expect(firstRun).toHaveLength(25)
+        const checkpoint = db
+            .prepare('SELECT seq FROM pixiv_sync_checkpoints WHERE album_id = ?')
+            .get(albumId) as { seq: number } | undefined
+        expect(checkpoint?.seq).toBe(3005)
+
+        const secondRun: string[] = []
+        await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            clientFactory: () => ({
+                illustDetail: async (id) => {
+                    secondRun.push(id)
+                    return makeDetail(id)
+                },
+            }),
+        })
+        // 断点之后的 5 条继续处理，已处理过的作品一次都不再请求。
+        expect(secondRun).toHaveLength(5)
+        expect(secondRun.every((id) => !firstRun.includes(id))).toBe(true)
+        expect(
+            db
+                .prepare('SELECT COUNT(*) AS n FROM pixiv_sync_checkpoints WHERE album_id = ?')
+                .get(albumId),
+        ).toEqual({ n: 0 })
+    })
+
     it('按文件名关联插画并补全标签', async () => {
         const db = createFixture()
         const requested: string[] = []
@@ -738,9 +817,17 @@ describe('Pixiv 同步', () => {
         expect(progress.at(-1)).toMatchObject({ done: 2, total: 2 })
         expect(result).toMatchObject({ linked: 2, missing: 0, failed: 0 })
         expect(result.truncated).toBeUndefined()
+        // 分母单调不减，已处理数永远不超过分母，最终两者相等。
+        let previousTotal = 0
+        for (const item of progress) {
+            expect(item.total).toBeGreaterThanOrEqual(previousTotal)
+            expect(item.done).toBeLessThanOrEqual(item.total)
+            previousTotal = item.total
+        }
+        expect(progress.at(-1)?.done).toBe(progress.at(-1)?.total)
     })
 
-    it('同一作品的多分P 在队列里只占一个名额', async () => {
+    it('同一作品的多分P 在同一轮全部写入 pixiv_links，不被去重丢页', async () => {
         const db = createFixture()
         const insertAsset = db.prepare(
             `INSERT INTO assets (
@@ -770,6 +857,8 @@ describe('Pixiv 同步', () => {
             database: db,
             dataDir: dataDir as string,
             albumId,
+            // 小批量迫使同一作品的分P 跨多个批次，验证游标不会把后续页留到下一轮。
+            limit: 2,
             downloadMissingPages: false,
             clientFactory: () => ({
                 illustDetail: async (id) => {
@@ -778,9 +867,17 @@ describe('Pixiv 同步', () => {
                 },
             }),
         })
-        // 五页只解析出一件作品：详情只请求一次，进度从头到尾只推进一次这个作品。
+        // 五页只解析出一件作品：详情只请求一次，但每个分P 都要在本轮写入链路。
         expect(requested.filter((id) => id === '76543210')).toHaveLength(1)
-        expect(result.linked).toBeGreaterThanOrEqual(2)
+        expect(result.linked).toBe(7)
+        const pages = db
+            .prepare(
+                `SELECT page_index FROM pixiv_links
+                 WHERE album_id = ? AND illust_id = ? ORDER BY page_index ASC`,
+            )
+            .all(albumId, '76543210') as unknown as { page_index: number }[]
+        // 新增的 p1..p5 五个分P 都必须在本轮落库，没有任何一页被推迟到下一轮。
+        expect(pages.map((row) => row.page_index)).toEqual([1, 2, 3, 4, 5])
     })
 
     it('limit 只是单批大小：循环拉取直到没有待同步资产', async () => {
@@ -837,7 +934,7 @@ describe('Pixiv 同步', () => {
         expect(linked.total).toBe(122)
     })
 
-    it('超过单次任务安全上限时提前收尾并标记 truncated', async () => {
+    it('超过 5000 条的相册在全量同步中一轮跑完，不出现 truncated', async () => {
         const db = createFixture()
         const insertAsset = db.prepare(
             `INSERT INTO assets (
@@ -865,13 +962,15 @@ describe('Pixiv 同步', () => {
             }
         })
 
-        const progress: number[] = []
+        const progress: { done: number; total: number }[] = []
         const result = await syncAlbumPixiv({
             database: db,
             dataDir: dataDir as string,
             albumId,
+            // 小批量制造多批循环，验证不会在 5000 条处提前收尾。
+            limit: 500,
             downloadMissingPages: false,
-            onProgress: (value) => progress.push(value.done),
+            onProgress: (value) => progress.push({ done: value.done, total: value.total }),
             clientFactory: () => ({
                 illustDetail: async () => {
                     throw new AppError('NOT_FOUND', 'Pixiv 作品不存在或已删除')
@@ -879,10 +978,10 @@ describe('Pixiv 同步', () => {
             }),
         })
 
-        // 文件名带作品号，上游 404 后全部计缺失；安全阀只放行 5000 个。
-        expect(result.truncated).toBe(true)
-        expect(result.missing).toBe(5000)
-        expect(progress.at(-1)).toBe(5000)
+        // 文件名带作品号，上游 404 后全部计缺失；默认全量同步不再有 5000 条硬上限。
+        expect(result.truncated).toBeUndefined()
+        expect(result.missing).toBe(5003)
+        expect(progress.at(-1)).toEqual({ done: 5003, total: 5003 })
     }, 30_000)
 
     it('本地已有作品整批跳过详情请求与写库，且只发一次批量查询', async () => {

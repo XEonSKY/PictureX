@@ -5,6 +5,7 @@ import PixivCollectionPage from './PixivCollectionPage.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import type { PixivWorkOpenRequest } from '../../lib/pixiv-viewer'
 import { usePixivTagProfile } from '../../lib/pixiv-data'
+import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 import { t } from '@picturex/renderer/lib/i18n'
 
 /**
@@ -42,6 +43,9 @@ const emit = defineEmits<{
     recovered: []
 }>()
 
+/** 本地模式：只用本地代表图，不回源在线推荐图与资料。 */
+const offline = usePixivOfflineMode()
+
 /** 官方默认标签图：没有本地/推荐代表图时使用，避免只剩一个通用图标。 */
 const defaultTagCover = new URL('pixiv-tag-default.ico', location.href).href
 
@@ -68,9 +72,9 @@ const complete = computed<boolean>(() => detail.value?.complete === true)
 const autoCompleteTried = ref(false)
 
 watch(
-    () => [props.tag, props.source, detail.value] as const,
+    () => [props.tag, offline.value, detail.value] as const,
     () => {
-        if (props.source !== 'online' || !detail.value || complete.value || profileBusy.value) {
+        if (offline.value || !detail.value || complete.value || profileBusy.value) {
             return
         }
         if (autoCompleteTried.value) {
@@ -138,8 +142,8 @@ async function completeProfile(): Promise<void> {
             <div class="tag-page__profile">
                 <span class="tag-page__cover">
                     <PixivRemoteThumb
-                        :local-url="props.source === 'local' ? coverLocalUrl : null"
-                        :remote-url="props.source === 'online' ? coverRemoteUrl : null"
+                        :local-url="offline ? coverLocalUrl : null"
+                        :remote-url="offline ? null : coverRemoteUrl"
                         :placeholder-src="defaultTagCover"
                         usage="cover"
                         :retry-label="t('pixiv.thumb.retry')"

@@ -203,6 +203,7 @@ async function submitSync(): Promise<void> {
             failed: number
             fromCache?: number
             fetched?: number
+            truncated?: boolean
         } | null
         // 区分「用本地缓存」与「新拉取」：让用户知道这一轮到底打了多少上游请求。
         message.value = [
@@ -215,6 +216,7 @@ async function submitSync(): Promise<void> {
                 cache: result?.fromCache ?? 0,
                 fetched: result?.fetched ?? 0,
             }),
+            ...(result?.truncated === true ? [t('pixiv.syncPartial')] : []),
         ].join(' · ')
     } catch (caught) {
         error.value = describeIpcError(caught, t('common.error'))

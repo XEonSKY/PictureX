@@ -30,13 +30,14 @@ import SettingsStoragePanel from '@picturex/renderer/components/settings/Setting
 import SettingsViewerPanel from '@picturex/renderer/components/settings/SettingsViewerPanel.vue'
 import SettingsWindowPanel from '@picturex/renderer/components/settings/SettingsWindowPanel.vue'
 import { getSettings, getSystemInfo, saveSettings } from '@picturex/renderer/lib/engine'
-import { APP_EVENTS, appEventDetail } from '@picturex/renderer/lib/app-events'
 import { setLocale, t } from '@picturex/renderer/lib/i18n'
 import { consumePendingSettingsCategory } from '@picturex/renderer/lib/navigation'
+import packageInfo from '../../package.json'
 import { appRegistry } from '../lib/app-registry'
 import { registerKeymapScope } from '@picturex/renderer/lib/keymap-scope'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { createSerialTask } from '@picturex/renderer/lib/serial-task'
+import { resetScrollTop, useNavHome } from '@picturex/renderer/lib/use-nav-home'
 
 /**
  * 插件设置面板。
@@ -244,7 +245,8 @@ watch(visibleCategories, (categories) => {
 const scroller = ref<HTMLElement | null>(null)
 
 /** 引擎未就绪时的占位版本号，实际值由引擎上报。 */
-const FALLBACK_VERSION = '0.1.0'
+/** 关于页的版本兜底：直接取包版本，系统信息读取失败时也不会显示旧版本号。 */
+const FALLBACK_VERSION: string = packageInfo.version
 
 /** 引擎上报的版本号，用于关于分区。 */
 const version = ref(FALLBACK_VERSION)
@@ -658,26 +660,21 @@ function bindKeymap(): void {
     unregisterKeymap = registerKeymapScope(onKeydown)
 }
 
+// 侧栏点击「设置」：回到默认分类第一项；窄屏同时回到分区列表，并清掉滚动位置。
+useNavHome({
+    view: 'settings',
+    reset: () => {
+        category.value = 'appearance'
+        mobileList.value = true
+        return resetScrollTop(() => scroller.value)
+    },
+})
+
 onMounted(() => {
     bindKeymap()
     consumePendingCategory()
     compactQuery.addEventListener('change', onCompactChange)
-    window.addEventListener(APP_EVENTS.navHome, onNavHome)
 })
-
-/**
- * 侧边栏点击「设置」：回到设置首页（默认分区 / 窄屏分区列表）。
- *
- * @param event 应用级导航事件
- * @returns 无
- */
-function onNavHome(event: Event): void {
-    if (appEventDetail(event) !== 'settings') {
-        return
-    }
-    category.value = 'appearance'
-    mobileList.value = true
-}
 
 onActivated(() => {
     // 缓存页重新激活时恢复左/右方向键作用域，并补做离开期间的分区跳转请求。
@@ -692,7 +689,6 @@ onDeactivated(() => {
 
 onBeforeUnmount(() => {
     compactQuery.removeEventListener('change', onCompactChange)
-    window.removeEventListener(APP_EVENTS.navHome, onNavHome)
     unregisterKeymap?.()
     unregisterKeymap = null
     if (previewTimer !== undefined) {

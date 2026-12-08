@@ -39,6 +39,8 @@ const props = withDefaults(
         albumId?: string
         /** 受控选中集合（资产 ID）；由宿主持有，切换视图时不丢选择 */
         selectedIds?: string[]
+        /** 当前窗口在完整列表中的起始下标；滚动条跳转时按窗口渲染 */
+        startIndex?: number
     }>(),
     {
         trash: false,
@@ -48,6 +50,7 @@ const props = withDefaults(
         thumbRevision: 0,
         albumId: '',
         selectedIds: undefined,
+        startIndex: 0,
     },
 )
 
@@ -62,6 +65,8 @@ const emit = defineEmits<{
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
     'thumbs-warmed': []
+    /** 请求直接跳到完整列表的某个下标 */
+    seek: [index: number]
 }>()
 
 /** 滚动容器。 */
@@ -94,6 +99,24 @@ const { focusIndex, onKeydown: onGridKeydown } = useRovingFocus({
     onSelectAll: () => selectAll(props.items.map((item) => item.id)),
 })
 
+/** 窗口在完整列表中的起始下标。 */
+const startIndex = computed(() => Math.max(0, Math.floor(props.startIndex)))
+
+/** 总数：已加载数量与远端总数取大者。 */
+const totalCount = computed(() => {
+    const total = props.total
+    if (total === undefined || !Number.isFinite(total)) {
+        return startIndex.value + props.items.length
+    }
+    return Math.max(startIndex.value + props.items.length, Math.floor(total))
+})
+
+/** 窗口顶部在画布上的像素位置。 */
+const windowTop = computed(() => listRowY(startIndex.value))
+
+/** 窗口底部在画布上的像素位置。 */
+const windowBottom = computed(() => listRowY(startIndex.value + props.items.length))
+
 const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
     scroller,
     viewportWidth,
@@ -104,8 +127,18 @@ const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
     layout: () => 'list',
     hasMore: () => props.hasMore,
     loadingMore: () => props.loadingMore,
-    loadedHeight: () => loadedHeight.value,
+    loadedHeight: () => windowBottom.value,
     onLoadMore: () => emit('load-more'),
+    startIndex: () => startIndex.value,
+    windowTop: () => windowTop.value,
+    windowBottom: () => windowBottom.value,
+    seekTarget: (offsetTop) => {
+        if (totalCount.value <= 0) {
+            return null
+        }
+        return Math.min(totalCount.value - 1, Math.max(0, Math.floor(offsetTop / listRowHeight)))
+    },
+    onSeek: (index) => emit('seek', index),
 })
 
 /** 行内容可用宽度：滚动条是覆盖式的，不会额外挤占宽度。 */
@@ -114,43 +147,42 @@ const available = computed(() => Math.max(0, viewportWidth.value - gutter.value 
 /** 列模板与可见性；表头与每一行共用同一份。 */
 const columns = computed(() => resolveListColumns(available.value))
 
-/** 总数：已加载数量与远端总数取大者。 */
-const totalCount = computed(() => {
-    const total = props.total
-    if (total === undefined || !Number.isFinite(total)) {
-        return props.items.length
-    }
-    return Math.max(props.items.length, Math.floor(total))
-})
-
 /** 画布高度。 */
 const contentHeight = computed(() => listContentHeight(totalCount.value, gutter.value))
 
-/** 已加载部分高度。 */
-const loadedHeight = computed(() => listContentHeight(props.items.length, gutter.value))
+/** 窗口（已加载部分）高度，用于分页触发与加载提示定位。 */
+const loadedHeight = computed(() => windowBottom.value)
 
 /** 上下缓冲：两行足够，行高固定 48。 */
 const overscan = computed(() => (resizing.value ? 0 : 192))
 
-/** 可见行区间。 */
-const visibleRange = computed(() =>
-    listVisibleRange({
+/** 可见行区间，按完整列表的绝对下标计算。 */
+const visibleRange = computed(() => {
+    const range = listVisibleRange({
         scrollTop: scrollTop.value,
         viewportHeight: viewportHeight.value,
         overscan: overscan.value,
-        count: props.items.length,
-    }),
-)
+        count: totalCount.value,
+    })
+    const start = Math.max(range.start, startIndex.value)
+    const end = Math.min(range.end, startIndex.value + props.items.length)
+    return { start, end }
+})
 
 /** 可见行。 */
 const visibleRows = computed(() => {
     const rows: { item: AssetSummary; index: number; y: number }[] = []
-    for (let index = visibleRange.value.start; index < visibleRange.value.end; index += 1) {
+    for (
+        let absolute = visibleRange.value.start;
+        absolute < visibleRange.value.end;
+        absolute += 1
+    ) {
+        const index = absolute - startIndex.value
         const item = props.items[index]
         if (!item) {
             continue
         }
-        rows.push({ item, index, y: listRowY(index) })
+        rows.push({ item, index, y: listRowY(absolute) })
     }
     return rows
 })

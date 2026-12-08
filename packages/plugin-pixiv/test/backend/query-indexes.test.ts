@@ -61,6 +61,15 @@ describe('Pixiv 查询索引', () => {
         // 历史数据里大量行 user_id 为空，只有部分索引对作者筛选有效。
         expect(indexNames(db, 'pixiv_illusts')).toContain('pixiv_illusts_user_present_idx')
         expect(indexColumns(db, 'pixiv_illusts_user_present_idx')).toEqual(['user_id'])
+        // 同步队列按相册 + 未删除 + added_at DESC, seq DESC 单向下行，filename 一并覆盖。
+        expect(indexNames(db, 'assets')).toContain('pixiv_assets_sync_idx')
+        expect(indexColumns(db, 'pixiv_assets_sync_idx')).toEqual([
+            'album_id',
+            'deleted_at',
+            'added_at',
+            'seq',
+            'filename',
+        ])
     })
 
     it('重复执行建表语句仍然幂等', () => {
@@ -68,6 +77,7 @@ describe('Pixiv 查询索引', () => {
         db.handle.exec('DROP INDEX pixiv_links_illust_page_idx')
         db.handle.exec('DROP INDEX pixiv_illusts_fetched_idx')
         db.handle.exec('DROP INDEX pixiv_illusts_user_present_idx')
+        db.handle.exec('DROP INDEX pixiv_assets_sync_idx')
         db.close()
         database = undefined
         const reopened = openAppDatabase(join(workDir as string, 'app.db'))
@@ -75,6 +85,7 @@ describe('Pixiv 查询索引', () => {
         expect(indexNames(reopened, 'pixiv_links')).toContain('pixiv_links_illust_page_idx')
         expect(indexNames(reopened, 'pixiv_illusts')).toContain('pixiv_illusts_fetched_idx')
         expect(indexNames(reopened, 'pixiv_illusts')).toContain('pixiv_illusts_user_present_idx')
+        expect(indexNames(reopened, 'assets')).toContain('pixiv_assets_sync_idx')
         // 再打开一次不应因为索引已存在而失败。
         reopened.close()
         database = undefined

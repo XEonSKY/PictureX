@@ -14,6 +14,7 @@ import {
     linkExternalFileRoute,
     probeAlbumFolderRoute,
     rescanLinkedAlbumRoute,
+    setAlbumKindRoute,
     verifyLinkedAlbumRoute,
 } from '@picturex/contracts'
 import { buildMediaUrl, buildThumbUrls } from '../asset-rows'
@@ -39,6 +40,7 @@ import {
     resolveAlbumStatus,
     saveAlbumCapabilities,
     saveAlbumStatus,
+    syncAlbumAssets,
     syncAlbumMeta,
 } from '@picturex/core/album'
 import { generateAlbumId, getOrCreateMachineId } from '@picturex/core/id'
@@ -147,7 +149,8 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
                     COUNT(*) AS asset_count,
                     SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END) AS image_count,
                     SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END) AS video_count
-                FROM assets WHERE deleted_at IS NULL GROUP BY album_id
+                FROM assets INDEXED BY assets_album_kind_idx
+                WHERE deleted_at IS NULL GROUP BY album_id
             ) c ON c.album_id = a.id`
             : ''
         const counts = useCountJoin ? null : readAlbumCounts()
@@ -163,14 +166,14 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
                   WHERE z.album_id = a.id AND z.seq = a.cover_seq AND z.deleted_at IS NULL),
                  (SELECT y.seq FROM assets y
                   WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                  ORDER BY y.taken_at DESC, y.seq DESC LIMIT 1))
+                  ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1))
              LIMIT 1) AS cover_asset_id,
             COALESCE(
                 (SELECT z.seq FROM assets z
                  WHERE z.album_id = a.id AND z.seq = a.cover_seq AND z.deleted_at IS NULL),
                 (SELECT y.seq FROM assets y
                  WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                 ORDER BY y.taken_at DESC, y.seq DESC LIMIT 1)) AS cover_seq`
+                 ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1)) AS cover_seq`
         /** 各排序键的 SQL 表达式；与游标值一一对应。 */
         const sortExpressions: Record<AlbumSortKey, string> = {
             updated: 'COALESCE(a.last_synced_at, a.last_opened_at, 0)',
@@ -504,7 +507,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         }
         if (isLooseAlbum(row.kind, row.root_path)) {
             const removed = unbindLooseAssets(database, ctx.params.albumId).removed
-            return { added: 0, removed }
+            return { added: 0, removed, modified: 0 }
         }
         if (!existsSync(row.root_path)) {
             throw new AppError('NOT_FOUND', '源文件夹不存在')
@@ -526,9 +529,93 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             albumId: ctx.params.albumId,
             added: linked.added,
             removed: result.removed,
+            modified: linked.modified,
             skipped: result.skipped,
         })
-        return { added: linked.added, removed: result.removed }
+        return { added: linked.added, removed: result.removed, modified: linked.modified }
+    })
+
+    router.post(setAlbumKindRoute, async (ctx) => {
+        const row = database
+            .prepare('SELECT id, name, kind, root_path, data_dir FROM albums WHERE id = ?')
+            .get(ctx.params.albumId) as
+            | { id: string; name: string; kind: string; root_path: string; data_dir: string }
+            | undefined
+        if (!row) {
+            throw new AppError('NOT_FOUND', '相册不存在')
+        }
+        const target = ctx.body.kind
+        if (row.kind === target) {
+            return readAlbumSummary(row.id)
+        }
+        // 全局相册是所有外部文件的收容所，不能变成内置相册包。
+        if (isLooseAlbum(row.kind, row.root_path)) {
+            throw new AppError('BAD_REQUEST', '全局相册不能转换形态')
+        }
+        const root = row.root_path.trim()
+        if (root === '') {
+            throw new AppError('BAD_REQUEST', '相册缺少目录，无法转换')
+        }
+        if (!existsSync(root)) {
+            throw new AppError('NOT_FOUND', '相册目录不存在')
+        }
+        if (target === 'owned') {
+            /*
+             * 关联 → 内置：在相册目录里补一份 .px，之后由应用接管元数据与缩略图。
+             * 媒体文件原地不动，存储键本来就是相对相册根的路径。
+             */
+            const pxDir = join(root, '.px')
+            const manifestPath = join(pxDir, 'album.json')
+            if (existsSync(manifestPath)) {
+                const existing = openAlbumData(pxDir, root)
+                if (existing.manifest.id !== row.id) {
+                    throw new AppError('CONFLICT', '目录内已有其他相册的内置数据')
+                }
+            } else {
+                createAlbumPackage(root, { name: row.name, id: row.id })
+            }
+            database
+                .prepare(
+                    "UPDATE albums SET kind = 'owned', data_dir = ?, root_path = ? WHERE id = ?",
+                )
+                .run(pxDir, root, row.id)
+            syncAlbumMeta(database, row.id)
+            const seqs = (
+                database
+                    .prepare('SELECT seq FROM assets WHERE album_id = ? ORDER BY seq ASC')
+                    .all(row.id) as { seq: number }[]
+            ).map((item) => item.seq)
+            // 关联相册可能有几万条资产：分块写入并在块间让出事件循环，
+            // 否则转换期间其它 IPC 请求会排队等待。
+            for (let offset = 0; offset < seqs.length; offset += 500) {
+                syncAlbumAssets(database, row.id, seqs.slice(offset, offset + 500))
+                await new Promise((resolve) => {
+                    setTimeout(resolve, 0)
+                })
+            }
+            const capabilities = probeAlbumCapabilities(root)
+            saveAlbumCapabilities(database, row.id, capabilities)
+            saveAlbumStatus(database, row.id, resolveAlbumStatus(capabilities, true))
+            // 旧的 link/<id> 元数据目录已无引用：关闭连接后删除，避免留下孤儿。
+            const linkRoot = join(options.dataDir, 'link')
+            if (
+                row.data_dir.length > 0 &&
+                row.data_dir !== pxDir &&
+                row.data_dir.startsWith(`${linkRoot}${sep}`)
+            ) {
+                closeAlbumDatabase(row.data_dir)
+                rmSync(row.data_dir, { recursive: true, force: true })
+            }
+            logger.info('Album converted to owned', { albumId: row.id, root, assets: seqs.length })
+        } else {
+            /*
+             * 内置 → 关联：保留 .px（里面是历史索引），但从此按外部文件夹对待，
+             * 扫描以实际文件为准；用户可以在设置里检查新增、删除与修改。
+             */
+            database.prepare("UPDATE albums SET kind = 'linked' WHERE id = ?").run(row.id)
+            logger.info('Album converted to linked', { albumId: row.id, root })
+        }
+        return readAlbumSummary(row.id)
     })
 
     router.patch(setAlbumCoverRoute, (ctx) => {

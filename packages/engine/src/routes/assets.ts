@@ -207,6 +207,10 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             }
         }
         const limit = ctx.query.limit
+        const offset = ctx.query.offset
+        if (offset !== undefined && ctx.query.cursor) {
+            throw new AppError('BAD_REQUEST', '游标与偏移不能同时使用')
+        }
         const cursor = ctx.query.cursor ? decodeCursor(ctx.query.cursor) : null
         if (ctx.query.cursor && !cursor) {
             throw new AppError('BAD_REQUEST', '游标格式非法')
@@ -252,14 +256,22 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         const columns = `global_id, album_id, seq, filename, kind, width, height, size,
             taken_at, added_at, favorite, ${sortColumn} AS sort_value`
         const order = `ORDER BY ${sortColumn} ${direction}, seq ${direction}`
-        const sql = cursor
-            ? `SELECT ${columns} FROM assets WHERE ${where}
+        // 偏移访问只用于「滚动条直接跳到目标区域」：一次取一页，跳过前缀由 SQLite 完成，
+        // 索引与排序键一致时跳过代价很低，不必逐页把中间结果全取回来。
+        const sql =
+            offset !== undefined
+                ? `SELECT ${columns} FROM assets WHERE ${where} ${order} LIMIT ? OFFSET ?`
+                : cursor
+                  ? `SELECT ${columns} FROM assets WHERE ${where}
                  AND (${sortColumn} ${comparison} ? OR (${sortColumn} = ? AND seq ${comparison} ?))
                  ${order} LIMIT ?`
-            : `SELECT ${columns} FROM assets WHERE ${where} ${order} LIMIT ?`
-        const args = cursor
-            ? [...params, cursor.time, cursor.time, cursorSeq, limit + 1]
-            : [...params, limit + 1]
+                  : `SELECT ${columns} FROM assets WHERE ${where} ${order} LIMIT ?`
+        const args =
+            offset !== undefined
+                ? [...params, limit + 1, offset]
+                : cursor
+                  ? [...params, cursor.time, cursor.time, cursorSeq, limit + 1]
+                  : [...params, limit + 1]
         const rows = database.prepare(sql).all(...args) as unknown as AssetRow[]
         // 总数与列表共用同一 where（不含游标条件），对收藏/标签/搜索过滤同样生效。
         const total = readCachedTotal(`${where}:${JSON.stringify(params)}`, () => {
@@ -282,7 +294,8 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     })
 
     router.get(listLibraryAssetsRoute, async (ctx) => {
-        await sweepLinkedAlbumsThrottled()
+        // 关联相册清理可能扫描数万条文件：放到后台分块执行，不让图库首屏等它。
+        void sweepLinkedAlbumsThrottled()
         const limit = ctx.query.limit
         // 游标只在本次会话内产生，格式不合法说明调用方有 bug；直接拒绝而不是静默从头翻页。
         const cursor = ctx.query.cursor ? decodeLibraryCursor(ctx.query.cursor) : null

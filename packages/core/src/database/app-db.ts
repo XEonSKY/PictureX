@@ -102,6 +102,7 @@ function ensureSchema(db: DatabaseSync): void {
 const runtimeIndexSql = `
 CREATE INDEX IF NOT EXISTS global_tags_name_key_idx ON global_tags (name_key);
 CREATE INDEX IF NOT EXISTS global_tags_display_name_idx ON global_tags (display_name);
+CREATE INDEX IF NOT EXISTS assets_album_kind_idx ON assets (album_id, deleted_at, kind);
 `
 
 /**

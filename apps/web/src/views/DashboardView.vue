@@ -46,6 +46,7 @@ import {
     type ShellView,
 } from '@picturex/renderer/lib/navigation'
 import { createResource } from '@picturex/renderer/lib/resource'
+import { resetScrollTop, useNavHome } from '@picturex/renderer/lib/use-nav-home'
 import {
     pickThumbnailSize,
     pickThumbUrl,
@@ -68,6 +69,9 @@ const emit = defineEmits<{
     /** 请求切换视图 */
     navigate: [view: ShellView]
 }>()
+
+/** 首页整页滚动容器：侧栏回到首页时复位到顶部。 */
+const pageRef = ref<HTMLElement | null>(null)
 
 /** 首页汇总数据。 */
 interface DashboardSummary {
@@ -487,6 +491,12 @@ watch(
     { immediate: true },
 )
 
+// 侧栏点击「首页」：从任意滚动位置回到页面顶部。
+useNavHome({
+    view: 'dashboard',
+    reset: () => resetScrollTop(() => pageRef.value),
+})
+
 onMounted(() => {
     window.addEventListener(APP_EVENTS.resume, onResume)
 })
@@ -507,7 +517,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <section class="dashboard px-page-scroll">
+    <section ref="pageRef" class="dashboard px-page-scroll">
         <PxPageHeader :title="t('dashboard.title')" :subtitle="t('dashboard.subtitle')">
             <template #actions>
                 <span v-if="version" class="dashboard__version">{{

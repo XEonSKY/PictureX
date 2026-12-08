@@ -49,9 +49,6 @@ interface PixivSyncClient {
 /** 默认单批关联的资产数量。 */
 const DEFAULT_LIMIT = 100
 
-/** 单次同步任务最多处理的资产数量；达到上限后提前收尾，提示用户再跑一次。 */
-const MAX_ASSETS_PER_RUN = 5000
-
 /**
  * 判断取消信号是否已触发。
  *
@@ -109,13 +106,6 @@ function collectAssetTagNames(detail: PixivIllustDetail): string[] {
     }
     return names
 }
-
-/**
- * 取批时的超额倍数。
- *
- * 去重会丢掉同作品的多余分P，多取一些才能保证去重后仍凑满一批。
- */
-const PENDING_OVERSCAN = 4
 
 /** 作品缓存的过期阈值（毫秒）：超过后下一轮同步会重新拉取详情。 */
 const WORK_STALE_MS = 7 * 24 * 60 * 60 * 1000
@@ -222,7 +212,7 @@ export interface PixivSyncResult {
     readonly downloaded: number
     /** 本轮下载失败的分P 数量 */
     readonly downloadFailed: number
-    /** 达到单次任务安全上限（5000 个资产）而提前收尾时为 true */
+    /** 上游连续限流、本轮提前收尾并保留游标时为 true */
     readonly truncated?: boolean
 }
 
@@ -239,16 +229,18 @@ export interface PixivSyncResult {
  * 窗口过后允许再试一次，防止一次误判让作品永久卡在缺失状态。
  *
  * 列表查询与总数查询共用同一份条件，避免两处过滤条件漂移导致 total 与实际不符。
+ * 翻批只使用单向下行游标（`added_at DESC, seq DESC` 之后的行），不再用不断增长的
+ * 序号列表拼 `NOT IN`，因此批次查询的参数数量恒定，游标之后就是尚未处理的完整队列。
  *
  * @param albumId 相册 ID
  * @param seqs 指定序号，省略时不过滤
- * @param excludeSeqs 本轮已处理过的序号，用于翻批时排除
+ * @param cursor 单向下行游标，省略时从头开始
+ * @param refreshStale 是否把过期缓存重新纳入队列
  * @returns SQL 条件与绑定参数（不含 limit）
  */
 function pendingWhere(
     albumId: string,
     seqs: readonly number[] | undefined,
-    excludeSeqs: readonly number[],
     cursor?: PixivSyncCursor | null,
     refreshStale = false,
 ): { clause: string; params: Array<string | number> } {
@@ -307,10 +299,6 @@ function pendingWhere(
         conditions.push(`seq IN (${seqs.map(() => '?').join(', ')})`)
         params.push(...seqs)
     }
-    if (excludeSeqs.length > 0) {
-        conditions.push(`seq NOT IN (${excludeSeqs.map(() => '?').join(', ')})`)
-        params.push(...excludeSeqs)
-    }
     if (cursor) {
         // 只取比游标更旧的行：中断前已处理过的前缀不再重扫。
         conditions.push('(added_at < ? OR (added_at = ? AND seq < ?))')
@@ -320,16 +308,17 @@ function pendingWhere(
 }
 
 /**
- * 查询待同步 Pixiv 作品信息的未删除资产。
+ * 查询游标之后待同步的资产。
  *
- * 每批都要重新查询，不能把整轮列表缓存下来：补页下载会在批次之间新增资产，
- * 缓存列表会让新资产永远排不进本轮。
+ * 每批只按 `(added_at, seq)` 游标取下一段，参数数量恒定；不在 JS 侧做作品级去重，
+ * 同一作品的多分P 会在同一轮里按顺序逐条处理，详情仍由本轮的 `details` Map 复用。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @param seqs 指定序号，省略时不过滤
  * @param limit 单批最大返回数量
- * @param excludeSeqs 本轮已处理过的序号
+ * @param cursor 单向下行游标，省略时从头开始
+ * @param refreshStale 是否把过期缓存重新纳入队列
  * @returns 待关联资产行，按添加时间倒序
  */
 function listPendingAssets(
@@ -337,21 +326,17 @@ function listPendingAssets(
     albumId: string,
     seqs: readonly number[] | undefined,
     limit: number,
-    excludeSeqs: readonly number[] = [],
     cursor?: PixivSyncCursor | null,
     refreshStale = false,
 ): PendingAssetRow[] {
-    const { clause, params } = pendingWhere(albumId, seqs, excludeSeqs, cursor, refreshStale)
-    // 取批时多取一部分，供去重后仍有足够的条目；去重在 JS 侧按作品号做，
-    // 避免同一件作品的多个分P 在队列里各占一格。
-    const rows = database
+    const { clause, params } = pendingWhere(albumId, seqs, cursor, refreshStale)
+    return database
         .prepare(
             `SELECT seq, filename, storage_key, added_at FROM assets
              WHERE ${clause}
              ORDER BY added_at DESC, seq DESC LIMIT ?`,
         )
-        .all(...params, limit * PENDING_OVERSCAN) as unknown as PendingAssetRow[]
-    return dedupeByIllust(rows).slice(0, limit)
+        .all(...params, limit) as unknown as PendingAssetRow[]
 }
 
 /**
@@ -401,53 +386,26 @@ function clearSyncCursor(database: AppDatabase, albumId: string): void {
 }
 
 /**
- * 按作品号去重待处理资产。
+ * 统计本轮剩余待同步资产总数。
  *
- * 同一件作品的第 2..N 页并不需要各自的「同步名额」：详情只请求一次，链接却能一次写全。
- * 这里每批只保留每件作品的一个分P，其余页留到后续批次（届时已是本地缓存命中，几乎零成本），
- * 队列长度因此约等于作品数而不是分P 数。无法解析作品号的行一律保留。
- *
- * @param rows 待处理资产行，按添加时间倒序
- * @returns 去重后的资产行
- */
-function dedupeByIllust(rows: readonly PendingAssetRow[]): PendingAssetRow[] {
-    const seen = new Set<string>()
-    const kept: PendingAssetRow[] = []
-    for (const row of rows) {
-        const parsed = parsePixivFilename(row.filename)
-        if (!parsed) {
-            kept.push(row)
-            continue
-        }
-        if (seen.has(parsed.illustId)) {
-            continue
-        }
-        seen.add(parsed.illustId)
-        kept.push(row)
-    }
-    return kept
-}
-
-/**
- * 统计待同步资产总数。
- *
- * 用真实 SQL COUNT 作为进度分母，避免把首批长度当成总数后进度条永远走不满。
+ * 只在任务开始时调用一次，并把恢复游标带进 SQL；批次之间不再重复执行带多个
+ * `json_valid` / `EXISTS` 子查询的全表 COUNT，避免同步越跑越慢。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @param seqs 指定序号，省略时不过滤
- * @param excludeSeqs 本轮已处理过的序号
+ * @param cursor 单向下行游标，省略时从头统计
+ * @param refreshStale 是否把过期缓存重新纳入队列
  * @returns 待同步资产数
  */
 function countPendingAssets(
     database: AppDatabase,
     albumId: string,
     seqs: readonly number[] | undefined,
-    excludeSeqs: readonly number[] = [],
     cursor?: PixivSyncCursor | null,
     refreshStale = false,
 ): number {
-    const { clause, params } = pendingWhere(albumId, seqs, excludeSeqs, cursor, refreshStale)
+    const { clause, params } = pendingWhere(albumId, seqs, cursor, refreshStale)
     const row = database
         .prepare(`SELECT COUNT(*) AS total FROM assets WHERE ${clause}`)
         .get(...params) as { total: number } | undefined
@@ -629,8 +587,12 @@ function linkAuthorIdsBestEffort(
 /**
  * 按文件名关联 Pixiv 插画、缓存作品信息并补全标签。
  *
- * 分页按批推进，每批都重查待同步集合（补页会在批次之间新增资产，缓存整轮列表会漏掉它们），
- * 进度分母用真实 SQL COUNT；单次任务最多处理 5000 个资产，超出时带 truncated: true 收尾。
+ * 全量同步按 `(added_at, seq)` 单向下行游标分批推进：每批只查询游标之后的行，
+ * 不维护不断增长的 `visited` 序号列表，也不在 JS 侧把同作品的分P 推迟到后续批次。
+ * 游标每 20 条与每批结束时落盘，中断后下一轮直接从断点继续；本轮跑完清空游标。
+ * 进度分母只在开始时用带游标的 SQL COUNT 取一次，之后仅因补页新增资产而增加。
+ * 默认不再设置单次处理上限，任务会一直跑到没有待处理资产；只有上游连续限流时
+ * 才以 `truncated: true` 提前收尾并保留游标。
  *
  * @param options 同步选项
  * @returns 关联统计
@@ -652,6 +614,10 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
     const checkedPages = new Set<string>()
     /** 本轮已经尝试过自动下载的作品：同一作品多分P 只试一次。 */
     const autoDownloadChecked = new Set<string>()
+    /** 整轮级的本地文件存在性缓存：同一作品多分P 只 stat 一次。 */
+    const filePresence = new Map<string, boolean>()
+    /** 整轮已合并过标签的资产序号；多分P 各写一次。 */
+    const taggedAssets = new Set<number>()
     const missingFreshAfter = Date.now() - WORK_STALE_MS
     if (options.autoDownloadBookmarked === true && !options.autoDownloadAlbumId) {
         options.logger?.warn('已开启自动下载，但没有选择目标相册，本轮不会入库任何作品')
@@ -667,31 +633,28 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
     let skipped = 0
     let downloaded = 0
     let downloadFailed = 0
-    /** 本轮已处理的资产序号：翻批查询时排除，避免失败资产被无限重试。 */
-    const visited: number[] = []
-    const visitedSet = new Set<number>()
     let done = 0
+    let batchCount = 0
     /*
-     * 只有「全量同步」（未指定序号与单批上限）才续跑：
+     * 只有「全量同步」（未指定序号）才写恢复游标：
      * 指定序号时用户期望的就是把这几个资产处理完，跳过前缀反而会漏。
      */
     const resumable = options.seqs === undefined
     const refreshStale = options.refreshStale === true
     /*
-     * 游标只用于本轮的**首次查询**：批内靠 visited 排除，
-     * 否则后续批次会被游标挡掉同作品还没处理完的分P。
+     * 单向下行游标是本轮唯一的翻批依据：它既用于首次查询的断点恢复，
+     * 也在每批之后推进，保证同一作品的多个分P 都能在本轮按顺序处理。
      */
-    let startCursor = resumable ? readSyncCursor(options.database, options.albumId) : null
-    let savedCursor: PixivSyncCursor | null = startCursor
-    if (startCursor) {
-        options.logger?.info('Pixiv 同步从上次中断处继续', startCursor)
+    let cursor = resumable ? readSyncCursor(options.database, options.albumId) : null
+    let savedCursor: PixivSyncCursor | null = cursor
+    if (cursor) {
+        options.logger?.info('Pixiv 同步从上次中断处继续', cursor)
     }
     let total = countPendingAssets(
         options.database,
         options.albumId,
         options.seqs,
-        [],
-        startCursor,
+        cursor,
         refreshStale,
     )
     let truncated = false
@@ -705,20 +668,19 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
         if (options.signal?.aborted === true) {
             break
         }
-        // 每批都重新查询：新补的缺页资产要能排进下一批。
+        // 每批只取游标之后的一段：补页新增的资产比游标新，留到下一轮处理。
         const batch = listPendingAssets(
             options.database,
             options.albumId,
             options.seqs,
             batchSize,
-            visited,
-            startCursor,
+            cursor,
             refreshStale,
         )
-        startCursor = null
         if (batch.length === 0) {
             break
         }
+        batchCount += 1
         // 拉取前按作品 ID 集合一次批量取本地完整缓存：整批命中时既能跳过详情请求，也不必逐资产查库。
         const lookupIds = [
             ...new Set(
@@ -742,22 +704,13 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
         let batchSkipped = 0
         /** 本批因本地文件缺失而被标记的资产数。 */
         let batchFileMissing = 0
-        /** 本批已检查过本地文件、确认还在的作品：后续分P 不必重复检查与重复查缺页。 */
-        const presentIds = new Set<string>()
-        /** 本批已合并过标签的资产序号：去重键是资产（本批固定同一相册），多分P 各写一次。 */
-        const taggedAssets = new Set<number>()
 
         for (const asset of batch) {
             if (isAborted(options.signal)) {
                 break batches
             }
-            if (visitedSet.size >= MAX_ASSETS_PER_RUN) {
-                // 达到单次任务安全上限：停在这里，让任务正常完成并提示再跑一次。
-                truncated = true
-                break batches
-            }
-            visitedSet.add(asset.seq)
-            visited.push(asset.seq)
+            /** 限流提前收尾时当前资产并未完成，不把它写进恢复游标。 */
+            let skipCheckpoint = false
             const parsed = parsePixivFilename(asset.filename)
             options.onProgress?.({
                 done,
@@ -790,9 +743,13 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                             )
                         }
                         /** 整批跳过与打标记都以「本资产的媒体文件是否还在」为准，与旧标记无关。 */
-                        present =
-                            presentIds.has(parsed.illustId) ||
-                            isAssetFilePresent(albumMediaRoot, asset.storage_key)
+                        const cachedPresence = filePresence.get(parsed.illustId)
+                        if (cachedPresence === undefined) {
+                            present = isAssetFilePresent(albumMediaRoot, asset.storage_key)
+                            filePresence.set(parsed.illustId, present)
+                        } else {
+                            present = cachedPresence
+                        }
                         // 记录在且文件在即可整批跳过；缺页补全走独立的「补全缺页原图」入口，
                         // 同步自己不按页数拦人，否则同一作品的多分P 会把队列反复拉长。
                         // 旧缺失标记不参与判定：文件已回来，标记属于过期状态，随后会被清掉。
@@ -801,11 +758,9 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                             // 记录存在且本地文件在：整批跳过详情请求与作品表写入。
                             // 链接仍由后面的 INSERT OR IGNORE 补齐（幂等），标签沿用作品已有写入。
                             batchSkipped += 1
-                            presentIds.add(parsed.illustId)
                             taggedAssets.add(asset.seq)
                         }
                         if (present) {
-                            presentIds.add(parsed.illustId)
                             if (missingMarks.has(parsed.illustId)) {
                                 // 文件与分P 都补齐了：旧的缺失标记已经过期，不再阻止后续分P 干净跳过。
                                 missingMarks.delete(parsed.illustId)
@@ -864,6 +819,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                                 // 连续限流说明上游窗口还没恢复：停止本轮并保留游标，下次继续。
                                 truncated = true
                                 stopBatches = true
+                                skipCheckpoint = true
                                 break
                             }
                             if (!isMissingIllust(error)) {
@@ -934,6 +890,13 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                         downloaded += pages.downloaded
                         downloadFailed += pages.failed
                         if (pages.downloaded > 0) {
+                            /*
+                             * 补页会新增本轮开始 COUNT 时还不存在的资产；它们已经由下载路径
+                             * 写入链接与标签，等同于已完成，因此同步抬高分母与已完成数，
+                             * 保证 done <= total 且任务结束时进度能到 100%。
+                             */
+                            total += pages.downloaded
+                            done += pages.downloaded
                             await bookmarkDownloadedWork(options, client, parsed.illustId)
                         }
                     }
@@ -948,10 +911,10 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
             } finally {
                 done += 1
                 /*
-                 * 游标本身按条推进（中断最多丢 20 条），但它只在下一轮首次查询时使用，
-                 * 本轮后续批次仍靠 visited 排除，不会挡掉同作品还没处理的分P。
+                 * 游标每处理完一条就更新，每 20 条落盘一次：中断最多丢 20 条进度。
+                 * 限流提前收尾时当前条目未完成，保留上一条游标，下次仍会重试它。
                  */
-                if (resumable) {
+                if (resumable && !skipCheckpoint) {
                     savedCursor = { addedAt: asset.added_at, seq: asset.seq }
                     if (done % 20 === 0) {
                         saveSyncCursor(options.database, options.albumId, savedCursor)
@@ -969,36 +932,22 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
             })
         }
         /*
-         * 按批推进游标：批内还有同作品多分P 的去重与补页，
-         * 中途推进会让本批被跳过的分P 永远排不回队列；一批处理完再落盘，
-         * 中断最多丢一批（默认 100 条）的进度。
+         * 整批处理完才把游标推进到最旧一行并落盘；中途取消/限流时走上面的
+         * 逐条游标，不会被这一批里尚未处理的行带过头。
          */
-        if (resumable && batch.length > 0) {
-            const oldest = batch.reduce(
-                (acc, asset) => {
-                    const older =
-                        asset.added_at < acc.addedAt ||
-                        (asset.added_at === acc.addedAt && asset.seq < acc.seq)
-                    return older ? { addedAt: asset.added_at, seq: asset.seq } : acc
-                },
-                { addedAt: batch[0]?.added_at ?? 0, seq: batch[0]?.seq ?? 0 },
-            )
-            savedCursor = oldest
-            saveSyncCursor(options.database, options.albumId, oldest)
+        const oldest = batch[batch.length - 1]
+        if (oldest) {
+            savedCursor = { addedAt: oldest.added_at, seq: oldest.seq }
+            cursor = savedCursor
+            if (resumable) {
+                saveSyncCursor(options.database, options.albumId, savedCursor)
+            }
         }
-        // 每批收尾时按昵称唯一匹配补一次作者 ID，失败只记日志，不中断同步。
-        authorsLinked += linkAuthorIdsBestEffort(options.database, options.logger)
-        // 批次之间用真实 COUNT 刷新分母：期间补进的新资产会让 total 变大，绝不变小。
-        const remaining = countPendingAssets(
-            options.database,
-            options.albumId,
-            options.seqs,
-            visited,
-            null,
-            refreshStale,
-        )
-        total = Math.max(total, done + remaining)
-        options.onProgress?.({ done, total })
+        // 作者 ID 回填整轮只做一次（见循环后）；批次很多时每 10 批顺带刷新一次，
+        // 避免几万资产的相册一直等到最后才让作者列表可用。
+        if (batchCount % 10 === 0) {
+            authorsLinked += linkAuthorIdsBestEffort(options.database, options.logger)
+        }
     }
 
     if (resumable) {
@@ -1012,7 +961,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
             clearSyncCursor(options.database, options.albumId)
         }
     }
-    // 提前 break（取消/达到上限）时批次收尾可能没执行，最后再补一次；函数天然幂等。
+    // 整轮结束统一按昵称唯一匹配补一次作者 ID；失败只记日志，不中断同步。
     authorsLinked += linkAuthorIdsBestEffort(options.database, options.logger)
     options.logger?.info('Pixiv 同步完成', { fromCache, fetched, skipped, fileMissing })
     savePixivCredentials(options.dataDir, { ...credentials, lastSyncAt: Date.now() })

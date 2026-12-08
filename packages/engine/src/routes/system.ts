@@ -151,7 +151,8 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
     })
 
     router.get(systemInfoRoute, () => ({
-        version: process.env['PX_APP_VERSION'] ?? process.env['npm_package_version'] ?? '0.1.0',
+        // 桌面端与 Web 服务都会注入 PX_APP_VERSION；兜底只在测试或裸跑引擎时出现。
+        version: process.env['PX_APP_VERSION'] ?? process.env['npm_package_version'] ?? '0.0.0',
         dataDir: options.dataDir,
         dbPath,
         platform: process.platform,

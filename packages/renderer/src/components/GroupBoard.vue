@@ -50,6 +50,27 @@ const { confirmBeforeDelete } = usePreferences()
 const mode = defineModel<Mode>('mode', { default: 'duplicates' })
 
 const groups = ref<AssetGroup[]>([])
+/** 命中分组总数；可能大于当前展示的分组数。 */
+const groupTotal = ref(0)
+/** 是否因为数量上限只展示了前一部分分组。 */
+const truncated = ref(false)
+/** 当前渲染的分组数：一次挂 300 组 × 12 张会生成上千个节点。 */
+const groupLimit = ref(60)
+
+/** 实际渲染的分组。 */
+const visibleGroups = computed<AssetGroup[]>(() => groups.value.slice(0, groupLimit.value))
+
+/** 是否还有未渲染的分组。 */
+const hasHiddenGroups = computed<boolean>(() => groups.value.length > groupLimit.value)
+
+/**
+ * 继续渲染下一批分组。
+ *
+ * @returns 无
+ */
+function showMoreGroups(): void {
+    groupLimit.value += 60
+}
 const keepSeqs = ref<Record<string, number>>({})
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -366,6 +387,9 @@ async function load(): Promise<void> {
             return
         }
         groups.value = result.items
+        groupTotal.value = result.total ?? result.items.length
+        truncated.value = result.truncated === true
+        groupLimit.value = 60
         const nextKeep: Record<string, number> = {}
         for (const group of result.items) {
             const first = group[0]
@@ -479,6 +503,9 @@ watch(
             <p class="group-board__hint">{{ t('groups.keepBestHint') }}</p>
         </div>
 
+        <p v-if="!loading && !error && truncated" class="group-board__hint" role="status">
+            {{ t('groups.truncated', { total: groupTotal, shown: groups.length }) }}
+        </p>
         <p v-if="batchError" class="group-board__batch-error" role="alert">{{ batchError }}</p>
         <p v-if="notice" class="group-board__notice" role="status">{{ notice }}</p>
 
@@ -495,7 +522,11 @@ watch(
             <PxEmpty :icon="emptyIcon" :description="t('groups.empty')" />
         </div>
         <div v-else class="group-board__list">
-            <article v-for="group in groups" :key="groupKey(group)" class="group-card px-panel">
+            <article
+                v-for="group in visibleGroups"
+                :key="groupKey(group)"
+                class="group-card px-panel"
+            >
                 <header class="group-card__head">
                     <h3 class="group-card__title">
                         {{ t('groups.count', { count: group.length }) }}
@@ -537,6 +568,11 @@ watch(
                     </div>
                 </div>
             </article>
+            <div v-if="hasHiddenGroups" class="group-board__more">
+                <PxButton size="small" @click="showMoreGroups">
+                    {{ t('groups.showMore', { count: groups.length - groupLimit }) }}
+                </PxButton>
+            </div>
         </div>
 
         <ViewerOverlay
@@ -669,6 +705,12 @@ watch(
     margin: 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+}
+
+.group-board__more {
+    display: flex;
+    justify-content: center;
+    padding: var(--px-space-12) 0;
 }
 
 .group-board__confirm {

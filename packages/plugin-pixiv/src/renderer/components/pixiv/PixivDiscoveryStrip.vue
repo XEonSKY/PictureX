@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import type { PixivSpotlight, PixivUserPage } from '@picturex/contracts'
 import { PxIcon } from '@xeonsky/app-ui'
 import { listPixivRecommendedUsers, listPixivSpotlight } from '../../api/pixiv'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { t } from '@picturex/renderer/lib/i18n'
+import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 
 /**
  * 首页发现条：官方特辑与推荐画师。
@@ -22,8 +23,20 @@ const emit = defineEmits<{
 const users = ref<PixivUserPage['items']>([])
 /** 官方特辑。 */
 const spotlights = ref<PixivSpotlight[]>([])
+/** 本地模式：整个发现条不请求、不渲染。 */
+const offline = usePixivOfflineMode()
 
-onMounted(async () => {
+/**
+ * 读取官方特辑与推荐画师。
+ *
+ * 两块数据互不影响，任一失败只隐藏自己；本地模式直接跳过，避免发出在线请求。
+ *
+ * @returns 无
+ */
+async function load(): Promise<void> {
+    if (offline.value) {
+        return
+    }
     const [userResult, spotlightResult] = await Promise.allSettled([
         listPixivRecommendedUsers({ limit: 12 }),
         listPixivSpotlight({ limit: 6 }),
@@ -34,6 +47,19 @@ onMounted(async () => {
     if (spotlightResult.status === 'fulfilled') {
         spotlights.value = spotlightResult.value.items
     }
+}
+
+watch(offline, (isOffline) => {
+    if (isOffline) {
+        users.value = []
+        spotlights.value = []
+        return
+    }
+    void load()
+})
+
+onMounted(() => {
+    void load()
 })
 
 /**

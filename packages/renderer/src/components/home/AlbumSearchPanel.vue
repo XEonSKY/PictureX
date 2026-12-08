@@ -26,6 +26,8 @@ const props = defineProps<{
     total?: number
     /** 受控选中集合（资产 ID），由宿主页面持有。 */
     selectedIds?: string[]
+    /** 当前窗口在完整列表中的起始下标。 */
+    startIndex?: number
 }>()
 
 /**
@@ -59,6 +61,8 @@ const emit = defineEmits<{
     'load-more': []
     /** 视口预热生成了新缩略图。 */
     'thumbs-warmed': []
+    /** 请求直接跳到完整列表的某个下标。 */
+    seek: [index: number]
 }>()
 
 const searchBar = ref<InstanceType<typeof AlbumSearchBar> | null>(null)
@@ -109,6 +113,7 @@ defineExpose({
         :album-id="props.albumId"
         :total="props.total"
         :selected-ids="props.selectedIds"
+        :start-index="props.startIndex ?? 0"
         @open="emit('open', $event)"
         @favorite="emit('favorite', $event)"
         @remove="emit('remove', $event)"
@@ -116,6 +121,7 @@ defineExpose({
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
         @thumbs-warmed="emit('thumbs-warmed')"
+        @seek="emit('seek', $event)"
     />
     <div v-else class="px-empty-fill">
         <PxEmpty :description="emptyDescription" />
