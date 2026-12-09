@@ -42,14 +42,14 @@ jobs:
               run: bun run build
 
             - name: Upload renderer bundle
-              uses: actions/upload-artifact@v5
+              uses: actions/upload-artifact@v7
               with:
                   name: renderer-build
                   path: dist/out/desktop/renderer
                   retention-days: 7
 
             - name: Upload web bundle
-              uses: actions/upload-artifact@v5
+              uses: actions/upload-artifact@v7
               with:
                   name: web-build
                   path: dist/out/web
