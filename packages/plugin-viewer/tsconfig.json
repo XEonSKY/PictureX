@@ -1,0 +1,15 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "outDir": "../../dist/types/plugin-viewer",
+        "rootDir": "."
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["test/**/*.ts", "src/renderer/**/*"],
+    "references": [
+        { "path": "../contracts" },
+        { "path": "../plugin-api" },
+        { "path": "../runtime" }
+    ]
+}

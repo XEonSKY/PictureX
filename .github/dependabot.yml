@@ -1,0 +1,66 @@
+version: 2
+
+updates:
+    # Bun workspace：根 lockfile 统一驱动全部 apps/packages。
+    - package-ecosystem: bun
+      directory: /
+      schedule:
+          interval: weekly
+          day: monday
+          time: '09:00'
+          timezone: Asia/Shanghai
+      open-pull-requests-limit: 10
+      versioning-strategy: increase
+      commit-message:
+          prefix: 'chore(deps)'
+          include: scope
+      groups:
+          vue:
+              patterns:
+                  - vue
+                  - '@vue/*'
+                  - vue-tsc
+                  - '@vitejs/plugin-vue'
+                  - antdv-next
+                  - '@antdv-next/*'
+                  - '@xeonsky/*'
+              update-types: [minor, patch]
+          electron:
+              patterns:
+                  - electron
+                  - electron-*
+              update-types: [minor, patch]
+          tooling:
+              patterns:
+                  - typescript
+                  - tsrs
+                  - oxlint
+                  - prettier
+                  - knip
+                  - syncpack
+                  - vitest
+                  - '@vitest/*'
+                  - happy-dom
+                  - vitepress
+                  - vite
+                  - '@types/*'
+              update-types: [minor, patch]
+      ignore:
+          # Vue 侧（apps/web、app-ui、app-shell、renderer）锁定 TypeScript 6.x；
+          # 根工具链使用 TS 7，升级 TypeScript 大版本时人工处理。
+          - dependency-name: typescript
+            update-types: ['version-update:semver-major']
+
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+          day: monday
+          time: '09:30'
+          timezone: Asia/Shanghai
+      commit-message:
+          prefix: 'chore(ci)'
+      groups:
+          actions:
+              patterns: ['*']
+              update-types: [minor, patch]

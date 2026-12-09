@@ -1,0 +1,38 @@
+{
+    "compilerOptions": {
+        "target": "ES2023",
+        "lib": ["ES2023"],
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        "strict": true,
+        "noUncheckedIndexedAccess": true,
+        "noImplicitOverride": true,
+        "noFallthroughCasesInSwitch": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
+        "skipLibCheck": true,
+        "esModuleInterop": true,
+        "forceConsistentCasingInFileNames": true,
+        "isolatedModules": true,
+        "verbatimModuleSyntax": true,
+        "resolveJsonModule": true,
+        "types": ["node"],
+        "paths": {
+            "@picturex/contracts": ["./packages/contracts/src/index.ts"],
+            "@picturex/contracts/*": ["./packages/contracts/src/*"],
+            "@picturex/engine": ["./packages/engine/src/index.ts"],
+            "@picturex/core": ["./packages/core/src/index.ts"],
+            "@picturex/core/*": ["./packages/core/src/*"],
+            "@picturex/plugin-api": ["./packages/plugin-api/src/index.ts"],
+            "@picturex/plugin-sdk": ["./packages/plugin-sdk/src/index.ts"],
+            "@picturex/plugin-pixiv": ["./packages/plugin-pixiv/src/index.ts"],
+            "@picturex/plugin-pixiv/*": ["./packages/plugin-pixiv/src/*"],
+            "@picturex/plugin-viewer": ["./packages/plugin-viewer/src/index.ts"],
+            "@picturex/plugin-viewer/*": ["./packages/plugin-viewer/src/*"],
+            "@xeonsky/app-ui": ["./packages/app-ui/src/index.ts"],
+            "@xeonsky/app-shell": ["./packages/app-shell/src/index.ts"],
+            "@picturex/renderer": ["./packages/renderer/src/index.ts"],
+            "@picturex/renderer/*": ["./packages/renderer/src/*"]
+        }
+    }
+}

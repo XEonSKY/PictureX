@@ -1,0 +1,326 @@
+import { spawn } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { mkdir, rename, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { AppError } from '@picturex/contracts'
+import { resolveFfmpegPath } from '../image'
+
+/** 抽帧缓存目录（位于数据目录 cache 下，可被 pxfile 签名协议读取）。 */
+const FRAME_CACHE_DIR = 'video-frame'
+
+/** 时间点取整粒度（毫秒）：鼠标移动产生的密集时间点合并到同一档，避免写满磁盘。 */
+const FRAME_BUCKET_MS = 500
+
+/** 同时运行的 ffmpeg 进程上限。 */
+const MAX_CONCURRENT = 2
+
+/** 单次抽帧的最长等待时间，避免损坏视频把请求挂死。 */
+const FRAME_TIMEOUT_MS = 20_000
+
+/** ffmpeg 执行器；测试可注入替身，避免依赖真实二进制。 */
+type FrameRunner = (args: readonly string[]) => Promise<void>
+
+/** 抽帧请求。 */
+export interface VideoFrameRequest {
+    /** 数据目录，缓存写入其下的 cache/video-frame */
+    readonly dataDir: string
+    /** 视频文件绝对路径 */
+    readonly sourcePath: string
+    /** 源文件内容哈希，缺省时按路径与大小推导 */
+    readonly sha256: string | null
+    /** 视频时长毫秒，0 表示未知 */
+    readonly durationMs: number
+    /** 抽帧时间点毫秒 */
+    readonly timeMs: number
+    /** 输出宽度（高度按比例） */
+    readonly width: number
+    /** ffmpeg 路径，省略时用内置二进制 */
+    readonly ffmpegPath?: string
+    /** 注入执行器 */
+    readonly runFfmpeg?: FrameRunner
+}
+
+/** 每个缓存键对应的在途任务，同一时间点只跑一次 ffmpeg。 */
+const inFlight = new Map<string, Promise<string>>()
+
+/** 正在运行的 ffmpeg 数量。 */
+let active = 0
+
+/** 等待空位的排队函数。 */
+const waiting: Array<() => void> = []
+
+/**
+ * 把时间点对齐到缓存档位。
+ *
+ * @param timeMs 时间点毫秒
+ * @returns 对齐后的时间点，永远不会小于 0
+ */
+export function bucketFrameTime(timeMs: number): number {
+    return Math.max(0, Math.round(timeMs / FRAME_BUCKET_MS) * FRAME_BUCKET_MS)
+}
+
+/**
+ * 计算抽帧缓存文件路径。
+ *
+ * @param dataDir 数据目录
+ * @param contentHash 内容哈希
+ * @param width 输出宽度
+ * @param timeMs 时间点毫秒
+ * @returns 缓存文件绝对路径
+ */
+export function videoFrameCachePath(
+    dataDir: string,
+    contentHash: string,
+    width: number,
+    timeMs: number,
+): string {
+    return join(
+        dataDir,
+        'cache',
+        FRAME_CACHE_DIR,
+        `${contentHash}-${String(width)}-${String(bucketFrameTime(timeMs))}.jpg`,
+    )
+}
+
+/**
+ * 获取一个 ffmpeg 并发空位。
+ *
+ * @returns 空位释放函数
+ */
+async function acquire(): Promise<() => void> {
+    if (active < MAX_CONCURRENT) {
+        active += 1
+        return release
+    }
+    await new Promise<void>((resolve) => {
+        waiting.push(() => {
+            active += 1
+            resolve()
+        })
+    })
+    return release
+}
+
+/**
+ * 释放并发空位并唤醒排队者。
+ *
+ * @returns 无
+ */
+function release(): void {
+    active = Math.max(0, active - 1)
+    const next = waiting.shift()
+    if (next) {
+        next()
+    }
+}
+
+/**
+ * 调用 ffmpeg 抽一帧；非 0 退出码视为失败。
+ *
+ * @param args 参数列表
+ * @param ffmpegPath ffmpeg 路径
+ * @returns 无
+ * @throws {Error} ffmpeg 缺失、超时或返回非 0 时抛出
+ */
+function runDefault(args: readonly string[], ffmpegPath: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        const child = spawn(ffmpegPath, [...args], {
+            windowsHide: true,
+            stdio: ['ignore', 'ignore', 'pipe'],
+        })
+        let stderr = ''
+        let settled = false
+
+        /**
+         * 结束本次执行。
+         *
+         * @param error 失败原因
+         * @returns 无
+         */
+        const finish = (error?: Error): void => {
+            if (settled) {
+                return
+            }
+            settled = true
+            clearTimeout(timer)
+            if (error) {
+                reject(error)
+                return
+            }
+            resolve()
+        }
+
+        const timer = setTimeout(() => {
+            child.kill('SIGKILL')
+            finish(new Error('抽帧超时'))
+        }, FRAME_TIMEOUT_MS)
+
+        child.stderr?.on('data', (chunk: Buffer) => {
+            stderr = `${stderr}${chunk.toString()}`.slice(-4_000)
+        })
+        child.on('error', (error: Error) => {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                finish(new Error('未找到 ffmpeg，无法生成视频预览帧'))
+                return
+            }
+            finish(error)
+        })
+        child.on('close', (code) => {
+            if (code === 0) {
+                finish()
+                return
+            }
+            finish(new Error(stderr.trim().split(/\r?\n/).pop() || `ffmpeg 退出码 ${String(code)}`))
+        })
+    })
+}
+
+/**
+ * 构造首选的抽帧参数：先快速定位（`-ss` 在 `-i` 前）。
+ *
+ * @param request 抽帧请求
+ * @param seconds 秒级时间点
+ * @param output 输出文件
+ * @returns 参数列表
+ */
+function seekArgs(request: VideoFrameRequest, seconds: number, output: string): string[] {
+    return [
+        '-hide_banner',
+        '-nostdin',
+        '-y',
+        '-ss',
+        seconds.toFixed(3),
+        '-i',
+        request.sourcePath,
+        '-frames:v',
+        '1',
+        '-vf',
+        `scale=${String(request.width)}:-2`,
+        '-q:v',
+        '4',
+        '-f',
+        'image2',
+        output,
+    ]
+}
+
+/**
+ * 构造兜底参数：全解码后用 `select` 取第一个不早于目标时间的帧。
+ *
+ * 部分容器在被 `-ss` 直接跳转时不返回关键帧，第二次尝试改为顺序解码。
+ *
+ * @param request 抽帧请求
+ * @param seconds 秒级时间点
+ * @param output 输出文件
+ * @returns 参数列表
+ */
+function selectArgs(request: VideoFrameRequest, seconds: number, output: string): string[] {
+    return [
+        '-hide_banner',
+        '-nostdin',
+        '-y',
+        '-i',
+        request.sourcePath,
+        '-vf',
+        `select='gte(t\\,${seconds.toFixed(3)})',scale=${String(request.width)}:-2`,
+        '-frames:v',
+        '1',
+        '-vsync',
+        'vfr',
+        '-q:v',
+        '4',
+        '-f',
+        'image2',
+        output,
+    ]
+}
+
+/**
+ * 生成视频某一时间点的预览帧，命中缓存时直接复用。
+ *
+ * 同一 `哈希+宽度+档位` 的并发请求共用一个 Promise，进程内最多同时跑两个 ffmpeg；
+ * 抽帧失败只影响本次请求，不会让引擎崩溃。
+ *
+ * @param request 抽帧请求
+ * @returns 缓存文件绝对路径
+ * @throws {AppError} 源文件不存在或抽帧失败时抛出
+ */
+export async function renderVideoFrame(request: VideoFrameRequest): Promise<string> {
+    if (!existsSync(request.sourcePath)) {
+        throw new AppError('NOT_FOUND', '视频文件不存在')
+    }
+    const info = statSync(request.sourcePath)
+    const contentHash =
+        request.sha256 && request.sha256.length > 0
+            ? request.sha256
+            : createHash('sha256')
+                  .update(`${request.sourcePath}:${String(info.size)}:${String(info.mtimeMs)}`)
+                  .digest('hex')
+    const bucket = bucketFrameTime(
+        request.durationMs > 0
+            ? Math.min(request.timeMs, request.durationMs)
+            : Math.max(0, request.timeMs),
+    )
+    const target = videoFrameCachePath(request.dataDir, contentHash, request.width, bucket)
+    const key = `${contentHash}-${String(request.width)}-${String(bucket)}`
+    const cached = inFlight.get(key)
+    if (cached) {
+        return cached
+    }
+    if (existsSync(target)) {
+        return target
+    }
+    const task = produce(request, bucket, target).finally(() => {
+        inFlight.delete(key)
+    })
+    inFlight.set(key, task)
+    return task
+}
+
+/**
+ * 真正执行抽帧并落盘。
+ *
+ * @param request 抽帧请求
+ * @param bucket 对齐后的时间点
+ * @param target 目标缓存路径
+ * @returns 目标缓存路径
+ * @throws {AppError} 两次尝试都失败时抛出 `UNAVAILABLE`
+ */
+async function produce(
+    request: VideoFrameRequest,
+    bucket: number,
+    target: string,
+): Promise<string> {
+    await mkdir(join(request.dataDir, 'cache', FRAME_CACHE_DIR), { recursive: true })
+    const temporary = `${target}.${randomBytes(4).toString('hex')}.tmp.jpg`
+    const ffmpegPath = request.ffmpegPath ?? resolveFfmpegPath()
+    const run: FrameRunner = request.runFfmpeg ?? ((args) => runDefault(args, ffmpegPath))
+    const seconds = bucket / 1000
+    const releaseSlot = await acquire()
+    try {
+        try {
+            await run(seekArgs(request, seconds, temporary))
+        } catch {
+            await rm(temporary, { force: true })
+            try {
+                await run(selectArgs(request, seconds, temporary))
+            } catch (error) {
+                await rm(temporary, { force: true })
+                throw new AppError(
+                    'UNAVAILABLE',
+                    error instanceof Error && error.message
+                        ? `抽帧失败：${error.message}`
+                        : '抽帧失败',
+                )
+            }
+        }
+        if (!existsSync(temporary)) {
+            throw new AppError('UNAVAILABLE', '抽帧失败：ffmpeg 未输出文件')
+        }
+        await rename(temporary, target)
+        return target
+    } finally {
+        releaseSlot()
+    }
+}

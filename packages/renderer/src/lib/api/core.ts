@@ -1,0 +1,90 @@
+import type { PictureXApi, RequestEnvelope, RequestMethod } from '@picturex/contracts'
+import { describeIpcError } from '../ipc-error'
+
+/** 引擎请求失败。 */
+export class EngineRequestError extends Error {
+    /** 稳定错误码 */
+    readonly code: string
+
+    /**
+     * 创建请求错误。
+     * @param code 错误码
+     * @param message 错误说明
+     */
+    constructor(code: string, message: string) {
+        super(message)
+        this.name = 'EngineRequestError'
+        this.code = code
+    }
+}
+
+/**
+ * 把可能来自 Vue 响应式代理的请求体转换为可结构化克隆的纯对象。
+ *
+ * 引擎请求走 IPC，Proxy 无法被 structuredClone；JSON 序列化同时能去掉 undefined 与
+ * 响应式包装，契约里的请求体本来也只是 JSON 数据。
+ *
+ * @param body 原始请求体
+ * @returns 纯 JSON 副本；没有请求体时返回 undefined
+ */
+function toCloneableBody(body: unknown): unknown {
+    if (body === undefined) {
+        return undefined
+    }
+    try {
+        return JSON.parse(JSON.stringify(body)) as unknown
+    } catch {
+        return body
+    }
+}
+
+/**
+ * 构造请求信封。
+ * @param method 方法
+ * @param path 路径
+ * @param options 查询与请求体
+ * @returns 请求信封
+ */
+export function createRequest(
+    method: RequestMethod,
+    path: string,
+    options: { query?: Record<string, string>; body?: unknown } = {},
+): RequestEnvelope {
+    return {
+        id: crypto.randomUUID(),
+        method,
+        path,
+        params: {},
+        query: options.query ?? {},
+        body: toCloneableBody(options.body),
+    }
+}
+
+/**
+ * 发送请求并解包数据。
+ * @typeParam T 数据类型
+ * @param envelope 请求信封
+ * @returns 响应数据
+ * @throws {EngineRequestError} 引擎返回失败信封时抛出
+ */
+export async function requestData<T>(envelope: RequestEnvelope): Promise<T> {
+    // preload 尚未注入时（启动早期或进程重启中）直接给出稳定错误码，避免抛 TypeError。
+    // 取 window 而不是 globalThis：渲染层桥接挂在 window 上，单测也按 window 打桩。
+    const bridge =
+        typeof window === 'undefined' ? undefined : (window as { picturex?: PictureXApi }).picturex
+    if (!bridge) {
+        throw new EngineRequestError('UNAVAILABLE', '引擎接口尚未就绪')
+    }
+    let response: Awaited<ReturnType<typeof bridge.engine.invoke<T>>>
+    try {
+        response = await bridge.engine.invoke<T>(envelope)
+    } catch (caught) {
+        // 端口丢失、超时等传输层异常统一收敛成 EngineRequestError，调用方只需处理一种错误类型。
+        const message = describeIpcError(caught, String(caught))
+        throw new EngineRequestError('IPC_FAILED', message)
+    }
+    if (!response.ok) {
+        throw new EngineRequestError(response.error.code, response.error.message)
+    }
+    return response.data
+}

@@ -1,0 +1,51 @@
+# 依赖
+node_modules/
+
+# AI 协作文档只保留本地，不进入版本库
+AGENTS.md
+.agents/
+
+# 开发期产物与数据
+.dev/
+
+# 本地 npm 镜像配置（含 Electron 二进制镜像）
+.npmrc
+
+# 构建产物与类型缓存
+dist/
+release/
+apps/*/dist/
+docs/.vitepress/dist/
+.vitepress/cache/
+.vitepress/.temp/
+*.tsbuildinfo
+
+# 日志与临时文件
+*.log
+*.tmp
+.tmp/
+.cache/
+.screenshots/
+
+# 宿主落盘的输入图片缓存（本地工具目录，不入库）
+.qoder-input-images/
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+*.jwk
+*.pem
+*.key
+
+# 数据库文件（开发数据放 .dev/data）
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# 系统文件
+.DS_Store
+Thumbs.db
+

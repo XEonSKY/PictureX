@@ -1,0 +1,10 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "outDir": "../../dist/types/plugin-sdk",
+        "rootDir": "."
+    },
+    "include": ["src/**/*.ts"],
+    "references": [{ "path": "../contracts" }, { "path": "../plugin-api" }, { "path": "../app-ui" }]
+}

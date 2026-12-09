@@ -1,0 +1,42 @@
+/** 更新通道：正式版 latest，预发行版 pre。 */
+export type UpdateChannel = 'latest' | 'pre'
+
+/** 更新阶段。 */
+export type UpdatePhase =
+    'idle' | 'checking' | 'downloading' | 'ready' | 'up-to-date' | 'error' | 'unsupported'
+
+/** 渲染层展示的更新状态。 */
+export interface UpdateStatus {
+    /** 当前阶段。 */
+    phase: UpdatePhase
+    /** 当前应用版本。 */
+    currentVersion: string
+    /** 更新通道。 */
+    channel: UpdateChannel
+    /** 当前环境是否支持检查更新（仅安装版）。 */
+    supported: boolean
+    /** 检查到或下载中的版本。 */
+    version: string | null
+    /** 下载进度 0–100，未知为 null。 */
+    percent: number | null
+    /** 最近一次检查时间，ISO 字符串。 */
+    checkedAt: string | null
+    /** 最近一次错误信息。 */
+    error: string | null
+}
+
+/** preload 暴露的更新 API。 */
+export interface PictureXUpdateApi {
+    /** 读取当前更新状态。 */
+    getStatus(): Promise<UpdateStatus>
+    /** 主动检查更新，返回检查后的状态。 */
+    check(): Promise<UpdateStatus>
+    /** 安装已下载的更新；未就绪时返回 false。 */
+    install(): Promise<boolean>
+    /**
+     * 订阅更新状态变化。
+     * @param listener 状态变化回调
+     * @returns 取消订阅函数
+     */
+    onStatus(listener: (status: UpdateStatus) => void): () => void
+}

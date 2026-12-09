@@ -1,0 +1,141 @@
+import type { AppDatabase } from '@picturex/core/db'
+import type { PixivIllustDetail } from './client'
+
+/**
+ * 把作品详情里的作者资料（昵称、头像）写入资料缓存。
+ *
+ * 作品同步只补昵称与头像，**不写** `fetched_at`：该列表示「资料是否已完整补全过」，
+ * 若被作品同步写成非 0，在线 tab 会误判作者资料已补齐而不再请求 `/v1/user/detail`。
+ * 头像为空时不覆盖已有值，避免列表响应缺少头像把补全过的头像抹掉。
+ *
+ * @param database 应用数据库
+ * @param detail 插画详情
+ * @returns 无
+ * @throws {Error} 数据库写入失败时抛出
+ */
+export function touchAuthorFromIllust(database: AppDatabase, detail: PixivIllustDetail): void {
+    const userId = detail.userId
+    if (userId === null || userId.length === 0) {
+        // 没有上游作者 ID 时无法在资料表里定位（历史数据只有昵称），交给作者列表的本地键聚合。
+        return
+    }
+    database
+        .prepare(
+            `INSERT INTO pixiv_authors (user_id, user_name, avatar_url, fetched_at)
+             VALUES (?, ?, ?, 0)
+             ON CONFLICT(user_id) DO UPDATE SET
+                user_name = CASE
+                    WHEN excluded.user_name <> '' THEN excluded.user_name
+                    ELSE pixiv_authors.user_name
+                END,
+                avatar_url = CASE
+                    WHEN excluded.avatar_url IS NOT NULL AND excluded.avatar_url <> ''
+                        THEN excluded.avatar_url
+                    ELSE pixiv_authors.avatar_url
+                END`,
+        )
+        .run(userId, detail.userName, detail.authorAvatarUrl ?? null)
+}
+
+/**
+ * 把插画详情写入本地作品缓存。
+ *
+ * 批量下载与相册同步共用同一份 UPSERT，避免两处字段口径漂移。
+ * 写入后顺带刷新作者昵称与头像（见 {@link touchAuthorFromIllust}）。
+ *
+ * @param database 应用数据库
+ * @param detail 插画详情
+ * @param fetchedAt 抓取时间戳（毫秒）
+ * @returns 无
+ * @throws {Error} 数据库写入失败时抛出
+ */
+export function upsertPixivWork(
+    database: AppDatabase,
+    detail: PixivIllustDetail,
+    fetchedAt: number,
+): void {
+    database
+        .prepare(
+            `INSERT INTO pixiv_illusts (
+                id, title, user_name, user_id, page_count, thumb_url, tags_json,
+                translated_tags_json, page_urls_json, is_ugoira, fetched_at, status, updated_at,
+                illust_type, create_date, width, height, x_restrict, sanity_level,
+                stats_json, description, series_id, series_title, series_order
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                user_name = excluded.user_name,
+                user_id = excluded.user_id,
+                page_count = excluded.page_count,
+                thumb_url = excluded.thumb_url,
+                tags_json = excluded.tags_json,
+                translated_tags_json = excluded.translated_tags_json,
+                page_urls_json = excluded.page_urls_json,
+                is_ugoira = excluded.is_ugoira,
+                fetched_at = excluded.fetched_at,
+                status = 'ok',
+                updated_at = excluded.updated_at,
+                illust_type = excluded.illust_type,
+                create_date = excluded.create_date,
+                width = excluded.width,
+                height = excluded.height,
+                x_restrict = excluded.x_restrict,
+                sanity_level = excluded.sanity_level,
+                stats_json = excluded.stats_json,
+                description = excluded.description,
+                series_id = excluded.series_id,
+                series_title = excluded.series_title,
+                series_order = excluded.series_order`,
+        )
+        .run(
+            detail.id,
+            detail.title,
+            detail.userName,
+            detail.userId,
+            detail.pageCount,
+            detail.thumbUrl,
+            JSON.stringify([...detail.tags]),
+            JSON.stringify([...detail.translatedTags]),
+            JSON.stringify([...detail.urls]),
+            detail.isUgoira ? 1 : 0,
+            fetchedAt,
+            fetchedAt,
+            detail.illustType ?? 'illust',
+            detail.createDate ?? null,
+            detail.width ?? null,
+            detail.height ?? null,
+            detail.xRestrict ?? 0,
+            detail.sanityLevel ?? 1,
+            JSON.stringify(detail.stats ?? { views: 0, bookmarks: 0, comments: 0 }),
+            detail.description ?? '',
+            detail.series?.id ?? null,
+            detail.series?.title ?? null,
+            detail.series?.order ?? null,
+        )
+    touchAuthorFromIllust(database, detail)
+}
+
+/**
+ * 解析给新下载分P 使用的本机设备 ID。
+ *
+ * 引擎在任务入口已注入设备 ID；单元测试或直接调用时退回相册内已有资产的来源设备，
+ * 保证新资产仍能生成稳定的全局 ID。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param explicit 调用方显式传入的设备 ID
+ * @returns 8 位设备 ID
+ */
+export function resolveDeviceId(
+    database: AppDatabase,
+    albumId: string,
+    explicit: string | undefined,
+): string {
+    if (explicit !== undefined && explicit.length > 0) {
+        return explicit
+    }
+    const row = database
+        .prepare('SELECT origin_device FROM assets WHERE album_id = ? ORDER BY seq ASC LIMIT 1')
+        .get(albumId) as { origin_device: string } | undefined
+    return row?.origin_device ?? '00000000'
+}

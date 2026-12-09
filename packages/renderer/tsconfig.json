@@ -1,0 +1,14 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "rootDir": "src",
+        "lib": ["ES2023", "DOM", "DOM.Iterable"],
+        "outDir": "../../dist/out/types/renderer",
+        "emitDeclarationOnly": true,
+        "tsBuildInfoFile": "../../dist/out/types/renderer/.tsbuildinfo"
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["src/**/*.test.ts"],
+    "references": [{ "path": "../contracts" }, { "path": "../plugin-api" }, { "path": "../app-ui" }]
+}

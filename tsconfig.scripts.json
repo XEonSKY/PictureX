@@ -1,0 +1,18 @@
+{
+    "extends": "./tsconfig.base.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "composite": false,
+        "allowImportingTsExtensions": true,
+        "lib": ["ES2023", "DOM", "DOM.Iterable"],
+        "types": ["node"],
+        "paths": {
+            "@picturex/contracts": ["./packages/contracts/src/index.ts"],
+            "@picturex/contracts/*": ["./packages/contracts/src/*"],
+            "@picturex/engine": ["./packages/engine/src/index.ts"],
+            "@xeonsky/app-ui": ["./packages/app-ui/src/index.ts"],
+            "electron": ["./apps/desktop/node_modules/electron/electron.d.ts"]
+        }
+    },
+    "include": ["scripts/**/*.ts", "vitest.config.ts"]
+}

@@ -1,0 +1,610 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { PixivClient } from '../../src/backend/client.ts'
+import {
+    clearPixivCredentials,
+    exchangeRefreshToken,
+    readPixivCredentials,
+    savePixivCredentials,
+} from '../../src/backend/credentials.ts'
+import { readPixivStatus } from '../../src/backend/status.ts'
+import { pixivCredentialsFile } from '../../src/backend/paths.ts'
+
+const detailPayload = {
+    illust: {
+        id: '123456',
+        title: '海边',
+        user: { name: '画师' },
+        page_count: 2,
+        meta_pages: [
+            { image_urls: { original: 'https://img/1.jpg' } },
+            { image_urls: { original: 'https://img/2.jpg' } },
+        ],
+        tags: [{ name: '風景', translated_name: '风景' }, { name: '海' }],
+    },
+}
+
+/**
+ * 创建响应。
+ *
+ * @param body 响应体
+ * @param status 状态码
+ * @returns 响应
+ */
+function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+    })
+}
+
+describe('Pixiv 客户端', () => {
+    it('解析插画详情', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () => jsonResponse(detailPayload)) as typeof fetch,
+        })
+        const detail = await client.illustDetail('123456')
+        expect(detail).toMatchObject({
+            id: '123456',
+            title: '海边',
+            userName: '画师',
+            pageCount: 2,
+            urls: ['https://img/1.jpg', 'https://img/2.jpg'],
+            tags: ['風景', '海'],
+            translatedTags: ['风景'],
+        })
+    })
+
+    it('200 但响应体缺少作品数据时按可重试的 UNAVAILABLE 处理', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () => jsonResponse({ error: true })) as typeof fetch,
+        })
+        await expect(client.illustDetail('123456')).rejects.toMatchObject({
+            code: 'UNAVAILABLE',
+        })
+    })
+
+    it('响应体不是 JSON 时同样按 UNAVAILABLE 处理', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                new Response('<html>blocked</html>', { status: 200 })) as unknown as typeof fetch,
+        })
+        await expect(client.illustDetail('123456')).rejects.toMatchObject({
+            code: 'UNAVAILABLE',
+        })
+    })
+
+    it('429 后按退避重试成功', async () => {
+        let calls = 0
+        const sleeps: number[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () => {
+                calls += 1
+                if (calls === 1) {
+                    return new Response('', { status: 429, headers: { 'retry-after': '1' } })
+                }
+                return jsonResponse(detailPayload)
+            }) as typeof fetch,
+            sleep: async (ms) => {
+                sleeps.push(ms)
+            },
+        })
+
+        const detail = await client.illustDetail('123456')
+        expect(calls).toBe(2)
+        expect(detail.id).toBe('123456')
+        // 触发 429 后自适应间隔抬到 2000ms，等待取冷却与自适应间隔的较大者。
+        expect(sleeps).toHaveLength(1)
+        expect(sleeps[0]).toBeGreaterThanOrEqual(1_900)
+        expect(sleeps[0]).toBeLessThanOrEqual(2_100)
+    })
+
+    it('关注走 /v1/user/follow/add 并带 restrict，取关走 delete', async () => {
+        const requests: { url: string; body: string }[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+                requests.push({ url: String(input), body: String(init?.body ?? '') })
+                return jsonResponse({ is_followed: true })
+            }) as typeof fetch,
+        })
+
+        await expect(client.followUser('77', true)).resolves.toEqual({ following: true })
+        expect(requests[0]?.url).toContain('/v1/user/follow/add')
+        expect(requests[0]?.body).toContain('user_id=77')
+        expect(requests[0]?.body).toContain('restrict=public')
+
+        await expect(client.followUser('77', false)).resolves.toEqual({ following: true })
+        expect(requests[1]?.url).toContain('/v1/user/follow/delete')
+        expect(requests[1]?.body).toBe('user_id=77')
+    })
+
+    it('作者详情缺少 is_followed 时关注状态记为未知', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                jsonResponse({ user: { id: '77', name: '画师' } })) as typeof fetch,
+        })
+        const detail = await client.userDetail('77')
+        expect(detail.following).toBeNull()
+    })
+
+    it('鉴权失效与作品删除返回明确错误', async () => {
+        const unauthorized = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () => new Response('', { status: 401 })) as typeof fetch,
+        })
+        await expect(unauthorized.illustDetail('1')).rejects.toThrow('登录已失效')
+
+        const missing = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch,
+        })
+        await expect(missing.illustDetail('1')).rejects.toThrow('不存在')
+    })
+
+    it('重试耗尽后抛出', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            maxRetries: 1,
+            fetchImpl: (async () => new Response('', { status: 503 })) as typeof fetch,
+            sleep: async () => undefined,
+        })
+        await expect(client.illustDetail('1')).rejects.toThrow('HTTP 503')
+    })
+
+    it('请求头包含客户端时间与哈希', async () => {
+        let headers: Record<string, string> = {}
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            now: () => 1_700_000_000_000,
+            fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+                headers = (init?.headers ?? {}) as Record<string, string>
+                return jsonResponse(detailPayload)
+            }) as typeof fetch,
+        })
+
+        await client.illustDetail('123456')
+        expect(headers['X-Client-Time']).toBe('2023-11-14T22:13:20+00:00')
+        expect(headers['X-Client-Hash']).toMatch(/^[0-9a-f]{32}$/)
+        expect(headers['App-Version']).toBeTruthy()
+        expect(headers['App-OS']).toBe('android')
+        expect(headers.authorization).toBe('Bearer token')
+    })
+
+    it('401 时用续期令牌重放一次', async () => {
+        const tokens: string[] = []
+        let calls = 0
+        const client = new PixivClient({
+            accessToken: 'old-token',
+            minIntervalMs: 0,
+            onUnauthorized: async () => 'new-token',
+            fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+                calls += 1
+                const auth = (init?.headers as Record<string, string> | undefined)?.authorization
+                tokens.push(auth ?? '')
+                if (calls === 1) {
+                    return new Response('', { status: 401 })
+                }
+                return jsonResponse(detailPayload)
+            }) as typeof fetch,
+        })
+
+        const detail = await client.illustDetail('123456')
+        expect(calls).toBe(2)
+        expect(tokens).toEqual(['Bearer old-token', 'Bearer new-token'])
+        expect(detail.id).toBe('123456')
+    })
+
+    it('收藏读写命中官方端点', async () => {
+        const calls: { url: string; method: string; body?: string }[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+                calls.push({
+                    url: String(input),
+                    method: init?.method ?? 'GET',
+                    body: typeof init?.body === 'string' ? init.body : undefined,
+                })
+                if (String(input).includes('/bookmark/detail')) {
+                    return jsonResponse({
+                        bookmark_detail: { bookmarked: true, restrict: 'private' },
+                    })
+                }
+                return jsonResponse({})
+            }) as typeof fetch,
+        })
+
+        await expect(client.bookmarkState('123456')).resolves.toEqual({
+            bookmarked: true,
+            restrict: 'private',
+        })
+        await client.setBookmark('123456', true, 'public')
+        await client.setBookmark('123456', false)
+
+        expect(calls[0]?.url).toContain('/v2/illust/bookmark/detail')
+        expect(calls[1]?.url).toContain('/v2/illust/bookmark/add')
+        expect(calls[1]?.method).toBe('POST')
+        expect(calls[1]?.body).toBe('illust_id=123456&restrict=public')
+        expect(calls[2]?.url).toContain('/v1/illust/bookmark/delete')
+        expect(calls[2]?.body).toBe('illust_id=123456')
+    })
+
+    it('在线推荐流命中三个官方端点并解析列表', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            userId: '42',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                urls.push(url)
+                // 推荐与榜单带 next_url（有下一页），最新不带（不翻页）。
+                return jsonResponse({
+                    illusts: [detailPayload.illust],
+                    ...(url.includes('/v1/illust/new') ? {} : { next_url: 'https://next' }),
+                })
+            }) as typeof fetch,
+        })
+
+        const recommended = await client.illustRecommended(0, 20)
+        expect(urls[0]).toContain('/v1/illust/recommended?')
+        expect(urls[0]).toContain('filter=for_android')
+        expect(urls[0]).toContain('include_ranking_illusts=false')
+        expect(urls[0]).toContain('user_id=42')
+        expect(urls[0]).toContain('offset=0')
+        expect(urls[0]).toContain('limit=20')
+        expect(recommended.illusts.map((illust) => illust.id)).toEqual(['123456'])
+        expect(recommended.nextOffset).toBe(20)
+
+        const ranking = await client.illustRanking(30, 10)
+        expect(urls[1]).toContain('/v1/illust/ranking?')
+        expect(urls[1]).toContain('mode=day')
+        expect(urls[1]).toContain('filter=for_android')
+        expect(urls[1]).toContain('offset=30')
+        expect(ranking.nextOffset).toBe(40)
+
+        const latest = await client.illustNew(0, 30)
+        expect(urls[2]).toContain('/v1/illust/new?')
+        expect(urls[2]).toContain('content_type=illust')
+        expect(latest.illusts).toHaveLength(1)
+        // 没有 next_url 就不翻页。
+        expect(latest.nextOffset).toBeNull()
+    })
+
+    it('相关作品命中 /v2/illust/related 并按 next_url 翻页', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                urls.push(String(input))
+                return jsonResponse({ illusts: [detailPayload.illust], next_url: 'https://next' })
+            }) as typeof fetch,
+        })
+
+        const page = await client.relatedIllusts('123456', 0, 12)
+        expect(urls[0]).toContain('/v2/illust/related?')
+        expect(urls[0]).toContain('illust_id=123456')
+        expect(urls[0]).toContain('filter=for_android')
+        expect(urls[0]).toContain('limit=12')
+        expect(page.illusts.map((illust) => illust.id)).toEqual(['123456'])
+        expect(page.nextOffset).toBe(12)
+    })
+
+    it('搜索联想去重截断，热门标签带译名', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                urls.push(url)
+                if (url.includes('/v2/search/autocomplete')) {
+                    return jsonResponse({
+                        search_auto_complete_keywords: [' 猫 ', '猫', '', '猫耳', 'ネコ'],
+                    })
+                }
+                return jsonResponse({
+                    trend_tags: [
+                        { tag: '風景', translated_name: '风景' },
+                        { tag: '   ' },
+                        { tag: '猫' },
+                    ],
+                })
+            }) as typeof fetch,
+        })
+
+        const words = await client.searchAutocomplete('猫')
+        expect(urls[0]).toContain('/v2/search/autocomplete?')
+        expect(urls[0]).toContain('merge_plain_keyword_results=true')
+        expect(words).toEqual(['猫', '猫耳', 'ネコ'])
+
+        const tags = await client.trendingTags()
+        expect(urls[1]).toContain('/v1/trending-tags/illust?')
+        expect(urls[1]).toContain('filter=for_android')
+        expect(tags).toEqual([
+            { tag: '風景', translatedName: '风景' },
+            { tag: '猫', translatedName: '' },
+        ])
+    })
+
+    it('评论、推荐画师、特辑与收藏标签解析上游结构', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+                const url = String(input)
+                urls.push(url)
+                if (url.includes('/v3/illust/comments')) {
+                    return jsonResponse({
+                        comments: [
+                            {
+                                id: 11,
+                                comment: '很好',
+                                user: {
+                                    id: '9',
+                                    name: '评论者',
+                                    profile_image_urls: { px_170x170: 'https://a' },
+                                },
+                                created_at: '2026-01-01T00:00:00+09:00',
+                                has_replies: true,
+                            },
+                        ],
+                        next_url: 'https://next',
+                    })
+                }
+                if (url.includes('/v1/illust/comment/add')) {
+                    expect(init?.method).toBe('POST')
+                    return jsonResponse({ comment: { id: 12, created_at: '2026-01-02' } })
+                }
+                if (url.includes('/v1/user/recommended')) {
+                    return jsonResponse({
+                        users: [
+                            {
+                                id: '7',
+                                name: '画师',
+                                account: 'p',
+                                profile_image_urls: { px_170x170: 'https://b' },
+                                is_followed: true,
+                            },
+                        ],
+                        next_url: 'https://next',
+                    })
+                }
+                if (url.includes('/v1/user/bookmark-tags/illust')) {
+                    return jsonResponse({ bookmark_tags: [{ name: '風景', count: 3 }] })
+                }
+                return jsonResponse({
+                    spotlight_articles: [
+                        {
+                            id: 3,
+                            title: '特辑',
+                            thumbnail: 'https://t',
+                            article_url: 'https://article',
+                            publish_date: '2026-01-01',
+                        },
+                    ],
+                    next_url: 'https://next',
+                })
+            }) as typeof fetch,
+        })
+
+        const comments = await client.comments('123', 0, 10)
+        expect(urls[0]).toContain('/v3/illust/comments?')
+        expect(comments.comments[0]).toMatchObject({
+            id: '11',
+            content: '很好',
+            userId: '9',
+            userName: '评论者',
+            hasReplies: true,
+        })
+        expect(comments.nextOffset).toBe(10)
+
+        const added = await client.addComment('123', '新评论')
+        expect(added).toEqual({ id: '12', created: '2026-01-02' })
+
+        const users = await client.usersRecommended(0, 5)
+        expect(users.users[0]).toMatchObject({
+            userId: '7',
+            userName: '画师',
+            following: true,
+        })
+        expect(users.nextOffset).toBe(5)
+
+        const tags = await client.bookmarkTags()
+        expect(tags).toEqual([{ name: '風景', count: 3 }])
+
+        const spots = await client.spotlight()
+        expect(spots.items[0]).toMatchObject({
+            id: '3',
+            title: '特辑',
+            articleUrl: 'https://article',
+        })
+    })
+
+    it('未绑定用户 ID 时推荐请求不带 user_id', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                urls.push(String(input))
+                return jsonResponse({ illusts: [] })
+            }) as typeof fetch,
+        })
+
+        await client.illustRecommended()
+        expect(urls[0]).not.toContain('user_id=')
+    })
+})
+
+describe('Pixiv 凭据', () => {
+    let dataDir: string | undefined
+
+    afterEach(() => {
+        if (dataDir) {
+            rmSync(dataDir, { recursive: true, force: true })
+            dataDir = undefined
+        }
+    })
+
+    it('交换刷新令牌并保存状态', async () => {
+        const credentials = await exchangeRefreshToken('refresh-token', (async () =>
+            jsonResponse({
+                response: {
+                    access_token: 'access-token',
+                    refresh_token: 'new-refresh-token',
+                    expires_in: 3600,
+                },
+            })) as typeof fetch)
+        expect(credentials).toMatchObject({
+            accessToken: 'access-token',
+            refreshToken: 'new-refresh-token',
+            lastSyncAt: null,
+        })
+
+        dataDir = mkdtempSync(join(tmpdir(), 'picturex-pixiv-'))
+        savePixivCredentials(dataDir, credentials)
+        expect(readPixivCredentials(dataDir)).toMatchObject({
+            accessToken: 'access-token',
+            refreshToken: 'new-refresh-token',
+        })
+        expect(readPixivStatus(dataDir).configured).toBe(true)
+
+        clearPixivCredentials(dataDir)
+        expect(readPixivCredentials(dataDir)).toBeNull()
+        expect(readPixivStatus(dataDir).configured).toBe(false)
+    })
+
+    it('系统安全存储不可用时令牌写进独立的明文文件', () => {
+        dataDir = mkdtempSync(join(tmpdir(), 'picturex-pixiv-'))
+        const previous = process.env['PX_CREDENTIAL_KEY']
+        delete process.env['PX_CREDENTIAL_KEY']
+        try {
+            savePixivCredentials(dataDir, {
+                refreshToken: 'refresh-token',
+                accessToken: 'access-token',
+                accessTokenExpiresAt: Date.now() + 3600_000,
+                lastSyncAt: null,
+            })
+
+            const path = pixivCredentialsFile(dataDir)
+            expect(existsSync(path)).toBe(true)
+            expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
+                refreshToken: 'refresh-token',
+            })
+            expect(readPixivCredentials(dataDir)).toMatchObject({ refreshToken: 'refresh-token' })
+            expect(readPixivStatus(dataDir).credentialStorage).toBe('plaintext')
+
+            clearPixivCredentials(dataDir)
+            expect(readPixivCredentials(dataDir)).toBeNull()
+        } finally {
+            if (previous !== undefined) {
+                process.env['PX_CREDENTIAL_KEY'] = previous
+            }
+        }
+    })
+
+    it('有系统密钥时写密文，磁盘上不出现令牌', () => {
+        dataDir = mkdtempSync(join(tmpdir(), 'picturex-pixiv-'))
+        const previous = process.env['PX_CREDENTIAL_KEY']
+        process.env['PX_CREDENTIAL_KEY'] = Buffer.alloc(32, 7).toString('base64')
+        try {
+            savePixivCredentials(dataDir, {
+                refreshToken: 'refresh-token',
+                accessToken: 'access-token',
+                accessTokenExpiresAt: Date.now() + 3600_000,
+                lastSyncAt: null,
+            })
+
+            const raw = readFileSync(pixivCredentialsFile(dataDir), 'utf8')
+            expect(raw).toContain('"v": 2')
+            expect(raw).not.toContain('refresh-token')
+            expect(readPixivCredentials(dataDir)?.refreshToken).toBe('refresh-token')
+            expect(readPixivStatus(dataDir).credentialStorage).toBe('encrypted')
+        } finally {
+            if (previous === undefined) {
+                delete process.env['PX_CREDENTIAL_KEY']
+            } else {
+                process.env['PX_CREDENTIAL_KEY'] = previous
+            }
+        }
+    })
+
+    it('无效刷新令牌返回 BAD_REQUEST', async () => {
+        await expect(
+            exchangeRefreshToken(
+                'bad-token',
+                (async () => new Response('', { status: 400 })) as typeof fetch,
+            ),
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    })
+
+    it('解析账号信息并携带客户端请求头', async () => {
+        let headers: Record<string, string> = {}
+        let body = ''
+        const credentials = await exchangeRefreshToken(
+            'refresh-token',
+            (async (_input: string | URL | Request, init?: RequestInit) => {
+                headers = (init?.headers ?? {}) as Record<string, string>
+                body = typeof init?.body === 'string' ? init.body : ''
+                return jsonResponse({
+                    response: {
+                        access_token: 'access-token',
+                        refresh_token: 'new-refresh-token',
+                        expires_in: 3600,
+                        user: { id: '42', name: '画师' },
+                    },
+                })
+            }) as typeof fetch,
+            1_700_000_000_000,
+        )
+
+        expect(credentials.userId).toBe('42')
+        expect(credentials.userName).toBe('画师')
+        expect(credentials.accessTokenExpiresAt).toBe(1_700_000_000_000 + 3600_000)
+        expect(headers['X-Client-Hash']).toMatch(/^[0-9a-f]{32}$/)
+        expect(headers['App-OS-Version']).toBeTruthy()
+        expect(body).toContain('include_policy=true')
+        expect(body).toContain('grant_type=refresh_token')
+    })
+
+    it('数字型 user.id 也会落成作者 ID', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                jsonResponse({
+                    illust: {
+                        id: '98765',
+                        title: '作品',
+                        user: { id: 1234567, name: '画师' },
+                        page_count: 1,
+                        image_urls: { original: 'https://img/1.jpg' },
+                        tags: [],
+                    },
+                })) as typeof fetch,
+        })
+        const detail = await client.illustDetail('98765')
+        expect(detail.userId).toBe('1234567')
+    })
+})

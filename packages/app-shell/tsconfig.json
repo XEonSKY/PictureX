@@ -1,0 +1,14 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "rootDir": "src",
+        "lib": ["ES2023", "DOM", "DOM.Iterable"],
+        "outDir": "../../dist/out/types/app-shell",
+        "emitDeclarationOnly": true,
+        "tsBuildInfoFile": "../../dist/out/types/app-shell/.tsbuildinfo"
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["src/**/*.test.ts"],
+    "references": [{ "path": "../app-ui" }]
+}

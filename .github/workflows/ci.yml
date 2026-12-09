@@ -1,0 +1,56 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    verify:
+        name: verify
+        runs-on: ubuntu-latest
+        timeout-minutes: 35
+        env:
+            ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: '26'
+
+            - name: Install
+              run: bun install --frozen-lockfile
+
+            # format / 死代码 / lint / 类型 / Web 构建 / 测试一次跑完。
+            - name: Verify
+              run: bun run verify
+
+            - name: Build desktop
+              run: bun run build
+
+            - name: Upload renderer bundle
+              uses: actions/upload-artifact@v5
+              with:
+                  name: renderer-build
+                  path: dist/out/desktop/renderer
+                  retention-days: 7
+
+            - name: Upload web bundle
+              uses: actions/upload-artifact@v5
+              with:
+                  name: web-build
+                  path: dist/out/web
+                  retention-days: 7

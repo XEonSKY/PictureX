@@ -1,0 +1,138 @@
+import { ref, type Ref } from 'vue'
+import { describeIpcError } from './ipc-error'
+
+/** 一次异步读取的缓存状态。 */
+export interface Resource<T> {
+    /** 最近一次成功的数据；失效后仍保留旧值用于占位 */
+    data: Ref<T | null>
+    /** 是否正在读取 */
+    loading: Ref<boolean>
+    /** 最近一次错误 */
+    error: Ref<string | null>
+    /** 是否已有可用数据 */
+    loaded: () => boolean
+    /**
+     * 确保数据可用。
+     *
+     * 已有缓存且未要求强制刷新时直接返回；并发调用共享同一个请求。
+     *
+     * @param options force 强制重新读取
+     * @returns 数据；读取失败时为 null
+     */
+    ensure: (options?: { force?: boolean }) => Promise<T | null>
+    /** 标记失效，下一次 ensure 重新读取 */
+    invalidate: () => void
+}
+
+/** 资源注册表：按 key 复用与失效。 */
+const registry = new Map<string, Resource<unknown>>()
+
+/**
+ * 创建（或复用）一个缓存资源。
+ *
+ * 同一个 key 重复创建时返回同一个实例，避免多处分头缓存同一份数据。
+ *
+ * @param key 全局唯一的资源键，建议用 `domain.name`
+ * @param fetcher 实际读取函数
+ * @returns 缓存资源
+ */
+export function createResource<T>(key: string, fetcher: () => Promise<T>): Resource<T> {
+    const existing = registry.get(key)
+    if (existing) {
+        return existing as Resource<T>
+    }
+
+    const data = ref<T | null>(null) as Ref<T | null>
+    const loading = ref(false)
+    const error = ref<string | null>(null)
+    let loaded = false
+    let pending: Promise<T | null> | null = null
+    let generation = 0
+
+    const ensure = async (options: { force?: boolean } = {}): Promise<T | null> => {
+        if (loaded && options.force !== true) {
+            return data.value
+        }
+        if (pending) {
+            return pending
+        }
+        const current = generation
+        loading.value = true
+        error.value = null
+        /** 本次请求的句柄；只有它仍是 `pending` 时才允许在收尾时清空。 */
+        let self: Promise<T | null> | null = null
+        self = (async () => {
+            try {
+                const value = await fetcher()
+                // 读取期间被失效：结果已经过期，丢弃而不是覆盖新状态。
+                if (current !== generation) {
+                    return data.value
+                }
+                data.value = value
+                loaded = true
+                return value
+            } catch (caught) {
+                if (current === generation) {
+                    error.value = describeIpcError(caught, '') || null
+                }
+                return null
+            } finally {
+                if (current === generation) {
+                    loading.value = false
+                }
+                // 失效后可能已经发出了新请求，不能把它清掉，否则会重复请求或卡住 loading。
+                if (pending === self) {
+                    pending = null
+                }
+            }
+        })()
+        pending = self
+        return self
+    }
+
+    const invalidate = (): void => {
+        loaded = false
+        generation += 1
+        data.value = null
+        error.value = null
+        if (pending) {
+            pending = null
+            loading.value = false
+        }
+    }
+
+    const resource: Resource<T> = {
+        data,
+        loading,
+        error,
+        loaded: () => loaded,
+        ensure,
+        invalidate,
+    }
+    registry.set(key, resource as Resource<unknown>)
+    return resource
+}
+
+/**
+ * 失效单个资源。
+ *
+ * @param key 资源键
+ * @returns 无
+ */
+export function invalidateResource(key: string): void {
+    registry.get(key)?.invalidate()
+}
+
+/**
+ * 失效一组资源。
+ *
+ * @param prefix 资源键前缀，例如 `library.`
+ * @returns 无
+ */
+export function invalidateResources(prefix: string): void {
+    for (const [key, entry] of registry) {
+        if (key.startsWith(prefix)) {
+            entry.invalidate()
+        }
+    }
+}

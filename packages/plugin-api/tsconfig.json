@@ -1,0 +1,10 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "outDir": "../../dist/types/plugin-api",
+        "rootDir": "."
+    },
+    "include": ["src/**/*.ts"],
+    "references": [{ "path": "../contracts" }, { "path": "../core" }, { "path": "../runtime" }]
+}

@@ -1,0 +1,843 @@
+/* 应用内置字体，避免依赖系统是否安装 HarmonyOS Sans。 */
+@font-face {
+    font-family: 'HarmonyOS Sans SC';
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+    src: url('../assets/fonts/HarmonyOS_Sans_SC.woff2') format('woff2');
+}
+
+/* HMSymbol 图标字体，仅用于界面符号。 */
+@font-face {
+    font-family: 'HarmonyOS Symbol';
+    font-style: normal;
+    font-weight: 400;
+    font-display: block;
+    src: url('../assets/fonts/HMSymbol.woff2') format('woff2');
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+    height: 100%;
+}
+
+/* 页面内部各自滚动：外壳永不滚动，避免页面与内容区各出一条滚动条。 */
+html,
+body {
+    overflow: hidden;
+}
+
+body {
+    margin: 0;
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-1);
+    font-family: var(--px-font-family);
+    font-synthesis: none;
+    /* 中文字面已经紧凑，全局负字距会破坏小字号可读性，标题只做局部收紧。 */
+    letter-spacing: 0;
+    line-height: var(--px-line-height-normal);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+::selection {
+    background: color-mix(in srgb, var(--px-color-brand) 22%, transparent);
+}
+
+/* 全局禁用图像拖拽与选择；输入控件与显式标记区域恢复选择。 */
+img {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-user-drag: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable='true'],
+.px-selectable {
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+button {
+    font: inherit;
+}
+
+/* 页面节奏：所有页面的外边距与内容间距共用同一套断点。 */
+:root {
+    --px-page-gutter: var(--px-space-16);
+    --px-page-gap: var(--px-space-16);
+}
+
+@media (max-width: 599px) {
+    :root {
+        --px-page-gutter: var(--px-space-12);
+        --px-page-gap: var(--px-space-12);
+    }
+}
+
+@media (min-width: 840px) {
+    :root {
+        --px-page-gutter: var(--px-space-24);
+    }
+}
+
+@media (min-width: 1440px) {
+    :root {
+        --px-page-gutter: var(--px-space-32);
+    }
+}
+
+/* 固定页头（页头不随内容滚动）。 */
+.px-page-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--px-space-16);
+    padding: var(--px-page-gutter) var(--px-page-gutter) var(--px-space-8);
+}
+
+/* 页头左侧返回键等前导控件。 */
+.px-page-leading {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    align-self: center;
+}
+
+/* 滚动页内的页头（外边距由页面容器提供）。 */
+.px-page-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--px-space-16);
+}
+
+.px-page-titles {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    margin-inline-end: auto;
+    gap: var(--px-space-4);
+}
+
+.px-page-title {
+    margin: 0;
+    overflow: hidden;
+    font-size: var(--px-font-size-28);
+    font-weight: var(--px-font-weight-bold);
+    letter-spacing: var(--px-tracking-tight);
+    line-height: var(--px-line-height-tight);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.px-page-subtitle {
+    margin: 0;
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-14);
+    line-height: var(--px-line-height-normal);
+    text-wrap: pretty;
+}
+
+.px-page-actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-8);
+}
+
+/* 工具行内的按钮保持自身高度，避免被 flex 拉伸或压缩导致点击时高度跳动。 */
+.px-page-actions > *,
+.px-panel__header > *,
+.field__row > * {
+    flex-shrink: 0;
+}
+
+.ant-btn {
+    flex-shrink: 0;
+}
+
+/* 窄窗下页头动作区独占一行：标题与按钮不再挤在同一行。 */
+@media (max-width: 599px) {
+    .px-page-actions {
+        width: 100%;
+    }
+}
+
+/* 整页滚动的页面容器。 */
+.px-page-scroll {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    gap: var(--px-page-gap);
+    overflow-y: auto;
+    padding: var(--px-page-gutter);
+}
+
+/* 空状态占满剩余空间并居中，避免贴在页面顶部。 */
+.px-empty-fill {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    align-items: center;
+    justify-content: center;
+    padding: var(--px-space-40) var(--px-space-16);
+}
+
+/* 统一卡片表面：细描边 + 轻投影，代替旧的整块灰边。 */
+.px-panel {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-space-16);
+    padding: var(--px-space-16);
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-20);
+    background: var(--px-color-bg-1);
+}
+
+.px-panel__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--px-space-8);
+}
+
+.px-panel__title {
+    margin: 0;
+    font-size: var(--px-font-size-16);
+    font-weight: var(--px-font-weight-bold);
+    letter-spacing: var(--px-tracking-tight);
+    line-height: var(--px-line-height-tight);
+}
+
+@media (min-width: 840px) {
+    .px-page-title {
+        font-size: var(--px-font-size-28);
+    }
+
+    .px-panel {
+        padding: var(--px-space-24);
+    }
+}
+
+@media (max-width: 599px) {
+    .px-page-title {
+        font-size: var(--px-font-size-22);
+    }
+
+    .px-page-subtitle {
+        font-size: var(--px-font-size-12);
+    }
+}
+
+/*
+ * 主题、深浅色、主题色与高级视觉切换时的过渡。
+ *
+ * 平时不加过渡（常驻 transition 会拖慢滚动与图片解码），只在切换窗口期挂上。
+ * 遮罩 `.px-theme-scrim` 在切换前铺满窗口，把「新底色 + 旧文字」这一帧藏起来，
+ * 再随颜色过渡一起淡出，避免整屏闪一下白/黑。
+ */
+html.px-theme-transition,
+html.px-theme-transition *,
+html.px-theme-transition *::before,
+html.px-theme-transition *::after {
+    transition:
+        background-color 240ms var(--px-ease-standard),
+        background 240ms var(--px-ease-standard),
+        color 240ms var(--px-ease-standard),
+        border-color 240ms var(--px-ease-standard),
+        box-shadow 240ms var(--px-ease-standard),
+        -webkit-backdrop-filter 240ms var(--px-ease-standard),
+        backdrop-filter 240ms var(--px-ease-standard);
+}
+
+/* 切换遮罩：跟随目标底色，切换瞬间不产生明暗跳变。 */
+.px-theme-scrim {
+    position: fixed;
+    z-index: var(--px-z-toast);
+    inset: 0;
+    border-radius: var(--px-radius-8);
+    background: var(--px-theme-scrim-bg);
+    opacity: 1;
+    pointer-events: none;
+    transition: opacity 220ms var(--px-ease-standard);
+}
+
+.px-theme-scrim--fading {
+    opacity: 0;
+}
+
+/* 高级视觉窗口真透明：遮罩改用半透明底色，既不挡住系统材质，也能盖住换色那一帧。 */
+html[data-visuals='full'] .px-theme-scrim {
+    background: color-mix(in srgb, var(--px-theme-scrim-bg) 62%, transparent);
+}
+
+/*
+ * 材质切换遮罩：高级视觉开关时窗口会在「亚克力透明」与「不透明底色」之间换态。
+ * 换态那一帧渲染层已经换色、窗口还没合成完，直接切会整窗闪一下；
+ * 这里铺一层目标主题的纯色底（不依赖窗口材质），窗口属性改完后淡出。
+ */
+.px-visuals-curtain {
+    position: fixed;
+    z-index: var(--px-z-toast);
+    inset: 0;
+    background: var(--px-theme-scrim-bg);
+    opacity: 1;
+    pointer-events: none;
+    transition: opacity 220ms var(--px-ease-standard);
+}
+
+.px-visuals-curtain--fading {
+    opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .px-visuals-curtain {
+        display: none;
+    }
+}
+
+/*
+ * 高级视觉：窗口本身透明并由系统绘制材质，页面不得再铺底色，
+ * 否则会盖住亚克力/云母背景。性能模式仍用不透明底色。
+ */
+html[data-visuals='full'] body {
+    background: transparent;
+}
+
+/*
+ * 高级视觉：卡片与面板保持平面，不使用毛玻璃。
+ * 平面层级只用 1px 描边与明度差分层——顶部勾边属于光感材质，
+ * 只应出现在悬浮层；面板加勾边会在透底窗口上读成一条白线。
+ */
+html[data-visuals='full'] .px-panel {
+    border-color: var(--px-material-hairline);
+    /* 卡片只染一层薄色：再往上叠 90% 以上的白，窗口材质就彻底看不见了。 */
+    background: color-mix(in srgb, var(--px-color-bg-1) 68%, transparent);
+}
+
+/*
+ * 高级视觉下的交互浮层：对话框、抽屉、通知与气泡都用「薄底 + 模糊」，
+ * 让底层页面与窗口材质透上来；不能直接沿用 solid 档（0.92 白），
+ * 叠在同样偏白的卡片上就是一块实心白板。
+ */
+html[data-visuals='full'] .ant-modal-container,
+html[data-visuals='full'] .ant-modal-content,
+html[data-visuals='full'] .ant-drawer-container,
+html[data-visuals='full'] .ant-drawer-content,
+html[data-visuals='full'] .ant-notification-notice,
+html[data-visuals='full'] .ant-popover-container,
+html[data-visuals='full'] .ant-popover .ant-popover-inner {
+    background: color-mix(in srgb, var(--px-color-bg-1) 64%, transparent);
+    backdrop-filter: blur(var(--px-material-solid-blur)) saturate(var(--px-material-saturate));
+    -webkit-backdrop-filter: blur(var(--px-material-solid-blur))
+        saturate(var(--px-material-saturate));
+}
+
+html[data-visuals='full'] .ant-select-dropdown,
+html[data-visuals='full'] .ant-dropdown-menu,
+html[data-visuals='full'] .ant-message-notice-content {
+    background: color-mix(in srgb, var(--px-color-bg-1) 56%, transparent);
+}
+
+/*
+ * 遮罩不再用厚重黑纱：轻微压暗 + 背景模糊，关闭后仍看得见底层内容。
+ * 组件库在运行期注入的同名规则更靠后，这里用 固定压暗程度。
+ */
+body .ant-modal-mask,
+body .ant-drawer-mask {
+    background: color-mix(in srgb, var(--px-color-media-veil) 38%, transparent) !important;
+    backdrop-filter: blur(var(--px-material-scrim-blur));
+    -webkit-backdrop-filter: blur(var(--px-material-scrim-blur));
+}
+
+html[data-visuals='performance'] body .ant-modal-mask,
+html[data-visuals='performance'] body .ant-drawer-mask {
+    background: color-mix(in srgb, var(--px-color-media-veil) 56%, transparent) !important;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/*
+ * 高级视觉关闭后的性能模式：统一关闭毛玻璃与背景模糊，
+ * 避免在每个组件里维护第二套材质样式。
+ */
+html[data-visuals='performance'] *,
+html[data-visuals='performance'] *::before,
+html[data-visuals='performance'] *::after {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/* 查看器在性能模式下改用不透明底色，并移除大半径背景模糊层。 */
+html[data-visuals='performance'] .viewer {
+    background: var(--px-color-media-veil-strong);
+}
+
+html[data-visuals='performance'] .viewer__backdrop {
+    display: none;
+}
+
+/*
+ * 交互基座：键盘焦点统一用品牌色 2px 外描边。
+ * :where 选择器特异性为零，组件库自带的焦点样式仍可覆盖，避免出现双重焦点环。
+ */
+:where(a, button, summary, [tabindex], [role='button']):focus-visible {
+    outline: 2px solid var(--px-color-brand);
+    outline-offset: 2px;
+}
+
+/* 禁用态统一光标，避免仍显示可点击手势。 */
+button:disabled,
+[aria-disabled='true'] {
+    cursor: not-allowed;
+}
+
+/* 排版基座：数字列（计数、进度、时间）使用等宽数字，滚动时不抖动。 */
+.px-numeric {
+    font-variant-numeric: tabular-nums;
+}
+
+/*
+ * 全局提示层：所有原生 title 交给同一个浮层渲染。
+ * 尺寸、圆角与动效对齐 PxTooltip；深色界面下不再弹系统白框。
+ */
+.px-global-tip {
+    position: fixed;
+    z-index: var(--px-z-dropdown);
+    box-sizing: border-box;
+    max-width: 320px;
+    padding: var(--px-space-4) var(--px-space-8);
+    border: 1px solid var(--px-material-hairline);
+    border-radius: var(--px-radius-8);
+    background: var(--px-material-thick-bg);
+    /* 指针旁的小浮层是最轻的一档：投影只用来压住底图，不制造「卡片感」。 */
+    box-shadow: var(--px-shadow-1);
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+    pointer-events: none;
+    text-wrap: pretty;
+    backdrop-filter: blur(var(--px-material-thick-blur)) saturate(var(--px-material-saturate));
+    -webkit-backdrop-filter: blur(var(--px-material-thick-blur))
+        saturate(var(--px-material-saturate));
+}
+
+.px-global-tip[hidden] {
+    display: none;
+}
+
+html[data-visuals='performance'] .px-global-tip {
+    background: var(--px-color-bg-1);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/*
+ * 弹出层统一毛玻璃。
+ *
+ * 对话框、抽屉与通知是浮在内容之上的独立平面，用最厚的一档材质保证可读；
+ * 下拉、菜单与消息这类小浮层用中等厚度，避免整片发灰。
+ * 性能模式（html[data-visuals='performance']）下全部回落实色，不再叠模糊。
+ */
+/*
+ * 面类名以组件库实际渲染为准：本版 AntdvNext 的卡片容器是 `*-container`
+ * （`.ant-modal-container` / `.ant-drawer-container` / `.ant-popover-container`），
+ * 旧名 `*-content` / `*-inner` 只作兼容保留，避免升级回退时丢失样式。
+ */
+.ant-modal-container,
+.ant-modal-content,
+.ant-drawer-container,
+.ant-drawer-content,
+.ant-notification-notice {
+    border: 1px solid var(--px-material-hairline);
+    background: var(--px-material-thick-bg);
+    box-shadow:
+        var(--px-shadow-3),
+        inset 0 1px 0 var(--px-material-highlight);
+    backdrop-filter: blur(var(--px-material-thick-blur)) saturate(var(--px-material-saturate));
+    -webkit-backdrop-filter: blur(var(--px-material-thick-blur))
+        saturate(var(--px-material-saturate));
+}
+
+.ant-select-dropdown,
+.ant-dropdown-menu,
+.ant-message-notice-content {
+    border: 1px solid var(--px-material-hairline);
+    background: var(--px-material-thick-bg);
+    box-shadow:
+        var(--px-shadow-2),
+        inset 0 1px 0 var(--px-material-highlight);
+    backdrop-filter: blur(var(--px-material-thick-blur)) saturate(var(--px-material-saturate));
+    -webkit-backdrop-filter: blur(var(--px-material-thick-blur))
+        saturate(var(--px-material-saturate));
+}
+
+/* 下拉列表自身还有一层底色，统一透出材质色，避免内外两层色差。 */
+.ant-select-dropdown .ant-select-item {
+    background: transparent;
+}
+
+html[data-visuals='performance'] .ant-modal-container,
+html[data-visuals='performance'] .ant-modal-content,
+html[data-visuals='performance'] .ant-drawer-container,
+html[data-visuals='performance'] .ant-drawer-content,
+html[data-visuals='performance'] .ant-notification-notice,
+html[data-visuals='performance'] .ant-select-dropdown,
+html[data-visuals='performance'] .ant-dropdown-menu,
+html[data-visuals='performance'] .ant-message-notice-content {
+    background: var(--px-color-bg-1);
+    box-shadow: var(--px-shadow-2);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/* 性能模式下通透色不可用：所有半透明组件回落实色，保证对比度。 */
+html[data-visuals='performance'] .ant-input,
+html[data-visuals='performance'] .ant-input-affix-wrapper,
+html[data-visuals='performance'] .ant-input-number,
+html[data-visuals='performance'] .ant-select .ant-select-selector,
+html[data-visuals='performance'] .ant-picker,
+html[data-visuals='performance'] .ant-checkbox-inner,
+html[data-visuals='performance'] .ant-tag {
+    background: var(--px-color-bg-1);
+}
+
+html[data-visuals='performance'] .ant-segmented {
+    background: var(--px-color-bg-3);
+}
+
+html[data-visuals='performance'] .ant-segmented .ant-segmented-item-selected {
+    background: var(--px-color-bg-1);
+}
+
+/*
+ * AntdvNext 细节对齐。
+ *
+ * Token 负责高度、圆角与配色，这里只补组件库自带样式无法表达的部分：
+ * 描边过渡、菜单项圆角、勾选框厚度与浮层内边距，让按钮、输入、下拉、标签
+ * 与项目里的卡片使用同一套「细描边 + 轻明度差」的读数。
+ */
+.ant-btn {
+    font-weight: 500;
+    transition:
+        color var(--px-motion-fast) var(--px-ease-standard),
+        background-color var(--px-motion-fast) var(--px-ease-standard),
+        border-color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.ant-btn:not(:disabled):focus-visible {
+    outline: 2px solid var(--px-color-brand);
+    outline-offset: 2px;
+}
+
+/* 主按钮只在 hover 时提亮，不用投影；与页面里的品牌色块保持同一平面。 */
+.ant-btn-primary:not(:disabled):hover {
+    background: color-mix(in srgb, var(--px-color-brand) 88%, #ffffff);
+}
+
+/*
+ * 输入类控件通透：底色取材质层而不是实色 bg-1，
+ * 与页面卡片、下拉浮层透出同一层窗口材质。
+ */
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-input-number,
+.ant-select .ant-select-selector,
+.ant-picker {
+    background: color-mix(in srgb, var(--px-color-bg-1) 72%, transparent);
+    transition:
+        border-color var(--px-motion-fast) var(--px-ease-standard),
+        box-shadow var(--px-motion-fast) var(--px-ease-standard),
+        background-color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+/* 禁用态压回实色，显得够「不可用」。 */
+.ant-input-disabled,
+.ant-input-affix-wrapper-disabled,
+.ant-select-disabled .ant-select-selector {
+    background: var(--px-color-bg-2);
+}
+
+/* 开关：轨道与把手一并透出材质。 */
+.ant-switch:not(.ant-switch-checked) {
+    background: color-mix(in srgb, var(--px-color-text-1) 12%, transparent);
+}
+
+.ant-switch:not(.ant-switch-checked):hover {
+    background: color-mix(in srgb, var(--px-color-text-1) 18%, transparent);
+}
+
+/* 分段控件：轨道与选中块都改用半透明层。 */
+.ant-segmented {
+    background: color-mix(in srgb, var(--px-color-bg-3) 70%, transparent);
+}
+
+.ant-segmented .ant-segmented-item-selected {
+    background: color-mix(in srgb, var(--px-color-bg-1) 82%, transparent);
+    box-shadow: none;
+}
+
+/* 勾选与选择类控件同样半透明。 */
+.ant-checkbox-inner {
+    background: color-mix(in srgb, var(--px-color-bg-1) 72%, transparent);
+}
+
+/* 标签与徽标不再用实色底。 */
+.ant-tag {
+    background: color-mix(in srgb, var(--px-color-bg-2) 70%, transparent);
+}
+
+/*
+ * 高级视觉：按钮、分页、页签与其它控件也走通透底。
+ *
+ * 组件库默认给这些控件刷的是实色白，叠在已经偏亮的卡片上就变成一块块白板。
+ * 这里统一换成「薄底 + 细描边」，悬停/选中才略微加浓，保证可点区域仍然清楚。
+ */
+html[data-visuals='full'] .ant-btn-variant-outlined,
+html[data-visuals='full'] .ant-btn-default {
+    border-color: var(--px-material-hairline);
+    background: color-mix(in srgb, var(--px-color-bg-1) 42%, transparent);
+}
+
+html[data-visuals='full'] .ant-btn-variant-outlined:not(:disabled):hover,
+html[data-visuals='full'] .ant-btn-default:not(:disabled):hover {
+    border-color: color-mix(in srgb, var(--px-color-brand) 38%, var(--px-material-hairline));
+    background: color-mix(in srgb, var(--px-color-bg-1) 62%, transparent);
+}
+
+/* 实心按钮保留品牌识别，只把底色降一点不透明度，和玻璃面更贴。 */
+html[data-visuals='full'] .ant-btn-color-primary.ant-btn-variant-solid:not(:disabled) {
+    background: color-mix(in srgb, var(--px-color-brand) 90%, transparent);
+}
+
+html[data-visuals='full'] .ant-btn-color-dangerous.ant-btn-variant-solid:not(:disabled) {
+    background: color-mix(in srgb, var(--px-color-danger) 90%, transparent);
+}
+
+html[data-visuals='full'] .ant-pagination-item,
+html[data-visuals='full'] .ant-pagination-prev .ant-pagination-item-link,
+html[data-visuals='full'] .ant-pagination-next .ant-pagination-item-link {
+    border-color: var(--px-material-hairline);
+    background: color-mix(in srgb, var(--px-color-bg-1) 40%, transparent);
+}
+
+html[data-visuals='full'] .ant-pagination-item-active {
+    background: color-mix(in srgb, var(--px-color-brand) 14%, transparent);
+}
+
+html[data-visuals='full'] .ant-tabs-nav::before {
+    border-color: var(--px-material-hairline);
+}
+
+html[data-visuals='full'] .ant-radio-inner {
+    background: color-mix(in srgb, var(--px-color-bg-1) 46%, transparent);
+}
+
+/* 弹层与下拉再压一档，避免和卡片同样的白度。 */
+html[data-visuals='full'] body .ant-popover-container,
+html[data-visuals='full'] body .ant-select-dropdown,
+html[data-visuals='full'] body .ant-dropdown-menu,
+html[data-visuals='full'] body .ant-message-notice-content {
+    background: color-mix(in srgb, var(--px-color-bg-1) 54%, transparent);
+}
+
+html[data-visuals='full'] .ant-input,
+html[data-visuals='full'] .ant-input-affix-wrapper,
+html[data-visuals='full'] .ant-input-number,
+html[data-visuals='full'] .ant-select .ant-select-selector,
+html[data-visuals='full'] .ant-picker {
+    background: color-mix(in srgb, var(--px-color-bg-1) 50%, transparent);
+}
+
+html[data-visuals='full'] .ant-checkbox-inner {
+    background: color-mix(in srgb, var(--px-color-bg-1) 46%, transparent);
+}
+
+html[data-visuals='full'] .ant-tag {
+    background: color-mix(in srgb, var(--px-color-bg-2) 52%, transparent);
+}
+
+html[data-visuals='full'] .ant-segmented {
+    background: color-mix(in srgb, var(--px-color-bg-3) 42%, transparent);
+}
+
+html[data-visuals='full'] .ant-segmented .ant-segmented-item-selected {
+    background: color-mix(in srgb, var(--px-color-bg-1) 62%, transparent);
+}
+
+/* 性能模式：以上通透控件全部回实色。 */
+html[data-visuals='performance'] .ant-btn-variant-outlined,
+html[data-visuals='performance'] .ant-btn-default,
+html[data-visuals='performance'] .ant-radio-inner,
+html[data-visuals='performance'] .ant-pagination-item,
+html[data-visuals='performance'] .ant-pagination-prev .ant-pagination-item-link,
+html[data-visuals='performance'] .ant-pagination-next .ant-pagination-item-link {
+    background: var(--px-color-bg-1);
+}
+
+/* 下拉项：圆角与行高跟页面菜单一致，选中态只换底色与字色。 */
+.ant-select-dropdown {
+    padding: var(--px-space-4);
+}
+
+.ant-select-dropdown .ant-select-item {
+    border-radius: var(--px-radius-8);
+}
+
+.ant-select-dropdown .ant-select-item-option-selected {
+    background: color-mix(in srgb, var(--px-color-brand) 10%, transparent);
+}
+
+.ant-dropdown-menu {
+    padding: var(--px-space-4);
+}
+
+.ant-dropdown-menu .ant-dropdown-menu-item {
+    border-radius: var(--px-radius-8);
+}
+
+/* 勾选框统一到 4px 档位，与输入框、标签保持同一套圆角。 */
+.ant-checkbox-inner {
+    border-radius: var(--px-radius-4);
+}
+
+.ant-checkbox-wrapper:hover .ant-checkbox-inner,
+.ant-checkbox:hover .ant-checkbox-inner {
+    border-color: var(--px-color-brand);
+}
+
+/* 图库页头的标签工具栏：单行紧凑排布，窄屏才允许换行。 */
+#library-tag-toolbar .tags-panel__bar {
+    flex-wrap: nowrap;
+    gap: var(--px-space-8);
+}
+
+#library-tag-toolbar .tags-panel__search {
+    min-width: 160px;
+    max-width: 220px;
+    flex: 1 1 180px;
+}
+
+#library-tag-toolbar .tags-panel__sort {
+    flex: 0 0 116px;
+}
+
+#library-tag-toolbar .tags-panel__spacer {
+    display: none;
+}
+
+#library-tag-toolbar .tags-panel__total {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+@media (max-width: 839px) {
+    #library-tag-toolbar .tags-panel__bar {
+        flex-wrap: wrap;
+    }
+}
+
+/* 标签：与 Pixiv 标签胶囊同高同圆角，可关闭时的 × 只在悬停变亮。 */
+.ant-tag {
+    display: inline-flex;
+    align-items: center;
+    margin-inline-end: 0;
+    padding-block: 2px;
+    border: 1px solid var(--px-color-border-subtle);
+    color: var(--px-color-text-2);
+}
+
+.ant-tag .ant-tag-close-icon {
+    color: var(--px-color-text-3);
+    transition: color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.ant-tag .ant-tag-close-icon:hover {
+    color: var(--px-color-text-1);
+}
+
+/* 弹窗：标题与正文的间距统一走卡片节奏，底部按钮不再贴边。 */
+.ant-modal .ant-modal-header {
+    margin-block-end: var(--px-space-12);
+}
+
+.ant-modal .ant-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--px-space-8);
+    margin-block-start: var(--px-space-16);
+}
+
+/* 气泡卡与提示：内容区沿用项目的小字号与行高。 */
+.ant-popover .ant-popover-inner {
+    padding: var(--px-space-12);
+}
+
+.ant-tooltip .ant-tooltip-inner {
+    padding: var(--px-space-4) var(--px-space-8);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+}
+
+/*
+ * 触控与移动端基线。
+ *
+ * Electron 同样支持触摸屏；触控设备上把点按目标抬到 40px 以上、
+ * 去掉点击高亮与悬停位移，避免「按不准」和「按下去再弹开」的抖动。
+ */
+@media (pointer: coarse) {
+    button,
+    [role='button'],
+    [role='tab'],
+    [role='switch'] {
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    .ant-btn {
+        min-height: 40px;
+    }
+
+    .ant-btn.ant-btn-sm {
+        min-height: 36px;
+    }
+
+    .ant-input,
+    .ant-select .ant-select-selector {
+        min-height: 40px;
+    }
+
+    /* 触控没有悬停态：卡片与瓦片不做 hover 位移，避免松手后才回弹。 */
+    .album-card:hover,
+    .px-panel:hover {
+        transform: none;
+    }
+}
+
+/* 尊重系统的减少动效偏好，把过渡与动画统一压到最快档。 */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition-duration: var(--px-motion-fast);
+        animation-duration: var(--px-motion-fast);
+    }
+}

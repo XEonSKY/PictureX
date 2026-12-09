@@ -1,0 +1,117 @@
+name: Release
+
+on:
+    push:
+        tags:
+            - 'v*'
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    guard:
+        name: guard tag on main
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  fetch-depth: 0
+
+            - name: Tag commit must be on main
+              run: |
+                  git fetch origin main --depth=1
+                  if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+                      echo "标签提交不在 main 上，拒绝发布。" >&2
+                      exit 1
+                  fi
+
+    build:
+        name: build ${{ matrix.platform }}-${{ matrix.arch }}
+        needs: guard
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 45
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - runner: windows-latest
+                      platform: win
+                      arch: x64
+                      script: desktop:dist:win
+                    - runner: ubuntu-latest
+                      platform: linux
+                      arch: x64
+                      script: desktop:dist:linux
+                    - runner: macos-latest
+                      platform: mac
+                      arch: arm64
+                      script: desktop:dist:mac
+
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: '26'
+
+            - name: Sync version from tag
+              run: node scripts/sync-version.ts --version "$GITHUB_REF_NAME"
+
+            - name: Install
+              env:
+                  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+              run: bun install --frozen-lockfile
+
+            # NSIS / dmg 等打包工具链下载缓存
+            - uses: actions/cache@v6
+              with:
+                  path: |
+                      ~/.cache/electron-builder
+                      ~/Library/Caches/electron-builder
+                      ~/AppData/Local/electron-builder/Cache
+                  key: electron-builder-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+            # 暂未配置代码签名与公证证书；空 CSC_LINK 会被 electron-builder 当成证书路径，
+            # 因此在 secrets 就绪前不注入签名变量。
+            - name: Build installer
+              run: bun run ${{ matrix.script }}
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: picturex-${{ matrix.platform }}-${{ matrix.arch }}
+                  path: |
+                      dist/desktop/*.exe
+                      dist/desktop/*.dmg
+                      dist/desktop/*.AppImage
+                      dist/desktop/*.blockmap
+                      dist/desktop/*.yml
+                  if-no-files-found: error
+                  retention-days: 3
+
+    release:
+        name: publish release
+        needs: build
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  path: artifacts
+                  merge-multiple: true
+
+            - uses: softprops/action-gh-release@v3
+              with:
+                  files: artifacts/**
+                  generate_release_notes: true
+                  prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}
