@@ -292,6 +292,7 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                                 downloadMissingPages,
                                 deviceId: getOrCreateMachineId(dataDir),
                                 signal,
+                                waitIfPaused: () => taskCenter.waitIfPaused(taskId, signal),
                                 autoDownloadAlbumId:
                                     settingsStore.get('pixiv.downloadAlbumId') || null,
                                 autoDownloadBookmarked: settingsStore.get(
@@ -427,7 +428,12 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                     taskCenter.start(taskId)
                     logger.info(`Pixiv 请求代理：${describePixivRequestRoute()}`)
                     const signal = taskCenter.signal(taskId)
-                    void syncPixivLibrary({ database, dataDir })
+                    void syncPixivLibrary({
+                        database,
+                        dataDir,
+                        signal,
+                        waitIfPaused: () => taskCenter.waitIfPaused(taskId, signal),
+                    })
                         .then((result) => {
                             if (signal.aborted) {
                                 taskCenter.cancel(taskId)

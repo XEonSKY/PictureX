@@ -81,19 +81,19 @@ describe('effectiveChannelOf', () => {
 })
 
 describe('setupAutoUpdates', () => {
-    it('未配置签名证书时不接管签名校验，也不自动下载', () => {
+    it('未配置签名证书时仍自动下载，但跳过发布者签名校验', () => {
         setupAutoUpdates()
 
-        // 保留 electron-updater 默认的发布者校验：不写入自定义实现。
-        expect(mocks.autoUpdater.verifyUpdateCodeSignature).toBeUndefined()
-        expect(mocks.autoUpdater.autoDownload).toBe(false)
-        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false)
+        // 未签名发行版允许直接更新：写入 no-op 校验，自动下载与差量下载保持开启。
+        expect(typeof mocks.autoUpdater.verifyUpdateCodeSignature).toBe('function')
+        expect(mocks.autoUpdater.autoDownload).toBe(true)
+        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(true)
         expect(mocks.autoUpdater.allowDowngrade).toBe(false)
 
         stopAutoUpdates()
     })
 
-    it('未签名包不允许触发安装', async () => {
+    it('没有已下载的更新时不允许触发安装', async () => {
         const { installDownloadedUpdate } = await import('../../src/main/updates.ts')
         expect(installDownloadedUpdate()).toBe(false)
     })

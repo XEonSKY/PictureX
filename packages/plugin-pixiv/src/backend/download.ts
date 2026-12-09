@@ -90,6 +90,8 @@ export interface PixivDownloadOptions {
     readonly fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>
     /** 取消信号，触发后在下一个作品前停止 */
     readonly signal?: AbortSignal
+    /** 暂停等待：任务暂停时挂起，恢复后继续 */
+    readonly waitIfPaused?: () => Promise<void>
     /** 注入时钟，便于测试 */
     readonly now?: () => number
 }
@@ -420,6 +422,7 @@ export async function downloadPixivWorks(
     let missingPages = 0
     let partial = false
     for (const illustId of options.illustIds) {
+        await options.waitIfPaused?.()
         if (options.signal?.aborted === true) {
             break
         }

@@ -50,6 +50,14 @@ interface PixivSyncClient {
 const DEFAULT_LIMIT = 100
 
 /**
+ * 连续请求失败的熔断阈值。
+ *
+ * 上游持续拒绝（限流、代理异常）时继续按条数推进只会让进度涨、数据不落库；
+ * 达到阈值就带断点停下，交给下一次同步重试。
+ */
+const MAX_CONSECUTIVE_FAILURES = 8
+
+/**
  * 判断取消信号是否已触发。
  *
  * 包成函数而不是直接比较：长循环里 signal.aborted 会被 TypeScript 在首次判断后
@@ -169,6 +177,8 @@ export interface PixivSyncOptions {
     readonly fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>
     /** 取消信号，触发后在下一个资产前停止 */
     readonly signal?: AbortSignal
+    /** 暂停等待：任务被暂停时在这里挂起，恢复后继续，不再推进进度 */
+    readonly waitIfPaused?: () => Promise<void>
     /** 注入客户端工厂，省略时使用真实 Pixiv 客户端 */
     readonly clientFactory?: (accessToken: string) => PixivSyncClient
     /**
@@ -662,9 +672,12 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
     let albumMediaRoot: string | null | undefined
     /** 本轮因本地文件缺失而被标记的作品数，用于日志观测。 */
     let fileMissing = 0
+    /** 连续请求失败数；成功一次就清零，超过阈值时带断点收尾。 */
+    let consecutiveFailures = 0
     // 任务开始就先报总数，避免界面长期停在「0 / 未知」。
     options.onProgress?.({ done, total, current: null })
     batches: for (;;) {
+        await options.waitIfPaused?.()
         if (options.signal?.aborted === true) {
             break
         }
@@ -706,6 +719,8 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
         let batchFileMissing = 0
 
         for (const asset of batch) {
+            // 暂停检查放在进度回调之前：暂停期间 done 不再增长，恢复后才继续。
+            await options.waitIfPaused?.()
             if (isAborted(options.signal)) {
                 break batches
             }
@@ -825,6 +840,18 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                             if (!isMissingIllust(error)) {
                                 failures.set(parsed.illustId, error)
                                 failed += 1
+                                consecutiveFailures += 1
+                                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                                    // 连续失败时继续跑只会让进度上涨、数据不落库：
+                                    // 带断点收尾，把本轮剩余留给下一次同步。
+                                    truncated = true
+                                    stopBatches = true
+                                    skipCheckpoint = true
+                                    options.logger?.warn('Pixiv 同步连续失败，提前收尾', {
+                                        consecutiveFailures,
+                                        illustId: parsed.illustId,
+                                    })
+                                }
                                 break
                             }
                             unavailable.add(parsed.illustId)
@@ -843,6 +870,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                     upsertPixivWork(options.database, upstream, Date.now())
                     fetched += 1
                     detail = upstream
+                    consecutiveFailures = 0
                 }
                 /** 本资产合并写入的标签，缺页下载复用同一份。 */
                 let assetTags: string[] = []

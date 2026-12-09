@@ -50,6 +50,17 @@ let rateLimitUntil = 0
 /** 连续限流次数，用于没有 Retry-After 时的指数退避。 */
 let rateLimitStrikes = 0
 
+/**
+ * 限流后临时加大的请求间隔。
+ *
+ * 固定 800ms 在批量同步时仍可能持续触发 429：一旦被限流就退到 2s 起，
+ * 之后每个成功请求回落 50ms，既不会长期卡死，也不会立刻又打满。
+ */
+let adaptiveIntervalMs = 0
+
+/** 自适应间隔上限。 */
+const MAX_ADAPTIVE_INTERVAL_MS = 8_000
+
 /** 单次限流冷却上限：上游给再长也不把任务卡死。 */
 const MAX_RATE_LIMIT_WAIT_MS = 10 * 60_000
 
@@ -86,7 +97,7 @@ export interface PixivClientOptions {
     readonly userId?: string | null
     /** API 基地址 */
     readonly baseUrl?: string
-    /** 最小请求间隔毫秒，默认 400 */
+    /** 最小请求间隔毫秒，默认 800 */
     readonly minIntervalMs?: number
     /** 最大重试次数，默认 3 */
     readonly maxRetries?: number
@@ -602,7 +613,7 @@ export class PixivClient {
         this.userId =
             typeof options.userId === 'string' && options.userId.length > 0 ? options.userId : null
         this.baseUrl = (options.baseUrl ?? 'https://app-api.pixiv.net').replace(/\/$/, '')
-        this.minIntervalMs = options.minIntervalMs ?? 400
+        this.minIntervalMs = options.minIntervalMs ?? 800
         this.maxRetries = options.maxRetries ?? 3
         this.timeoutMs = options.timeoutMs ?? 20_000
         this.fetchImpl = options.fetchImpl ?? null
@@ -637,7 +648,11 @@ export class PixivClient {
         const now = this.now()
         const intervalWait = this.minIntervalMs - (now - this.lastRequestAt)
         const cooldownWait = Math.max(0, rateLimitUntil - Date.now())
-        const wait = Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(intervalWait, cooldownWait))
+        const adaptiveWait = adaptiveIntervalMs - (now - this.lastRequestAt)
+        const wait = Math.min(
+            MAX_RATE_LIMIT_WAIT_MS,
+            Math.max(intervalWait, cooldownWait, adaptiveWait),
+        )
         if (wait > 0) {
             await this.sleep(wait)
         }
@@ -676,6 +691,11 @@ export class PixivClient {
                         const retryAfter = Number(current.headers.get('retry-after') ?? 0)
                         if (current.status === 429) {
                             const waitMs = registerRateLimit(retryAfter > 0 ? retryAfter * 1000 : 0)
+                            // 被限流说明当前节奏太快：后续请求临时拉开间隔，避免反复撞墙。
+                            adaptiveIntervalMs = Math.min(
+                                MAX_ADAPTIVE_INTERVAL_MS,
+                                Math.max(2_000, adaptiveIntervalMs * 2),
+                            )
                             throw new RetryableError(`Pixiv 请求被限流：HTTP 429`, waitMs, true)
                         }
                         throw new RetryableError(
@@ -685,6 +705,7 @@ export class PixivClient {
                     }
                     // 成功响应说明限流窗口已经过去，逐步恢复正常的请求节奏。
                     rateLimitStrikes = 0
+                    adaptiveIntervalMs = Math.max(0, adaptiveIntervalMs - 50)
                     return current
                 },
                 {

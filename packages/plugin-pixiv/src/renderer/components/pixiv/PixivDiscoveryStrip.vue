@@ -6,6 +6,8 @@ import { listPixivRecommendedUsers, listPixivSpotlight } from '../../api/pixiv'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { t } from '@picturex/renderer/lib/i18n'
+import { notifyError, notifyInfo } from '@picturex/renderer/lib/notify'
+import { spotlightArticleUrl } from '../../lib/pixiv-links'
 import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 
 /**
@@ -69,15 +71,21 @@ onMounted(() => {
  * @returns 无
  */
 async function openSpotlight(item: PixivSpotlight): Promise<void> {
-    const fallback = item.id ? `https://www.pixiv.net/spotlight/${item.id}` : ''
-    const url = /^https?:\/\//i.test(item.articleUrl) ? item.articleUrl : fallback
-    if (url === '') {
+    const url = spotlightArticleUrl(item)
+    if (url === null) {
+        notifyError(t('pixiv.spotlight.invalid'))
         return
     }
     try {
         await window.picturex.app.openExternal(url)
     } catch {
-        // 打不开时保持页面不动，用户可复制的地址仍在标题里。
+        // 浏览器打开失败时至少让用户拿到地址：优先复制到剪贴板，再退回提示。
+        try {
+            await navigator.clipboard.writeText(url)
+            notifyInfo(t('pixiv.spotlight.copied'), { detail: url })
+        } catch {
+            notifyError(t('pixiv.spotlight.failed'), { detail: url })
+        }
     }
 }
 </script>

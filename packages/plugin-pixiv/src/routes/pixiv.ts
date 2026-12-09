@@ -742,6 +742,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
                     deviceId: getOrCreateMachineId(options.dataDir),
                     logger,
                     signal,
+                    waitIfPaused: () => taskCenter.waitIfPaused(task.id, signal),
                 })
                 taskCenter.complete(task.id, result)
             } catch (error) {

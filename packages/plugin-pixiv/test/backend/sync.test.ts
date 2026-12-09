@@ -1232,6 +1232,73 @@ describe('Pixiv 同步', () => {
         expect(names).not.toContain('tag20')
     })
 
+    it('暂停时每条之前都会等待，恢复后继续推进', async () => {
+        const db = createFixture()
+        let pauses = 0
+        const result = await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            waitIfPaused: async () => {
+                pauses += 1
+            },
+            clientFactory: () => ({ illustDetail: async (id) => makeDetail(id) }),
+        })
+
+        // 批次开头一次 + 每个资产一次；暂停检查必须在进度回调之前。
+        expect(pauses).toBeGreaterThanOrEqual(2)
+        expect(result.linked).toBe(2)
+    })
+
+    it('连续请求失败达到阈值时带断点收尾，而不是只涨进度', async () => {
+        const db = createFixture()
+        const insert = db.prepare(
+            `INSERT INTO assets (
+                album_id, seq, seq_hex, origin_device, global_id, storage_key,
+                filename, ext, mime, kind, added_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        for (let index = 0; index < 12; index += 1) {
+            const seq = 20 + index
+            insert.run(
+                albumId,
+                seq,
+                index.toString(16).padStart(8, '0'),
+                '00000001',
+                `00000001-0123456789ab-${seq.toString(16).padStart(8, '0')}`,
+                `media/9000${String(index)}_p0.jpg`,
+                `9000${String(index)}_p0.jpg`,
+                'jpg',
+                'image/jpeg',
+                'image',
+                10_000 + index,
+            )
+        }
+
+        const result = await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            clientFactory: () => ({
+                illustDetail: async () => {
+                    throw new AppError('UNAVAILABLE', '上游持续失败')
+                },
+            }),
+        })
+
+        expect(result.truncated).toBe(true)
+        expect(result.fetched).toBe(0)
+        expect(result.failed).toBeGreaterThanOrEqual(8)
+        // 断点保留下来，下一次同步还能继续处理剩余条目。
+        expect(
+            db
+                .prepare('SELECT COUNT(*) AS n FROM pixiv_sync_checkpoints WHERE album_id = ?')
+                .get(albumId),
+        ).toEqual({ n: 1 })
+    })
+
     it('未登录时抛出 UNAVAILABLE', async () => {
         const db = createFixture()
         clearPixivCredentials(dataDir as string)

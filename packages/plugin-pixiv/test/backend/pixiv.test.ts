@@ -103,10 +103,10 @@ describe('Pixiv 客户端', () => {
         const detail = await client.illustDetail('123456')
         expect(calls).toBe(2)
         expect(detail.id).toBe('123456')
-        // 冷却按真实时钟计算，读取截止时间时可能已过去 1ms，允许略小于 1000。
+        // 触发 429 后自适应间隔抬到 2000ms，等待取冷却与自适应间隔的较大者。
         expect(sleeps).toHaveLength(1)
-        expect(sleeps[0]).toBeGreaterThan(900)
-        expect(sleeps[0]).toBeLessThanOrEqual(1000)
+        expect(sleeps[0]).toBeGreaterThanOrEqual(1_900)
+        expect(sleeps[0]).toBeLessThanOrEqual(2_100)
     })
 
     it('关注走 /v1/user/follow/add 并带 restrict，取关走 delete', async () => {

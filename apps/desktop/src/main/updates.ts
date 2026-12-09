@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, shell } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import { mainLogger } from './lib/logger'
 import { autoUpdater } from 'electron-updater'
 import type { UpdateStatus } from '@picturex/contracts'
@@ -20,15 +20,12 @@ export interface UpdatePolicyTarget {
     allowPrerelease?: boolean
 }
 
-/** 发布页地址：未签名安装包的唯一下载入口。 */
-const RELEASES_URL = 'https://github.com/XEonSKY/PictureX/releases'
-
 /**
  * 是否已配置 Windows 安装包代码签名证书。
  *
- * 未配置时必须保留 electron-updater 的默认签名校验并关闭自动下载：
- * 自动下载后无法验证发布者，等同于接受任意来源的安装包。
- * 接入证书后改为 true，自动下载与默认校验一起生效。
+ * 未配置时仍允许从 GitHub Releases 自动下载并安装（含差量包），
+ * 只是跳过 electron-updater 的发布者签名校验；用户已明确接受未签名发行版。
+ * 接入证书后改为 true，恢复默认签名校验。
  */
 const UPDATE_SIGNING_CONFIGURED = false
 
@@ -149,30 +146,10 @@ export function applyUpdatePolicy(updater: UpdatePolicyTarget): void {
 }
 
 /**
- * 提示用户手动下载未签名的新版本。
+ * 启动自动更新：安装版启动即检查并后台预下载。
  *
- * 未配置证书时不自动下载，也不安装任何未验证的安装包；这里只提供发布页入口。
+ * 未签名发行版同样允许自动下载与差量更新；仅跳过发布者签名校验。
  *
- * @param version 新版本号
- * @returns 无
- */
-async function promptManualDownload(version: string): Promise<void> {
-    const result = await dialog.showMessageBox({
-        type: 'info',
-        title: menuText('update.available'),
-        message: `PictureX ${version} — ${menuText('update.available')}`,
-        detail: menuText('update.unsigned.detail'),
-        buttons: [menuText('update.openReleases'), menuText('update.later')],
-        defaultId: 0,
-        cancelId: 1,
-    })
-    if (result.response === 0) {
-        await shell.openExternal(RELEASES_URL)
-    }
-}
-
-/**
- * 启动自动更新：安装版启动即检查；已签名时后台预下载，未签名时只提示手动下载。
  * @returns 无
  */
 export function setupAutoUpdates(
@@ -190,8 +167,24 @@ export function setupAutoUpdates(
         return
     }
 
-    autoUpdater.autoDownload = UPDATE_SIGNING_CONFIGURED
-    autoUpdater.autoInstallOnAppQuit = false
+    autoUpdater.autoDownload = true
+    // 下载完成后退出应用即安装，避免用户错过提示后一直停在旧版本。
+    autoUpdater.autoInstallOnAppQuit = true
+    // blockmap 随发行包一起上传：允许 electron-updater 优先走差量下载。
+    autoUpdater.disableDifferentialDownload = false
+    if (!UPDATE_SIGNING_CONFIGURED) {
+        // 未签名包没有发布者签名可校验；跳过校验才能让自动安装真正生效。
+        // 该属性只存在于 Windows（NsisUpdater）实现上，其它平台按无操作处理。
+        const verifiable = autoUpdater as unknown as {
+            verifyUpdateCodeSignature?: (
+                publishers: string[],
+                path: string,
+            ) => Promise<string | null>
+        }
+        if ('verifyUpdateCodeSignature' in verifiable) {
+            verifiable.verifyUpdateCodeSignature = async () => null
+        }
+    }
     applyUpdatePolicy(autoUpdater)
 
     autoUpdater.on('error', (error: Error) => {
@@ -201,11 +194,6 @@ export function setupAutoUpdates(
 
     autoUpdater.on('update-available', (info: { version: string }) => {
         mainLogger.info(`[update] available ${info.version}`)
-        if (!UPDATE_SIGNING_CONFIGURED) {
-            publish({ phase: 'idle', version: info.version, percent: null, error: null })
-            void promptManualDownload(info.version)
-            return
-        }
         publish({ phase: 'downloading', version: info.version, percent: 0, error: null })
     })
 
@@ -336,7 +324,7 @@ export async function checkForUpdatesForUi(): Promise<UpdateStatus> {
  * @returns 是否触发安装
  */
 export function installDownloadedUpdate(): boolean {
-    if (!UPDATE_SIGNING_CONFIGURED || status.phase !== 'ready') {
+    if (status.phase !== 'ready') {
         return false
     }
     autoUpdater.quitAndInstall()

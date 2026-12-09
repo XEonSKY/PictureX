@@ -8,6 +8,19 @@ import { upsertPixivWork } from './store'
 /** 收藏列表单页数量。 */
 const PAGE_SIZE = 30
 
+/**
+ * 判断取消信号是否已触发。
+ *
+ * 包成函数而不是直接比较：长循环里 TypeScript 会把 aborted 收窄成 false，
+ * 而它实际可能在 await 期间被置位。
+ *
+ * @param signal 取消信号
+ * @returns 已取消时返回 true
+ */
+function isAborted(signal: AbortSignal | undefined): boolean {
+    return signal?.aborted === true
+}
+
 /** 单次同步最多拉取的页数。 */
 const MAX_PAGES = 5
 
@@ -34,6 +47,10 @@ export interface PixivLibraryOptions {
     readonly dataDir: string
     /** 注入客户端工厂，省略时使用真实 Pixiv 客户端 */
     readonly clientFactory?: (accessToken: string) => PixivLibraryClient
+    /** 取消信号：翻页与逐条写入之间检查 */
+    readonly signal?: AbortSignal
+    /** 暂停等待：任务暂停时挂起，不再继续翻页与写入 */
+    readonly waitIfPaused?: () => Promise<void>
     /** 日志；作者 ID 自动关联是 best-effort，失败只记日志不影响同步结果 */
     readonly logger?: {
         /**
@@ -258,6 +275,10 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
     let capturedAuthors = 0
     let capturedTags = 0
     for (let page = 0; page < MAX_PAGES; page += 1) {
+        await options.waitIfPaused?.()
+        if (isAborted(options.signal)) {
+            break
+        }
         const result = await client.bookmarks(offset, PAGE_SIZE)
         // 整页都是完整且新鲜的缓存：后面的页只会更旧，直接收尾，不再消耗配额。
         const fresh = readFreshIllustIds(
@@ -275,6 +296,10 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
         capturedAuthors += captured.authors
         capturedTags += captured.tags
         for (const illust of result.illusts) {
+            await options.waitIfPaused?.()
+            if (isAborted(options.signal)) {
+                break
+            }
             if (fresh.has(illust.id)) {
                 skipped += 1
                 continue
