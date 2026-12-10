@@ -156,20 +156,6 @@ function clearFixtureAssets(db: AppDatabase): void {
 }
 
 /**
- * 构造每次读取都前进固定步长的虚拟时钟。
- *
- * @param stepMs 每次读取前进的毫秒数
- * @returns 虚拟时钟
- */
-function steppingClock(stepMs: number): () => number {
-    let current = 1_000_000
-    return () => {
-        current += stepMs
-        return current
-    }
-}
-
-/**
  * 读取本地作品缓存行。
  *
  * @param db 应用数据库
@@ -1311,18 +1297,21 @@ describe('Pixiv 同步', () => {
         expect(result.linked).toBe(2)
     })
 
-    it('连续失败持续超过时间窗时带断点收尾，而不是只涨进度', async () => {
+    it('连续失败不会提前收尾：退避后继续把整轮跑完', async () => {
         const db = createFixture()
         clearFixtureAssets(db)
         insertSyntheticAssets(db, 12)
 
+        const waits: number[] = []
         const result = await syncAlbumPixiv({
             database: db,
             dataDir: dataDir as string,
             albumId,
             downloadMissingPages: false,
-            // 每次失败前进 20 秒：第 8 次失败时已持续 140 秒，超过 120 秒时间窗。
-            now: steppingClock(20_000),
+            sleep: async (ms) => {
+                waits.push(ms)
+                return true
+            },
             clientFactory: () => ({
                 illustDetail: async () => {
                     throw new AppError('UNAVAILABLE', '上游持续失败')
@@ -1330,39 +1319,19 @@ describe('Pixiv 同步', () => {
             }),
         })
 
-        expect(result.truncated).toBe(true)
-        expect(result.truncatedReason).toBe('consecutive-failures')
+        // 不再带断点收尾：所有条目都被尝试过，失败计数如实上报。
+        expect(result.truncated).toBeUndefined()
         expect(result.fetched).toBe(0)
-        expect(result.failed).toBe(8)
-        // 断点保留下来，下一次同步还能继续处理剩余条目。
+        expect(result.failed).toBe(12)
+        // 退避时长单调不减且有上限，不会越退越久到卡死。
+        expect(waits.length).toBeGreaterThan(0)
+        expect(Math.max(...waits)).toBeLessThanOrEqual(5_000)
+        // 整轮扫完清掉断点，下一轮从头重试失败条目。
         expect(
             db
                 .prepare('SELECT COUNT(*) AS n FROM pixiv_sync_checkpoints WHERE album_id = ?')
                 .get(albumId),
-        ).toEqual({ n: 1 })
-    })
-
-    it('连续失败未超过时间窗时继续处理，不提前截断', async () => {
-        const db = createFixture()
-        clearFixtureAssets(db)
-        insertSyntheticAssets(db, 12)
-
-        const result = await syncAlbumPixiv({
-            database: db,
-            dataDir: dataDir as string,
-            albumId,
-            downloadMissingPages: false,
-            // 12 次失败只持续 110 秒，仍在 120 秒窗口内。
-            now: steppingClock(10_000),
-            clientFactory: () => ({
-                illustDetail: async () => {
-                    throw new AppError('UNAVAILABLE', '上游持续失败')
-                },
-            }),
-        })
-
-        expect(result.truncated).toBeUndefined()
-        expect(result.failed).toBe(12)
+        ).toEqual({ n: 0 })
     })
 
     it('失败之间出现一次成功处理会清零连续失败计数', async () => {
@@ -1376,12 +1345,11 @@ describe('Pixiv 同步', () => {
             dataDir: dataDir as string,
             albumId,
             downloadMissingPages: false,
-            now: steppingClock(15_000),
+            sleep: async () => true,
             clientFactory: () => ({
                 illustDetail: async (id) => {
                     calls += 1
-                    // 先失败 5 次、成功 1 次、再失败 7 次：若不清零，累计 12 次
-                    // 且跨度 165 秒会触发截断；正确语义下最长连续段只有 7 次。
+                    // 先失败 5 次、成功 1 次、再失败 7 次：成功那次应把连续失败清零。
                     if (calls <= 5 || (calls >= 7 && calls <= 13)) {
                         throw new AppError('UNAVAILABLE', '上游持续失败')
                     }

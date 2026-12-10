@@ -17,7 +17,7 @@ import {
 } from './download-pages'
 import { fetchPageBytes } from './pages'
 import { adoptUnlinkedAssetByHash } from './local-cache'
-import { resolveDeviceId, upsertPixivWork } from './store'
+import { markPixivWorksLocal, resolveDeviceId, upsertPixivWork } from './store'
 import { convertUgoira, extractZipEntries, getUgoiraMeta } from './ugoira'
 import { pixivTempDir } from './paths'
 
@@ -208,6 +208,8 @@ async function persistFile(context: PersistContext, file: PendingFile): Promise<
                  VALUES (?, ?, ?, ?)`,
             )
             .run(albumId, written.seq, context.illustId, file.pageIndex)
+        // 下载落盘同样是「本地存在」：不写这一位，作品库与本地计数都不会增长。
+        markPixivWorksLocal(context.database, [context.illustId], Date.now())
         if (context.tags.length > 0) {
             // 合并写入：命中已有资产时保留其手打与 AI 标签。
             mergeAssetTags(context.database, albumId, written.seq, [...context.tags])

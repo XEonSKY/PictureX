@@ -3,6 +3,7 @@ import PxButton from './PxButton.vue'
 import PxEmpty from './PxEmpty.vue'
 import PxResult from './PxResult.vue'
 import PxSkeleton from './PxSkeleton.vue'
+import PxSpin from './PxSpin.vue'
 
 /** 状态面板属性。 */
 const props = withDefaults(
@@ -12,7 +13,8 @@ const props = withDefaults(
         /**
          * 视觉状态。
          *
-         * `grid` 用网格占位替代文本骨架：相册/图库首屏加载时布局不再从「几行灰线」跳成瀑布流。
+         * `grid` 是首屏加载态：居中一个节制的加载指示，不再铺一整屏呼吸方块，
+         * 避免用户把占位块当成「已经加载出来的空卡片」。
          */
         tone: 'loading' | 'error' | 'empty' | 'grid'
         /** 可选的补充说明 */
@@ -34,8 +36,9 @@ const emit = defineEmits<{
         :class="{ 'state-panel--grid': props.tone === 'grid' }"
         role="status"
     >
-        <div v-if="props.tone === 'grid'" class="state-panel__grid" aria-hidden="true">
-            <span v-for="index in 18" :key="index" class="state-panel__tile" />
+        <div v-if="props.tone === 'grid'" class="state-panel__loading">
+            <PxSpin size="medium" />
+            <span v-if="props.title" class="state-panel__loading-text">{{ props.title }}</span>
         </div>
         <PxSkeleton v-else-if="props.tone === 'loading'" :rows="4" class="state-panel__skeleton" />
         <PxResult
@@ -68,49 +71,21 @@ const emit = defineEmits<{
     width: min(480px, 100%);
 }
 
-/* 网格占位：与瀑布流同一套列宽节奏，加载完成后只换内容不换版心。 */
+/* 首屏加载：一个居中的轻量指示，版面交给内容到位后再展开。 */
 .state-panel--grid {
-    justify-content: flex-start;
+    justify-content: center;
     padding: var(--px-page-gutter);
-    text-align: start;
 }
 
-.state-panel__grid {
-    display: grid;
-    width: 100%;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: var(--px-space-12);
+.state-panel__loading {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-14);
 }
 
-.state-panel__tile {
-    min-height: 180px;
-    border: 1px solid var(--px-color-border-subtle);
-    border-radius: var(--px-radius-12);
-    background: var(--px-color-bg-2);
-    animation: px-grid-pulse 1.4s var(--px-ease-standard) infinite;
-}
-
-.state-panel__tile:nth-child(3n) {
-    min-height: 220px;
-}
-
-.state-panel__tile:nth-child(4n) {
-    min-height: 150px;
-}
-
-@keyframes px-grid-pulse {
-    0%,
-    100% {
-        opacity: 0.65;
-    }
-    50% {
-        opacity: 1;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .state-panel__tile {
-        animation: none;
-    }
+.state-panel__loading-text {
+    line-height: var(--px-line-height-normal);
 }
 </style>

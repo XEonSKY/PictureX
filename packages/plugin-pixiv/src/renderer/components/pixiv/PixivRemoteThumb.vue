@@ -178,22 +178,14 @@ const showPlaceholder = computed<boolean>(
     object-fit: cover;
 }
 
-/* 未进视口时只留极轻的呼吸底，不整块闪烁，避免长列表滚动时晃眼。 */
+/*
+ * 未进视口时的底：一块静态的浅底，不做整块呼吸。
+ * 长列表里几十张同时呼吸会形成一片「灰色墙」，看起来像加载层卡住。
+ */
 .remote-thumb__skeleton {
     width: 100%;
     height: 100%;
     background: var(--px-color-bg-2);
-    animation: remote-thumb-pulse var(--px-motion-slow) var(--px-ease-standard) infinite alternate;
-}
-
-@keyframes remote-thumb-pulse {
-    from {
-        opacity: 0.6;
-    }
-
-    to {
-        opacity: 1;
-    }
 }
 
 /* 列表布局里缩略图只有 56px，文案收起避免挤压。 */
@@ -207,10 +199,6 @@ const showPlaceholder = computed<boolean>(
 /* 环形进度自己负责铺满与居中，容器尺寸变化时不会推动封面。 */
 
 @media (prefers-reduced-motion: reduce) {
-    .remote-thumb__skeleton {
-        animation: none;
-    }
-
     .remote-thumb__image {
         transition: none;
         opacity: 1;

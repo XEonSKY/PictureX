@@ -2,7 +2,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { PixivClient } from '../../src/backend/client.ts'
+import {
+    isPixivRateLimitError,
+    PixivClient,
+    resetPixivRateLimitState,
+} from '../../src/backend/client.ts'
 import {
     clearPixivCredentials,
     exchangeRefreshToken,
@@ -41,6 +45,11 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('Pixiv 客户端', () => {
+    // 冷却与自适应间隔是模块级状态，用例之间必须归零，否则后面的请求会真的睡。
+    afterEach(() => {
+        resetPixivRateLimitState()
+    })
+
     it('解析插画详情', async () => {
         const client = new PixivClient({
             accessToken: 'token',
@@ -176,6 +185,42 @@ describe('Pixiv 客户端', () => {
         })
         const detail = await client.userDetail('77')
         expect(detail.coverUrl).toBe('https://cover')
+    })
+
+    it('403 带限流头时按限流重试，不判定登录失效', async () => {
+        let calls = 0
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            sleep: async () => undefined,
+            fetchImpl: (async () => {
+                calls += 1
+                if (calls === 1) {
+                    return new Response('', {
+                        status: 403,
+                        headers: { 'retry-after': '1' },
+                    })
+                }
+                return jsonResponse(detailPayload)
+            }) as typeof fetch,
+        })
+        const detail = await client.illustDetail('123456')
+        expect(detail.id).toBe('123456')
+        expect(calls).toBe(2)
+    })
+
+    it('凭证续期后仍 403 归为风控限流，而不是登录失效', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            sleep: async () => undefined,
+            onUnauthorized: async () => 'fresh-token',
+            fetchImpl: (async () => new Response('', { status: 403 })) as typeof fetch,
+        })
+        // 不能抛 UNAUTHORIZED：同步层看到限流会等待后重试，看到登录失效才会停。
+        await expect(client.illustDetail('123456')).rejects.toSatisfy((error: unknown) =>
+            isPixivRateLimitError(error),
+        )
     })
 
     it('鉴权失效与作品删除返回明确错误', async () => {

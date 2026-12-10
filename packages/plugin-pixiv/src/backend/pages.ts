@@ -11,7 +11,7 @@ import { mergeAssetTags } from '@picturex/core/tags'
 import { pixivAppHeaders } from './headers'
 import { parseJsonStringArray } from './json-array'
 import { adoptUnlinkedAssetByHash } from './local-cache'
-import { resolveDeviceId } from './store'
+import { markPixivWorksLocal, resolveDeviceId } from './store'
 import { pixivTempDir } from './paths'
 import { sleep } from '@picturex/core/utils'
 
@@ -272,6 +272,8 @@ export async function downloadMissingPages(
                          VALUES (?, ?, ?, ?)`,
                     )
                     .run(options.albumId, written.seq, options.illustId, page.index)
+                // 补页同样产生本地资产：置「本地存在过」，作品库与本地计数立即增长。
+                markPixivWorksLocal(options.database, [options.illustId], Date.now())
                 if (options.tags.length > 0) {
                     mergeAssetTags(options.database, options.albumId, written.seq, [
                         ...options.tags,

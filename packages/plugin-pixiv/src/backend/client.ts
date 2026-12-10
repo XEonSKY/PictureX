@@ -66,6 +66,36 @@ let adaptiveIntervalMs = 0
 /** 自适应间隔上限。 */
 const MAX_ADAPTIVE_INTERVAL_MS = 8_000
 
+/**
+ * 按剩余配额主动放慢请求节奏。
+ *
+ * 上游会在响应头给出当窗口剩余次数；等到真正 429 才退避，用户看到的就是
+ * 「跑到一半停住」。这里在余量见底前先拉开间隔，把限流挡在发生之前。
+ *
+ * @param raw 响应头里的剩余次数
+ * @returns 无
+ */
+function paceByRemainingQuota(raw: string | null): void {
+    if (raw === null) {
+        return
+    }
+    const remaining = Number(raw)
+    if (!Number.isFinite(remaining)) {
+        return
+    }
+    // 余量越低，间隔越大：≤30 先到 1.2s，归零前后到 2.5s，给窗口恢复留时间。
+    const target = remaining <= 0 ? 2_500 : remaining <= 10 ? 2_000 : remaining <= 30 ? 1_200 : 0
+    if (target === 0) {
+        return
+    }
+    // 加一点抖动，避免多个任务在同一时刻再次齐步打上去。
+    const jitter = Math.round(Math.random() * 300)
+    adaptiveIntervalMs = Math.max(
+        adaptiveIntervalMs,
+        Math.min(MAX_ADAPTIVE_INTERVAL_MS, target + jitter),
+    )
+}
+
 /** 单次限流冷却上限：上游给再长也不把任务卡死。 */
 const MAX_RATE_LIMIT_WAIT_MS = 10 * 60_000
 
@@ -87,6 +117,20 @@ const MAX_INLINE_COOLDOWN_WAIT_MS = 10_000
 export function pixivRateLimitRemainingMs(now = Date.now()): number {
     return Math.max(0, rateLimitUntil - now)
 }
+/**
+ * 清空进程级限流状态。
+ *
+ * 只给测试与「重新登录」这类需要干净起点的场景使用：冷却与自适应间隔
+ * 都是模块级状态，跨用例会互相影响。
+ *
+ * @returns 无
+ */
+export function resetPixivRateLimitState(): void {
+    rateLimitUntil = 0
+    rateLimitStrikes = 0
+    adaptiveIntervalMs = 0
+}
+
 /**
  * 记录一次限流并延长进程级冷却。
  *
@@ -743,7 +787,7 @@ export class PixivClient {
             const response = await pRetry(
                 async () => {
                     const current = await this.send(path, init)
-                    if (current.status === 429 || current.status >= 500) {
+                    if (current.status === 429 || current.status === 403 || current.status >= 500) {
                         const retryAfter = Number(current.headers.get('retry-after') ?? 0)
                         if (current.status === 429) {
                             const waitMs = registerRateLimit(retryAfter > 0 ? retryAfter * 1000 : 0)
@@ -754,6 +798,21 @@ export class PixivClient {
                             )
                             throw new RetryableError(`Pixiv 请求被限流：HTTP 429`, waitMs, true)
                         }
+                        if (current.status === 403) {
+                            // 只有带了限流迹象的 403 才在请求内重试；其余交给外层判续期。
+                            const remaining = current.headers.get('x-ratelimit-remaining')
+                            if (retryAfter > 0 || remaining === '0') {
+                                const waitMs = registerRateLimit(
+                                    retryAfter > 0 ? retryAfter * 1000 : 0,
+                                )
+                                adaptiveIntervalMs = Math.min(
+                                    MAX_ADAPTIVE_INTERVAL_MS,
+                                    Math.max(2_000, adaptiveIntervalMs * 2),
+                                )
+                                throw new RetryableError('Pixiv 请求被限流：HTTP 403', waitMs, true)
+                            }
+                            return current
+                        }
                         throw new RetryableError(
                             `Pixiv 请求失败：HTTP ${String(current.status)}`,
                             retryAfter * 1000,
@@ -762,6 +821,8 @@ export class PixivClient {
                     // 成功响应说明限流窗口已经过去，逐步恢复正常的请求节奏。
                     rateLimitStrikes = 0
                     adaptiveIntervalMs = Math.max(0, adaptiveIntervalMs - 50)
+                    // 主动预防：剩余配额见底前先放慢，而不是等撞上 429 才退避。
+                    paceByRemainingQuota(current.headers.get('x-ratelimit-remaining'))
                     return current
                 },
                 {
@@ -795,8 +856,27 @@ export class PixivClient {
                     continue
                 }
             }
-            if (response.status === 401 || response.status === 403) {
+            if (response.status === 401) {
                 // 认证失效是终态：必须让上层直接失败并提示重新登录，不能计入熔断计数。
+                throw new AppError('UNAUTHORIZED', 'Pixiv 登录已失效，请重新登录')
+            }
+            if (response.status === 403) {
+                // 403 有两种来源：真的失效，以及风控/限流。
+                // 带限流头的已在请求内重试；这里只需要判断续期与真正的登录失效。
+                if (!renewed && this.onUnauthorized) {
+                    renewed = true
+                    const next = await this.onUnauthorized()
+                    if (next) {
+                        this.accessToken = next
+                        continue
+                    }
+                }
+                if (renewed) {
+                    // 凭证刚续期仍被拒绝：这是上游风控而不是登录问题，按长冷却重试。
+                    const waitMs = registerRateLimit(0)
+                    adaptiveIntervalMs = Math.min(MAX_ADAPTIVE_INTERVAL_MS, 4_000)
+                    throw new RetryableError('Pixiv 请求被拒绝：HTTP 403', waitMs, true)
+                }
                 throw new AppError('UNAUTHORIZED', 'Pixiv 登录已失效，请重新登录')
             }
             if (response.status === 404) {

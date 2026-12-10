@@ -186,6 +186,10 @@ describe('Pixiv 批量下载', () => {
             )
             .all() as unknown as { page_index: number }[]
         expect(links.map((row) => row.page_index)).toEqual([1])
+        // 下载落盘必须置「本地存在过」：作品库与本地计数都靠这一位增长。
+        expect(
+            db.prepare("SELECT has_local_ever AS flag FROM pixiv_illusts WHERE id = '701'").get(),
+        ).toEqual({ flag: 1 })
     })
 
     it('页数或字节不完整时标记 partial 并给出缺失页数', async () => {
