@@ -178,21 +178,60 @@ export function upgradePixivSchema(database: AppDatabase): void {
         return
     }
     const existing = new Set(columns.map((column) => column.name))
-    let addedLocalEver = false
     for (const column of localOriginColumns) {
         if (existing.has(column.name)) {
             continue
         }
         database.handle.exec(`ALTER TABLE pixiv_illusts ADD COLUMN ${column.ddl}`)
-        if (column.name === 'has_local_ever') {
-            addedLocalEver = true
-        }
     }
-    if (!addedLocalEver) {
+    backfillLocalOrigin(database)
+}
+
+/**
+ * 把「本地已有资产」的作品补写为本地存在过。
+ *
+ * 每次启动都执行：早期版本下载与补页只写 `pixiv_links` 而没有写标记，
+ * 这类库的列已经存在、升级分支不会重复回填，用户会看到本地作品库不增长。
+ * 语句只命中 `has_local_ever = 0` 且有链接的行，按 `illust_id` 走索引，重复执行无副作用。
+ *
+ * @param database 应用数据库
+ * @returns 无
+ * @throws {Error} 回填失败时抛出
+ */
+export function backfillLocalOrigin(database: AppDatabase): void {
+    // 极早期或残缺库可能还没有 assets 表：此时只补标记，不补时间字段。
+    const hasAssets =
+        database.handle
+            .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'assets'")
+            .get() !== undefined
+    if (!hasAssets) {
+        database.handle.exec(`UPDATE pixiv_illusts
+            SET has_local_ever = 1
+            WHERE has_local_ever = 0
+              AND EXISTS (
+                  SELECT 1 FROM pixiv_links AS link
+                  WHERE link.illust_id = pixiv_illusts.id
+              )`)
         return
     }
     database.handle.exec(`UPDATE pixiv_illusts
-        SET has_local_ever = 1
+        SET has_local_ever = 1,
+            local_first_seen_at = COALESCE(
+                local_first_seen_at,
+                (SELECT MIN(asset.added_at)
+                 FROM pixiv_links AS link
+                 JOIN assets AS asset
+                   ON asset.album_id = link.album_id AND asset.seq = link.asset_seq
+                 WHERE link.illust_id = pixiv_illusts.id)
+            ),
+            local_last_seen_at = COALESCE(
+                local_last_seen_at,
+                (SELECT MAX(asset.added_at)
+                 FROM pixiv_links AS link
+                 JOIN assets AS asset
+                   ON asset.album_id = link.album_id AND asset.seq = link.asset_seq
+                 WHERE link.illust_id = pixiv_illusts.id)
+            )
         WHERE has_local_ever = 0
           AND EXISTS (
               SELECT 1 FROM pixiv_links AS link

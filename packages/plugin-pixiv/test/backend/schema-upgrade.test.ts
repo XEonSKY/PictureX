@@ -74,7 +74,7 @@ describe('Pixiv schema v2', () => {
         )
     })
 
-    it('旧库补列后回填仍被链接引用的作品，且重复升级不回退标记', () => {
+    it('旧库补列后回填仍被链接引用的作品', () => {
         const legacy = createLegacyDatabase()
         upgradePixivSchema(legacy)
         expect(columnNames(legacy, 'pixiv_illusts')).toEqual(
@@ -94,13 +94,22 @@ describe('Pixiv schema v2', () => {
             .get('2') as { has_local_ever: number }
         expect(onlineOnly.has_local_ever).toBe(0)
 
-        // 再次升级不重复回填，也不会把运行期清掉的标记重新置回。
+        // 链接仍在但标记被清（早期版本只写链接不写标记）：再启动一次必须补回来。
         legacy.handle.prepare('UPDATE pixiv_illusts SET has_local_ever = 0 WHERE id = ?').run('1')
         upgradePixivSchema(legacy)
-        const after = legacy.handle
+        const repaired = legacy.handle
             .prepare('SELECT has_local_ever FROM pixiv_illusts WHERE id = ?')
             .get('1') as { has_local_ever: number }
-        expect(after.has_local_ever).toBe(0)
+        expect(repaired.has_local_ever).toBe(1)
+
+        // 链接被真的删除后不再算本地存在：标记保持清空。
+        legacy.handle.prepare("DELETE FROM pixiv_links WHERE illust_id = '1'").run()
+        legacy.handle.prepare('UPDATE pixiv_illusts SET has_local_ever = 0 WHERE id = ?').run('1')
+        upgradePixivSchema(legacy)
+        const removed = legacy.handle
+            .prepare('SELECT has_local_ever FROM pixiv_illusts WHERE id = ?')
+            .get('1') as { has_local_ever: number }
+        expect(removed.has_local_ever).toBe(0)
         legacy.handle.close()
     })
 })
