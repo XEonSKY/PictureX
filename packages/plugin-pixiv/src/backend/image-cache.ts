@@ -733,24 +733,36 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
     }
 
     /**
+     * 按分区推导缓存来源。
+     *
+     * 头像与封面属于用户资料图片，其余分区都是在线浏览产生的图片缓存；
+     * `local` 预留给本地来源的条目，当前落盘路径不会写这个值。
+     *
+     * @param partition 缓存分区
+     * @returns 索引来源
+     */
+    function sourceOfPartition(partition: PixivImagePartition): 'online' | 'profile' {
+        return partition === 'avatar' || partition === 'cover' ? 'profile' : 'online'
+    }
+
+    /**
      * 把缓存条目写进索引表，供离线地址解析使用。
+     *
+     * 命中已有文件时只刷新 `last_access`，不用分区默认值覆盖原来源，
+     * 避免把之前已标记的来源改写成另一类。
      *
      * @param entry 缓存条目
      * @param url 规范化后的远程地址
      * @param hit 是否命中已有文件
      * @returns 无
      */
-    function indexEntry(
-        entry: PixivImageCacheEntry,
-        url: string,
-        hit: boolean,
-        source: 'proxy' | 'profile' = isPackPartition(entry.partition) ? 'profile' : 'proxy',
-    ): void {
+    function indexEntry(entry: PixivImageCacheEntry, url: string, hit: boolean): void {
         const db = options.database
         if (!db) {
             return
         }
         const now = options.now ? options.now() : Date.now()
+        const sourceUpdate = hit ? '' : ',\n                source = excluded.source'
         db.prepare(
             `INSERT INTO pixiv_image_cache
                 (cache_key, url, partition, ext, bytes, width, height, fetched_at,
@@ -763,8 +775,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
                 bytes = excluded.bytes,
                 width = excluded.width,
                 height = excluded.height,
-                last_access = excluded.last_access,
-                source = excluded.source`,
+                last_access = excluded.last_access${sourceUpdate}`,
         ).run(
             entry.cacheKey,
             url,
@@ -775,7 +786,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             entry.height,
             now,
             now,
-            source,
+            sourceOfPartition(entry.partition),
         )
         if (hit) {
             db.prepare('UPDATE pixiv_image_cache SET last_access = ? WHERE cache_key = ?').run(
@@ -1007,7 +1018,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
                     width: encoded.width,
                     height: encoded.height,
                 }
-                indexEntry(entry, url, false, 'profile')
+                indexEntry(entry, url, false)
                 emit(scope, cacheKey, 'decoding', 1, undefined, receivedBytes, totalBytes)
                 enforceProfileQuota(profileDir, partition, quota)
                 emit(scope, cacheKey, 'done', 1, undefined, receivedBytes, totalBytes)

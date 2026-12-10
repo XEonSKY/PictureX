@@ -1,5 +1,5 @@
 import { openAppDatabase, type AppDatabase } from '@picturex/core/db'
-import { pixivSchema } from '../src/schema.ts'
+import { pixivSchema, upgradePixivSchema } from '../src/schema.ts'
 
 export type { AppDatabase }
 
@@ -12,5 +12,6 @@ export type { AppDatabase }
 export function openPixivDatabase(path: string): AppDatabase {
     const database = openAppDatabase(path)
     database.handle.exec(pixivSchema)
+    upgradePixivSchema(database)
     return database
 }

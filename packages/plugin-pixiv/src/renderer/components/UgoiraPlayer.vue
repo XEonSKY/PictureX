@@ -1,200 +1,245 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { UgoiraMeta, UgoiraResult } from '@picturex/contracts'
-import { PxButton, PxDialog } from '@xeonsky/app-ui'
+import { PxButton } from '@xeonsky/app-ui'
 import { convertUgoira, getUgoiraMeta } from '../api/pixiv'
 import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 
-/** Component props. */
-const props = defineProps<{
-    /** Pixiv illust id. */
-    illustId: string
-    /** Dialog visible state. */
-    open: boolean
-}>()
-
-const emit = defineEmits<{
-    close: []
-}>()
+/** 组件属性。 */
+const props = withDefaults(
+    defineProps<{
+        /** Pixiv 插画 ID */
+        illustId: string
+        /** 是否处于激活状态；关闭查看器或切走后为 false */
+        active?: boolean
+        /** 转换期间展示的封面地址 */
+        coverUrl?: string | null
+        /** 作品标题，用于图片替代文本 */
+        label?: string
+    }>(),
+    { active: true, coverUrl: null, label: '' },
+)
 
 const meta = ref<UgoiraMeta | null>(null)
 const result = ref<UgoiraResult | null>(null)
-const loading = ref(false)
-const converting = ref(false)
 const error = ref<string | null>(null)
 
-/** Token guarding against stale metadata loads. */
-let loadToken = 0
-/** Token guarding against stale conversions. */
-let convertToken = 0
+/** 当前加载序号；递增即让旧请求的回包失效，关闭或切作品时无需等待网络。 */
+let runToken = 0
+
+/** 元数据会话缓存：同一作品重复打开不再请求上游。 */
+const metaCache = new Map<string, Promise<UgoiraMeta>>()
+
+/** 进行中的转换：同一作品重复打开复用同一请求，避免后台重复转码。 */
+const pendingConversions = new Map<string, Promise<UgoiraResult>>()
 
 /**
- * Format a duration in milliseconds.
+ * 发起或复用一次转换请求。
  *
- * @param durationMs Duration in milliseconds
- * @returns Duration label such as 1.2s
+ * @param illustId 插画 ID
+ * @returns 转换结果
  */
-function formatDuration(durationMs: number): string {
-    return `${(durationMs / 1000).toFixed(1)}s`
+function shareConversion(illustId: string): Promise<UgoiraResult> {
+    const existing = pendingConversions.get(illustId)
+    if (existing) {
+        return existing
+    }
+    const next = convertUgoira(illustId)
+    pendingConversions.set(illustId, next)
+    void next
+        .finally(() => {
+            if (pendingConversions.get(illustId) === next) {
+                pendingConversions.delete(illustId)
+            }
+        })
+        .catch(() => {
+            // 失败由调用方处理，这里只负责清理进行中标记。
+        })
+    return next
 }
 
 /**
- * Load ugoira metadata for the current illust.
+ * 读取元数据；失败不阻塞播放，只影响帧数与时长的展示。
  *
- * @returns Nothing
+ * @param token 发起时的加载序号
+ * @param illustId 插画 ID
+ * @returns 无
  */
-async function loadMeta(): Promise<void> {
-    const token = ++loadToken
-    convertToken += 1
-    meta.value = null
-    result.value = null
-    error.value = null
-    converting.value = false
-    if (!props.open || !props.illustId) {
-        loading.value = false
-        return
-    }
-    loading.value = true
+async function loadMeta(token: number, illustId: string): Promise<void> {
     try {
-        const next = await getUgoiraMeta(props.illustId)
-        if (token !== loadToken) {
-            return
+        let pending = metaCache.get(illustId)
+        if (!pending) {
+            pending = getUgoiraMeta(illustId)
+            metaCache.set(illustId, pending)
+            void pending.catch(() => {
+                if (metaCache.get(illustId) === pending) {
+                    metaCache.delete(illustId)
+                }
+            })
         }
-        meta.value = next
-    } catch (caught) {
-        if (token !== loadToken) {
-            return
+        const next = await pending
+        if (token === runToken) {
+            meta.value = next
         }
-        error.value = describeIpcError(caught, t('common.error'))
-    } finally {
-        if (token === loadToken) {
-            loading.value = false
-        }
+    } catch {
+        // 元数据只是装饰：转换成功时仍能播放，转换失败时由转换错误给出提示。
     }
 }
 
 /**
- * Convert the ugoira frames into a playable animation.
+ * 自动读取元数据并开始转换。
  *
- * @returns Nothing
+ * 先展示封面与骨架，命中缓存时首帧很快出现；关闭或切换作品通过序号让旧回包失效。
+ *
+ * @param token 发起时的加载序号
+ * @param illustId 插画 ID
+ * @returns 无
  */
-async function convert(): Promise<void> {
-    if (!meta.value || converting.value) {
-        return
-    }
-    const token = ++convertToken
-    converting.value = true
-    error.value = null
+async function startConversion(token: number, illustId: string): Promise<void> {
     try {
-        const next = await convertUgoira(props.illustId)
-        if (token !== convertToken) {
+        const next = await shareConversion(illustId)
+        if (token !== runToken) {
             return
         }
         result.value = next
+        error.value = null
     } catch (caught) {
-        if (token !== convertToken) {
+        if (token !== runToken) {
             return
         }
         error.value = describeIpcError(caught, t('common.error'))
-    } finally {
-        if (token === convertToken) {
-            converting.value = false
-        }
     }
 }
 
+/**
+ * 重置状态并按当前作品重新开始。
+ *
+ * @returns 无
+ */
+function start(): void {
+    runToken += 1
+    const token = runToken
+    meta.value = null
+    result.value = null
+    error.value = null
+    const illustId = props.illustId
+    if (!props.active || !illustId) {
+        return
+    }
+    void loadMeta(token, illustId)
+    void startConversion(token, illustId)
+}
+
+/**
+ * 失败后重试：丢弃元数据缓存并重新开始。
+ *
+ * @returns 无
+ */
+function retry(): void {
+    metaCache.delete(props.illustId)
+    start()
+}
+
+/** 帧数：优先用元数据，缓存命中时回落到转换结果。 */
+const frameCount = computed<number>(() => meta.value?.frameCount ?? result.value?.frameCount ?? 0)
+/** 时长：优先用元数据，缓存命中时回落到转换结果。 */
+const durationMs = computed<number>(() => meta.value?.durationMs ?? result.value?.durationMs ?? 0)
+/** 无障碍标题。 */
+const label = computed<string>(() => props.label || t('pixiv.ugoira'))
+
+/**
+ * 格式化时长。
+ *
+ * @param value 毫秒
+ * @returns 形如 1.2s 的文案
+ */
+function formatDuration(value: number): string {
+    return `${(value / 1000).toFixed(1)}s`
+}
+
 watch(
-    () => [props.open, props.illustId] as const,
+    () => [props.active, props.illustId] as const,
     () => {
-        void loadMeta()
+        start()
     },
     { immediate: true },
 )
+
+onBeforeUnmount(() => {
+    // 递增序号让仍在进行的回包彻底失效，晚到的结果不会写到已卸载的组件上。
+    runToken += 1
+})
 </script>
 
 <template>
-    <PxDialog
-        :open="props.open"
-        :title="t('pixiv.ugoira')"
-        :ok-text="t('common.close')"
-        :cancel-text="t('common.cancel')"
-        @confirm="emit('close')"
-        @cancel="emit('close')"
-    >
-        <div class="ugoira">
-            <p v-if="loading" class="ugoira__hint" role="status">{{ t('common.loading') }}</p>
-            <template v-else-if="meta">
-                <p class="ugoira__meta">
-                    <span>{{ t('pixiv.ugoira') }} &middot; {{ meta.frameCount }}</span>
-                    <span>{{ formatDuration(meta.durationMs) }}</span>
-                </p>
-                <p v-if="error" class="ugoira__error" role="alert">{{ error }}</p>
-                <div v-if="!result" class="ugoira__actions">
-                    <PxButton
-                        type="primary"
-                        :loading="converting"
-                        :disabled="converting"
-                        @click="convert"
-                    >
-                        {{ t('pixiv.playUgoira') }}
-                    </PxButton>
-                </div>
-                <figure v-else class="ugoira__stage">
-                    <img
-                        class="ugoira__image"
-                        :src="result.url"
-                        :alt="t('pixiv.ugoira')"
-                        draggable="false"
-                    />
-                    <figcaption class="ugoira__meta">
-                        <span>{{ t('pixiv.ugoira') }} &middot; {{ result.frameCount }}</span>
-                        <span>{{ formatDuration(result.durationMs) }}</span>
-                    </figcaption>
-                </figure>
-            </template>
-            <p v-else-if="error" class="ugoira__error" role="alert">{{ error }}</p>
+    <div class="ugoira">
+        <figure v-if="result && props.active" class="ugoira__stage">
+            <img class="ugoira__image" :src="result.url" :alt="label" draggable="false" />
+            <figcaption class="ugoira__meta">
+                <span>{{ t('pixiv.ugoira') }} &middot; {{ frameCount }}</span>
+                <span>{{ formatDuration(durationMs) }}</span>
+            </figcaption>
+        </figure>
+
+        <div v-else-if="error && props.active" class="ugoira__fallback" role="alert">
+            <img
+                v-if="props.coverUrl"
+                class="ugoira__cover"
+                :src="props.coverUrl"
+                alt=""
+                draggable="false"
+            />
+            <div class="ugoira__panel">
+                <p class="ugoira__error">{{ t('pixiv.ugoira.failed') }}</p>
+                <p class="ugoira__detail">{{ error }}</p>
+                <PxButton type="primary" size="small" @click.stop="retry">
+                    {{ t('common.retry') }}
+                </PxButton>
+            </div>
         </div>
-    </PxDialog>
+
+        <div
+            v-else-if="props.active && props.illustId"
+            class="ugoira__pending"
+            role="status"
+            :aria-label="t('pixiv.ugoira.converting')"
+        >
+            <img
+                v-if="props.coverUrl"
+                class="ugoira__cover ugoira__cover--pending"
+                :src="props.coverUrl"
+                alt=""
+                draggable="false"
+            />
+            <span v-else class="ugoira__skeleton" aria-hidden="true"></span>
+            <span class="ugoira__progress" aria-hidden="true"></span>
+            <span class="ugoira__hint">{{ t('pixiv.ugoira.converting') }}</span>
+            <span v-if="meta" class="ugoira__meta">
+                <span>{{ t('pixiv.ugoira') }} &middot; {{ meta.frameCount }}</span>
+                <span>{{ formatDuration(meta.durationMs) }}</span>
+            </span>
+        </div>
+    </div>
 </template>
 
 <style scoped>
 .ugoira {
+    position: relative;
     display: flex;
-    flex-direction: column;
-    gap: var(--px-space-12);
-}
-
-.ugoira__hint {
-    margin: 0;
-    color: var(--px-color-text-2);
-    font-size: var(--px-font-size-12);
-}
-
-.ugoira__meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--px-space-8);
-    margin: 0;
-    color: var(--px-color-text-2);
-    font-size: var(--px-font-size-12);
-}
-
-.ugoira__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--px-space-8);
-}
-
-.ugoira__error {
-    margin: 0;
-    color: var(--px-color-danger-fg);
-    font-size: var(--px-font-size-12);
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
 }
 
 .ugoira__stage {
     display: flex;
+    max-width: 100%;
+    max-height: 100%;
     flex-direction: column;
+    align-items: center;
     gap: var(--px-space-8);
     margin: 0;
 }
@@ -204,16 +249,136 @@ watch(
     width: auto;
     max-width: 100%;
     height: auto;
-    max-height: 60vh;
-    margin-inline: auto;
+    max-height: calc(100vh - var(--px-space-40) - var(--px-space-40));
     border-radius: var(--px-radius-8);
     background: var(--px-color-bg-2);
     object-fit: contain;
+    user-select: none;
 }
 
-@media (min-width: 840px) {
-    .ugoira__image {
-        max-height: 70vh;
+.ugoira__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--px-space-8);
+    margin: 0;
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+}
+
+.ugoira__pending,
+.ugoira__fallback {
+    position: relative;
+    display: flex;
+    width: min(100%, 720px);
+    max-height: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--px-space-12);
+}
+
+.ugoira__cover {
+    display: block;
+    width: auto;
+    max-width: 100%;
+    height: auto;
+    max-height: calc(100vh - var(--px-space-40) - var(--px-space-40));
+    border-radius: var(--px-radius-8);
+    object-fit: contain;
+}
+
+.ugoira__cover--pending {
+    opacity: 0.55;
+}
+
+.ugoira__skeleton {
+    width: 200px;
+    height: 150px;
+    border-radius: var(--px-radius-16);
+    background: var(--px-color-media-line-strong);
+    animation: ugoira-pulse var(--px-motion-slow) var(--px-ease-standard) infinite alternate;
+}
+
+.ugoira__progress {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    width: min(240px, 60%);
+    height: 4px;
+    border-radius: var(--px-radius-8);
+    background: var(--px-color-media-line-strong);
+}
+
+.ugoira__progress::after {
+    position: absolute;
+    width: 40%;
+    height: 100%;
+    background: var(--px-color-brand);
+    border-radius: inherit;
+    animation: ugoira-progress var(--px-motion-slow) var(--px-ease-standard) infinite;
+    content: '';
+    inset-block: 0;
+    inset-inline-start: -40%;
+}
+
+.ugoira__hint {
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+}
+
+.ugoira__fallback .ugoira__panel {
+    position: absolute;
+    display: flex;
+    max-width: min(360px, calc(100% - var(--px-space-32)));
+    flex-direction: column;
+    align-items: center;
+    gap: var(--px-space-8);
+    padding: var(--px-space-16);
+    border: 1px solid var(--px-color-media-line-strong);
+    border-radius: var(--px-radius-16);
+    background: var(--px-color-media-panel-strong);
+    text-align: center;
+}
+
+.ugoira__error {
+    margin: 0;
+    color: var(--px-color-danger-fg);
+    font-size: var(--px-font-size-14);
+    font-weight: 600;
+}
+
+.ugoira__detail {
+    margin: 0;
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
+    word-break: break-word;
+}
+
+@keyframes ugoira-pulse {
+    from {
+        opacity: 0.4;
+    }
+
+    to {
+        opacity: 0.9;
+    }
+}
+
+@keyframes ugoira-progress {
+    from {
+        inset-inline-start: -40%;
+    }
+
+    to {
+        inset-inline-start: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ugoira__skeleton,
+    .ugoira__progress::after {
+        animation: none;
     }
 }
 </style>

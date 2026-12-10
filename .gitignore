@@ -4,6 +4,7 @@ node_modules/
 # AI 协作文档只保留本地，不进入版本库
 AGENTS.md
 .agents/
+.workbuddy/
 
 # 开发期产物与数据
 .dev/

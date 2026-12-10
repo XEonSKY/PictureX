@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { resolveListColumns } from '../../../src/lib/asset-grid/list-columns.ts'
+import {
+    albumListColumns,
+    resolveCustomListColumns,
+    resolveListColumns,
+} from '../../../src/lib/asset-grid/list-columns.ts'
 
 /**
  * 统计模板里的轨道数量。
@@ -23,61 +27,66 @@ function trackCount(template: string): number {
 }
 
 describe('resolveListColumns', () => {
-    it('超宽窗口显示全部列', () => {
+    it('超宽窗口显示相册全部列，且没有行尾操作列', () => {
         const layout = resolveListColumns(1400)
-        expect(layout.showSize).toBe(true)
-        expect(layout.showType).toBe(true)
-        expect(layout.showTaken).toBe(true)
-        expect(layout.showAdded).toBe(true)
-        expect(layout.showFavorite).toBe(true)
-        expect(layout.showActions).toBe(true)
-        expect(trackCount(layout.template)).toBe(10)
+        const keys = layout.columns.map((column) => column.key)
+        expect(keys).toEqual([
+            'select',
+            'thumb',
+            'name',
+            'size',
+            'type',
+            'dimensions',
+            'taken',
+            'added',
+            'favorite',
+        ])
+        expect(keys).not.toContain('actions')
+        expect(layout.template).not.toContain('72px')
+        expect(trackCount(layout.template)).toBe(9)
     })
 
     it('宽度不够时先放弃导入时间列', () => {
         const layout = resolveListColumns(900)
-        expect(layout.showAdded).toBe(false)
-        expect(layout.showTaken).toBe(true)
-        expect(trackCount(layout.template)).toBe(9)
+        expect(layout.columns.some((column) => column.key === 'added')).toBe(false)
+        expect(layout.columns.some((column) => column.key === 'taken')).toBe(true)
+        expect(trackCount(layout.template)).toBe(8)
     })
 
-    it('继续变窄时放弃拍摄时间与类型列', () => {
+    it('继续变窄时放弃时间、类型与大小列', () => {
         const narrow = resolveListColumns(700)
-        expect(narrow.showTaken).toBe(false)
-        expect(narrow.showAdded).toBe(false)
-        expect(narrow.showSize).toBe(true)
-        expect(trackCount(narrow.template)).toBe(8)
+        expect(narrow.columns.some((column) => column.key === 'taken')).toBe(false)
+        expect(narrow.columns.some((column) => column.key === 'added')).toBe(false)
+        expect(narrow.columns.some((column) => column.key === 'size')).toBe(true)
+        expect(trackCount(narrow.template)).toBe(7)
 
         const narrower = resolveListColumns(600)
-        expect(narrower.showType).toBe(false)
-        expect(narrower.showSize).toBe(false)
+        expect(narrower.columns.some((column) => column.key === 'type')).toBe(false)
+        expect(narrower.columns.some((column) => column.key === 'size')).toBe(true)
         expect(trackCount(narrower.template)).toBe(6)
     })
 
-    it('窄窗口只保留名称与操作列', () => {
+    it('400px 下只保留选择、缩略图、名称与尺寸列', () => {
         const layout = resolveListColumns(400)
-        expect(layout.showFavorite).toBe(false)
-        expect(layout.showActions).toBe(true)
+        expect(layout.columns.map((column) => column.key)).toEqual([
+            'select',
+            'thumb',
+            'name',
+            'dimensions',
+        ])
         expect(trackCount(layout.template)).toBe(4)
         expect(layout.template).toContain('minmax(160px, 1fr)')
     })
 
-    it('回收站窄屏最后才放弃操作列', () => {
+    it('回收站隐藏收藏列，操作仍走右键菜单', () => {
         const layout = resolveListColumns(400, 12, { trash: true })
-        expect(layout.showFavorite).toBe(false)
-        expect(layout.showActions).toBe(true)
-        expect(layout.template).toContain('72px')
-    })
-
-    it('回收站极窄时操作列也保持最小可用列', () => {
-        const layout = resolveListColumns(300, 12, { trash: true })
-        expect(layout.showActions).toBe(false)
-        expect(trackCount(layout.template)).toBe(3)
+        expect(layout.columns.some((column) => column.key === 'favorite')).toBe(false)
+        expect(layout.columns.some((column) => column.key === 'actions')).toBe(false)
     })
 
     it('极窄窗口只剩选择、缩略图与名称列', () => {
         const layout = resolveListColumns(300)
-        expect(layout.showActions).toBe(false)
+        expect(layout.columns.map((column) => column.key)).toEqual(['select', 'thumb', 'name'])
         expect(trackCount(layout.template)).toBe(3)
     })
 
@@ -92,5 +101,51 @@ describe('resolveListColumns', () => {
             // 名称列的 1fr 至少占最小宽度，加上列间距后仍应放得下。
             expect(fixed + 160 + layout.gap * (tracks - 1)).toBeLessThanOrEqual(width)
         }
+    })
+})
+
+describe('resolveCustomListColumns', () => {
+    it('关闭选择时移除选择列，表头与行仍共用同一份模板', () => {
+        const layout = resolveCustomListColumns(800, 12, albumListColumns, { selection: false })
+        expect(layout.columns.some((column) => column.role === 'select')).toBe(false)
+        expect(trackCount(layout.template)).toBe(layout.columns.length)
+    })
+
+    it('自定义列按 dropOrder 依次放弃，名称列永不消失', () => {
+        const layout = resolveCustomListColumns(360, 12, [
+            { key: 'select', labelKey: '', role: 'select', width: 36 },
+            { key: 'thumb', labelKey: '', role: 'thumb', width: 40 },
+            { key: 'title', labelKey: 'pixiv.sort.title', role: 'name', minWidth: 160 },
+            {
+                key: 'author',
+                labelKey: 'pixiv.filter.authors',
+                role: 'text',
+                width: 120,
+                dropOrder: 2,
+            },
+            {
+                key: 'pages',
+                labelKey: 'pixiv.detail.pageCount',
+                role: 'text',
+                width: 72,
+                align: 'end',
+                dropOrder: 3,
+            },
+            {
+                key: 'bookmark',
+                labelKey: 'list.header.favorite',
+                role: 'icon',
+                width: 40,
+                align: 'center',
+                dropOrder: 4,
+            },
+        ])
+        expect(layout.columns.map((column) => column.key)).toEqual([
+            'select',
+            'thumb',
+            'title',
+            'bookmark',
+        ])
+        expect(layout.template).toContain('minmax(160px, 1fr)')
     })
 })

@@ -1,5 +1,5 @@
 import type { PixivImagePhase, PixivImageUsage } from '@picturex/contracts'
-import { onScopeDispose, ref, watch, type Ref } from 'vue'
+import { getCurrentInstance, nextTick, onMounted, onScopeDispose, ref, watch, type Ref } from 'vue'
 import {
     cachedPixivImageUrl,
     forgetPixivImageFailure,
@@ -66,31 +66,50 @@ export interface UsePixivThumbResult {
     retry: () => void
 }
 
+/** 共享视口观察器：几百张卡片共用一个 IntersectionObserver，避免每个瓦片各建一个。 */
+let visibilityObserver: IntersectionObserver | null = null
+
+/** 元素到一次性回调的映射。 */
+const visibilityCallbacks = new WeakMap<Element, () => void>()
+
 /**
  * 视口懒加载：进入视口前保持 idle，避免长列表一次性打满代理请求。
+ *
+ * 所有卡片共用同一个观察器；元素进入视口后自动退订并执行一次回调。
  *
  * @param element 观察的根节点
  * @param callback 进入视口时触发一次
  * @returns 停止观察函数
  */
-function observeOnce(element: HTMLElement, callback: () => void): () => void {
+export function observeOnce(element: HTMLElement, callback: () => void): () => void {
     if (typeof IntersectionObserver !== 'function') {
         callback()
         return () => {}
     }
-    const observer = new IntersectionObserver(
-        (entries) => {
-            if (!entries.some((entry) => entry.isIntersecting)) {
-                return
-            }
-            observer.disconnect()
-            callback()
-        },
-        { rootMargin: '320px' },
-    )
-    observer.observe(element)
+    if (visibilityObserver === null) {
+        visibilityObserver = new IntersectionObserver(
+            (entries) => {
+                for (const entry of entries) {
+                    if (!entry.isIntersecting) {
+                        continue
+                    }
+                    const run = visibilityCallbacks.get(entry.target)
+                    if (!run) {
+                        continue
+                    }
+                    visibilityCallbacks.delete(entry.target)
+                    visibilityObserver?.unobserve(entry.target)
+                    run()
+                }
+            },
+            { rootMargin: '320px' },
+        )
+    }
+    visibilityCallbacks.set(element, callback)
+    visibilityObserver.observe(element)
     return () => {
-        observer.disconnect()
+        visibilityCallbacks.delete(element)
+        visibilityObserver?.unobserve(element)
     }
 }
 
@@ -127,6 +146,22 @@ export function usePixivThumb(options: UsePixivThumbOptions): UsePixivThumbResul
     let fadeTimer: ReturnType<typeof setTimeout> | undefined
     /** 解析令牌：地址切换后丢弃过期结果。 */
     let token = 0
+    /** 上一次已解析的地址键：两个地址都没变时不做任何动作。 */
+    let lastKey: string | null = null
+    /** 是否已经挂载：挂载前不观察视口，避免 root 为空时一次性解析全量。 */
+    let mounted = false
+
+    /**
+     * 读取当前地址键。
+     *
+     * 分别取两个字符串再拼接，不返回新数组：数组每次都是新引用，
+     * 会让 watch 在无关更新时也重跑并清空已解码的图片。
+     *
+     * @returns 稳定地址键
+     */
+    function addressKey(): string {
+        return `${options.localUrl?.() ?? ''}\u0000${options.remoteUrl?.() ?? ''}`
+    }
 
     /** 清掉淡出计时器。 */
     function clearFade(): void {
@@ -306,13 +341,40 @@ export function usePixivThumb(options: UsePixivThumbOptions): UsePixivThumbResul
     }
 
     watch(
-        () => [options.localUrl?.() ?? null, options.remoteUrl?.() ?? null] as const,
+        addressKey,
         () => {
+            const key = addressKey()
+            if (key === lastKey) {
+                // 地址没变：保留当前已解码的图片，只等待下次真正换源。
+                return
+            }
+            lastKey = key
             localRejected = false
-            activate()
+            if (mounted) {
+                activate()
+            }
         },
-        { immediate: true },
+        { flush: 'post' },
     )
+
+    if (getCurrentInstance() !== null) {
+        onMounted(() => {
+            mounted = true
+            lastKey = addressKey()
+            // 挂载后 rootRef 才有值，此时再观察视口；root 尚未渲染时等一帧重试。
+            if ((options.root?.() ?? null) === null && options.eager?.() !== true) {
+                void nextTick(() => {
+                    activate()
+                })
+                return
+            }
+            activate()
+        })
+    } else {
+        // 不在组件里（单元测试或纯逻辑调用）：没有挂载时机可用，直接开始。
+        lastKey = addressKey()
+        activate()
+    }
 
     onScopeDispose(() => {
         clearFade()

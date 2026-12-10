@@ -1,4 +1,4 @@
-import type { PixivOnlineWork, PixivWorkSummary } from '@picturex/contracts'
+import type { AssetSummary, PixivOnlineWork, PixivWorkSummary } from '@picturex/contracts'
 
 /**
  * 作品卡片的展示模型。
@@ -37,6 +37,8 @@ export interface PixivCardItem {
     xRestrict: number
     /** 封面真实宽高比（宽 / 高）；未知时为 null，由瀑布流回落到 3:4 */
     coverAspect: number | null
+    /** 本地可用状态：local 仍有本地资产，deleted 曾下载但已删除，online 仅在线缓存 */
+    localState: 'local' | 'deleted' | 'online'
 }
 
 /**
@@ -116,6 +118,68 @@ export function originalFromPixivThumbUrl(url: string | null): string | null {
 }
 
 /**
+ * 构造一张占位空卡片。
+ *
+ * 虚拟画布按几何渲染可见项，卡片数据理论上与画布同步；清空列表或补页竞态时
+ * 仍可能取不到对应行，用空卡片兜底，避免把 undefined 断言成卡片后渲染崩溃。
+ *
+ * @param illustId 作品号
+ * @returns 全字段有默认值的卡片
+ */
+export function emptyPixivCard(illustId: string): PixivCardItem {
+    return {
+        illustId,
+        title: '',
+        userName: '',
+        pageCount: 0,
+        tags: [],
+        isUgoira: false,
+        missing: false,
+        localPages: 0,
+        bookmarked: false,
+        coverUrl: null,
+        localAlbumId: null,
+        localSeq: null,
+        remoteUrl: null,
+        xRestrict: 0,
+        coverAspect: null,
+        localState: 'online',
+    }
+}
+
+/**
+ * 把 Pixiv 卡片映射成资产集合可用的最小资产模型。
+ *
+ * 仅用于复用相册的虚拟画布/框选/键盘几何；展示仍走 `PixivWorkCard`，
+ * 因此文件大小、时间等字段留空，宽高按封面比例折算。
+ *
+ * @param card Pixiv 卡片
+ * @param index 在列表中的下标
+ * @returns 资产摘要
+ */
+export function cardAsAsset(card: PixivCardItem, index: number): AssetSummary {
+    const aspect = card.coverAspect ?? 0.75
+    const width = Math.max(1, Math.round(1000 * aspect))
+    return {
+        id: card.illustId,
+        albumId: card.localAlbumId ?? '',
+        seq: card.localSeq ?? index,
+        filename: card.title,
+        kind: 'image',
+        width,
+        height: 1000,
+        size: 0,
+        takenAt: null,
+        addedAt: null,
+        favorite: card.bookmarked,
+        thumbUrl: card.coverUrl ?? card.remoteUrl,
+        thumbUrls: null,
+        previewUrl: null,
+        originalUrl: null,
+    }
+}
+
+/**
  * 把本地作品摘要转成卡片模型。
  *
  * @param work 本地作品摘要
@@ -138,6 +202,13 @@ export function cardFromWork(work: PixivWorkSummary): PixivCardItem {
         remoteUrl: upgradePixivThumbUrl(work.remoteThumbUrl),
         xRestrict: work.xRestrict,
         coverAspect: toAspect(work.coverWidth, work.coverHeight),
+        // 有本地资产 → 本地；曾下载过但已删除 → 标记已删除；从未落盘 → 仅在线。
+        localState:
+            work.assetCount > 0 || work.localPages > 0
+                ? 'local'
+                : work.hasLocalEver
+                  ? 'deleted'
+                  : 'online',
     }
 }
 
@@ -166,5 +237,6 @@ export function cardFromOnline(work: PixivOnlineWork): PixivCardItem {
         remoteUrl: upgradePixivThumbUrl(work.thumbUrl),
         xRestrict: work.xRestrict,
         coverAspect: toAspect(work.width, work.height),
+        localState: 'online',
     }
 }

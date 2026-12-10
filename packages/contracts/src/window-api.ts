@@ -238,6 +238,16 @@ export interface PickFileOptions {
     readonly extensions?: readonly string[]
 }
 
+/** 选择保存位置的请求。 */
+export interface PickSavePathOptions {
+    /** 对话框标题。 */
+    readonly title?: string
+    /** 默认文件名（只取文件名，不能带目录）。 */
+    readonly defaultName?: string
+    /** 允许的扩展名，不带点；省略时不过滤。 */
+    readonly extensions?: readonly string[]
+}
+
 /** 另存为请求：把一个已有媒体文件复制到用户选择的位置。 */
 export interface SaveMediaAsRequest {
     /** 源媒体的签名地址（pxasset:// 或 pxfile://）。 */
@@ -311,6 +321,16 @@ export interface PictureXAppApi {
      * @returns 文件绝对路径列表；取消返回空数组
      */
     pickFiles(options?: PickFileOptions): Promise<string[]>
+    /**
+     * 选择保存位置，只返回路径，不写入内容。
+     *
+     * 供导出这类由引擎直接落盘的大文件使用：渲染层拿到路径后交给引擎，
+     * 避免把整份数据读进内存再经 IPC 传回。
+     *
+     * @param options 对话框标题、默认文件名与允许的扩展名（不带点）
+     * @returns 目标绝对路径；取消返回 null
+     */
+    pickSavePath(options?: PickSavePathOptions): Promise<string | null>
     /**
      * 用系统浏览器完成 Pixiv OAuth PKCE 登录。
      *

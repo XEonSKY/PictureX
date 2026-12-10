@@ -82,6 +82,7 @@ import {
     pixivConnectionTestSchema,
     pixivDownloadBodySchema,
     pixivExportResultSchema,
+    pixivImportResultSchema,
     pixivFeedQuerySchema,
     pixivSearchQuerySchema,
     pixivSearchSuggestQuerySchema,
@@ -91,6 +92,8 @@ import {
     pixivCommentAddBodySchema,
     pixivCommentAddResultSchema,
     pixivSpotlightPageSchema,
+    pixivSpotlightArticleQuerySchema,
+    pixivSpotlightArticleSchema,
     pixivUserSearchQuerySchema,
     pixivBookmarkTagsSchema,
     pixivFillBodySchema,
@@ -108,6 +111,7 @@ import {
     pixivUserPageSchema,
     pixivOnlineWorkPageSchema,
     pixivOnlineWorksQuerySchema,
+    pixivOverviewSchema,
     pixivProfileRefreshBodySchema,
     pixivRestoreBodySchema,
     pixivRestoreResultSchema,
@@ -941,16 +945,48 @@ export const listPixivTagsRoute = defineRoute({
 })
 
 /**
- * Pixiv 本地数据导出路由：把作品、作者、标签与关联导出为一个 zip。
+ * Pixiv 总览计数路由：返回作品、作者与标签的本地/全部数量。
  *
- * zip 内含 SQLite 快照、manifest.json（作品/分级/系列/本地页映射）与
- * series/<id>.json（按系列拆分的作品清单）；不含图片本体。
- * 写出 zip 可能耗时数十毫秒到数秒，按长耗时路由登记。
+ * 本地口径为“曾经在本地存在过”，删除了本地资产仍计入；全部口径统计作品缓存整表。
+ */
+export const getPixivOverviewRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/overview',
+    response: pixivOverviewSchema,
+})
+
+/**
+ * Pixiv 本地数据导出路由：把插件自有表导出为一个未压缩的 .pixdb。
+ *
+ * 可带用户选择的绝对保存路径；省略时写到数据目录 exports 下。不含图片本体。
+ * 写出大库可能耗时数秒，按长耗时路由登记。
  */
 export const exportPixivRoute = defineTimedRoute({
     method: 'POST',
     path: '/pixiv/export',
+    body: z
+        .object({
+            /** 用户选择的绝对保存路径，扩展名必须是 .pixdb */
+            targetPath: z.string().min(1).max(4096).optional(),
+        })
+        .default({}),
     response: pixivExportResultSchema,
+    timeout: 'long',
+})
+
+/**
+ * Pixiv 本地数据导入路由：把 .pixdb 合并进当前库。
+ *
+ * 导入前自动备份 app.db；旧 .pxp 与未知版本明确拒绝，不做兼容。
+ */
+export const importPixivRoute = defineTimedRoute({
+    method: 'POST',
+    path: '/pixiv/import',
+    body: z.object({
+        /** 用户选择的 .pixdb 绝对路径 */
+        path: z.string().min(1).max(4096),
+    }),
+    response: pixivImportResultSchema,
     timeout: 'long',
 })
 
@@ -1274,6 +1310,19 @@ export const listPixivSpotlightRoute = defineRoute({
     path: '/pixiv/spotlight',
     query: pixivOnlineWorksQuerySchema,
     response: pixivSpotlightPageSchema,
+})
+
+/**
+ * Pixiv 特辑文章路由：抓取并解析官方特辑文章。
+ *
+ * 只接受 pixiv.net 域内文章地址；服务端完成抓取与白名单解析，
+ * 渲染层不直接请求网页，失败时由前端回退系统浏览器。
+ */
+export const getPixivSpotlightArticleRoute = defineRoute({
+    method: 'GET',
+    path: '/pixiv/spotlight/article',
+    query: pixivSpotlightArticleQuerySchema,
+    response: pixivSpotlightArticleSchema,
 })
 
 /** Pixiv 收藏标签路由：返回当前账号收藏夹里出现过的标签。 */

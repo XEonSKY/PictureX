@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { AppError } from '@picturex/contracts'
 import { openPixivDatabase as openAppDatabase, type AppDatabase } from '../test-db.ts'
 import { applyAssetTags } from '@picturex/core/tags'
+import { sleepAbortable } from '@picturex/core/utils'
 import type { PixivIllustDetail } from '../../src/backend/client.ts'
 import {
     clearPixivCredentials,
@@ -1429,6 +1430,8 @@ describe('Pixiv 同步', () => {
             dataDir: dataDir as string,
             albumId,
             downloadMissingPages: false,
+            // 限流等待由同步任务自己完成；测试注入立即返回的实现，避免真实等待。
+            sleep: async () => true,
             clientFactory: () => ({
                 illustDetail: async (id) => {
                     calls += 1
@@ -1444,6 +1447,89 @@ describe('Pixiv 同步', () => {
         expect(result.failed).toBe(0)
         expect(result.truncated).toBeUndefined()
         expect(result.fetched).toBe(1)
+    })
+
+    it('连续多次限流后自动等待并继续，不截断任务', async () => {
+        const db = createFixture()
+        clearFixtureAssets(db)
+        insertSyntheticAssets(db, 1)
+        let calls = 0
+        const waits: number[] = []
+        const currents: string[] = []
+
+        const result = await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            onProgress: (value) => {
+                if (typeof value.current === 'string') {
+                    currents.push(value.current)
+                }
+            },
+            sleep: async (ms) => {
+                waits.push(ms)
+                return true
+            },
+            clientFactory: () => ({
+                illustDetail: async (id) => {
+                    calls += 1
+                    if (calls <= 3) {
+                        throw new AppError('RATE_LIMITED', '上游限流')
+                    }
+                    return makeDetail(id)
+                },
+            }),
+        })
+
+        // 三次限流都重试同一条详情，第四次成功后继续任务，而不是中途收尾。
+        expect(calls).toBe(4)
+        expect(waits).toEqual([1_000, 1_000, 1_000])
+        expect(currents.filter((value) => value.startsWith('限流等待'))).toHaveLength(3)
+        expect(result.failed).toBe(0)
+        expect(result.fetched).toBe(1)
+        expect(result.linked).toBe(1)
+        expect(result.truncated).toBeUndefined()
+        expect(result.truncatedReason).toBeUndefined()
+    })
+
+    it('限流等待期间取消时安静停止，不记为失败', async () => {
+        const db = createFixture()
+        clearFixtureAssets(db)
+        insertSyntheticAssets(db, 2)
+        const controller = new AbortController()
+        let calls = 0
+
+        const result = await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            signal: controller.signal,
+            // 用真实可中止等待并主动取消：验证取消能打断限流等待，而不是等满冷却。
+            sleep: (ms, signal) => {
+                globalThis.setTimeout(() => controller.abort(), 10)
+                return sleepAbortable(ms * 5, signal)
+            },
+            clientFactory: () => ({
+                illustDetail: async () => {
+                    calls += 1
+                    throw new AppError('RATE_LIMITED', '上游限流')
+                },
+            }),
+        })
+
+        // 第一次请求被限流后进入等待，取消后不再发第二次请求。
+        expect(calls).toBe(1)
+        expect(result.failed).toBe(0)
+        expect(result.truncated).toBeUndefined()
+        expect(result.truncatedReason).toBeUndefined()
+        // 当前资产没有完成，不写断点，下一轮仍会从它开始。
+        expect(
+            db
+                .prepare('SELECT COUNT(*) AS n FROM pixiv_sync_checkpoints WHERE album_id = ?')
+                .get(albumId),
+        ).toEqual({ n: 0 })
     })
 
     it('未登录时抛出 UNAVAILABLE', async () => {

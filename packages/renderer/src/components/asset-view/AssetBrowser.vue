@@ -2,9 +2,7 @@
 import { computed } from 'vue'
 import type { AssetSummary } from '@picturex/contracts'
 import type { AssetLayout } from '../../lib/asset-layout'
-import AssetListView from './AssetListView.vue'
-import AssetMasonryView from './AssetMasonryView.vue'
-import AssetMatrixView from './AssetMatrixView.vue'
+import AssetCollection from './AssetCollection.vue'
 
 const props = withDefaults(
     defineProps<{
@@ -55,25 +53,10 @@ const emit = defineEmits<{
     seek: [index: number]
 }>()
 
-/**
- * 当前页面组件。
- *
- * 三种页面互不相通：各自的几何、样式与瓦片结构都在自己的组件里，
- * 这里只按页面选一个挂载，切换时整块替换，不做任何图片级过渡。
- */
-const view = computed(() => {
-    if (props.layout === 'masonry') {
-        return AssetMasonryView
-    }
-    if (props.layout === 'list') {
-        return AssetListView
-    }
-    return AssetMatrixView
-})
-
-/** 透传给页面的属性；页面标识本身不再往下传，避免落到根节点上。 */
+/** 透传给统一资产集合的属性；布局由 AssetCollection 内部切换。 */
 const innerProps = computed(() => ({
     items: props.items,
+    layout: props.layout,
     trash: props.trash,
     hasMore: props.hasMore,
     loadingMore: props.loadingMore,
@@ -86,8 +69,7 @@ const innerProps = computed(() => ({
 </script>
 
 <template>
-    <component
-        :is="view"
+    <AssetCollection
         v-bind="innerProps"
         @open="emit('open', $event)"
         @favorite="emit('favorite', $event)"

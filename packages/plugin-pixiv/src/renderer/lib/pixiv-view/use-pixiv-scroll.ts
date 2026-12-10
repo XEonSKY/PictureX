@@ -40,7 +40,14 @@ export function usePixivScroll(options: UsePixivScrollOptions): PixivScrollState
      */
     function resolveScroller(): HTMLElement | null {
         const nodes = mainRef.value?.querySelectorAll<HTMLElement>(
-            '.pixiv-grid-view__scroll, .collection__works',
+            [
+                '.pixiv-grid-view__scroll',
+                '.collection__works',
+                '.pixiv-authors',
+                '.pixiv-tags',
+                '.pixiv-home',
+                '.me__scroll',
+            ].join(', '),
         )
         if (!nodes) {
             return null

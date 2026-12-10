@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { useViewerQueue, type PixivViewerQueueItem } from '../../../src/renderer/lib/pixiv-viewer'
+import {
+    resolveUpgradeProgress,
+    toUpgradePercent,
+} from '../../../src/renderer/lib/pixiv-viewer/use-work-pages'
 
 /** 构造一件本地作品。 */
 function work(illustId: string): { illustId: string; title: string } {
@@ -118,5 +122,42 @@ describe('useViewerQueue', () => {
         const appended = await request?.loadMore?.()
         expect(appended?.map((entry) => entry.illustId)).toEqual(['1', '2'])
         expect(item).not.toBeNull()
+    })
+})
+
+describe('toUpgradePercent', () => {
+    it('把 0..1 的下载进度换算成整数百分比', () => {
+        expect(toUpgradePercent(0)).toBe(0)
+        expect(toUpgradePercent(0.004)).toBe(0)
+        expect(toUpgradePercent(0.456)).toBe(46)
+        expect(toUpgradePercent(0.999)).toBe(100)
+        expect(toUpgradePercent(1)).toBe(100)
+    })
+
+    it('夹住越界值，长度未知时返回 null', () => {
+        expect(toUpgradePercent(1.4)).toBe(100)
+        expect(toUpgradePercent(-0.2)).toBe(0)
+        expect(toUpgradePercent(null)).toBeNull()
+        expect(toUpgradePercent(Number.NaN)).toBeNull()
+    })
+})
+
+describe('resolveUpgradeProgress', () => {
+    it('引擎进度优先，越界值被夹住', () => {
+        expect(resolveUpgradeProgress(0.42, { received: 1, total: 100 })).toBeCloseTo(0.42)
+        expect(resolveUpgradeProgress(1.6, null)).toBe(1)
+        expect(resolveUpgradeProgress(-0.3, null)).toBe(0)
+    })
+
+    it('只有字节采样时按已收 / 总长换算', () => {
+        expect(resolveUpgradeProgress(null, { received: 512, total: 1024 })).toBeCloseTo(0.5)
+        expect(resolveUpgradeProgress(null, { received: 4096, total: 1024 })).toBe(1)
+    })
+
+    it('长度未知时返回 null，由界面走不确定态', () => {
+        expect(resolveUpgradeProgress(null, null)).toBeNull()
+        expect(resolveUpgradeProgress(null, { received: 512, total: null })).toBeNull()
+        expect(resolveUpgradeProgress(null, { received: 512, total: 0 })).toBeNull()
+        expect(resolveUpgradeProgress(Number.NaN, null)).toBeNull()
     })
 })

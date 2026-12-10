@@ -1,7 +1,7 @@
 /**
  * Pixiv 本地只读路由的端到端回归：真实引擎走一遍同步，再用路由读回作品、作者、标签并导出。
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +9,7 @@ import { openPixivDatabase as openAppDatabase, type AppDatabase } from '../test-
 import { createEngine, type Engine } from '../engine.ts'
 import { PixivClient, type PixivIllustDetail } from '../../src/backend/client.ts'
 import { savePixivCredentials } from '../../src/backend/credentials.ts'
-import { readZipEntries } from '@picturex/core/utils/zip.ts'
+import { DatabaseSync } from 'node:sqlite'
 
 /** 测试相册 ID（由路由创建后回填）。 */
 let albumId = ''
@@ -223,12 +223,23 @@ describe('Pixiv 本地查询路由', () => {
         )
         expect(exported).toMatchObject({ works: 1 })
         expect(exported.bytes).toBeGreaterThan(0)
-        const entries = readZipEntries(new Uint8Array(readFileSync(exported.path)))
-        expect(entries.map((entry) => entry.name)).toEqual([
-            'pixiv.sqlite',
-            'manifest.json',
-            'README.txt',
-        ])
+        expect(exported.path.endsWith('.pixdb')).toBe(true)
+        // 导出物是标准 SQLite：作品与本地映射必须真的在表里。
+        const pixdb = new DatabaseSync(exported.path)
+        try {
+            const counts = pixdb.prepare("SELECT value FROM meta WHERE key = 'counts'").get() as {
+                value: string
+            }
+            expect(JSON.parse(counts.value)).toMatchObject({
+                pixiv_illusts: 1,
+                pixiv_links: 3,
+            })
+            expect(
+                pixdb.prepare('SELECT COUNT(*) AS total FROM pixiv_illusts').get(),
+            ).toMatchObject({ total: 1 })
+        } finally {
+            pixdb.close()
+        }
 
         const missing = await engine!.handle({
             id: 'r',

@@ -1,7 +1,15 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PixivClient } from '../../src/backend/client.ts'
-import { extractZipEntries, getUgoiraMeta } from '../../src/backend/ugoira.ts'
+import {
+    convertUgoira,
+    extractZipEntries,
+    getUgoiraMeta,
+    resolveUgoiraCachePaths,
+} from '../../src/backend/ugoira.ts'
 
 /** ZIP 待写入条目。 */
 interface ZipFixtureEntry {
@@ -135,5 +143,205 @@ describe('Ugoira 元数据', () => {
         }
         const result = await getUgoiraMeta({ ugoiraMeta: async () => meta }, '42')
         expect(result).toEqual(meta)
+    })
+})
+
+describe('Ugoira 转换缓存与取消', () => {
+    /** 每个用例独立的数据目录。 */
+    let dataDir = ''
+
+    beforeEach(() => {
+        dataDir = mkdtempSync(join(tmpdir(), 'picturex-ugoira-test-'))
+    })
+
+    afterEach(() => {
+        rmSync(dataDir, { recursive: true, force: true })
+    })
+
+    /** 两帧动图的元数据。 */
+    const meta = {
+        zipUrl: 'https://i.pximg.net/ugoira/1.zip',
+        frames: [
+            { file: '000000.jpg', delay: 100 },
+            { file: '000001.jpg', delay: 60 },
+        ],
+    }
+
+    /**
+     * 构造两帧动图 ZIP。
+     *
+     * @returns ZIP 字节
+     */
+    function archive(): Buffer {
+        return buildZip([
+            { name: '000000.jpg', data: Buffer.from('frame-0'), method: 0 },
+            { name: '000001.jpg', data: Buffer.from('frame-1'), method: 8 },
+        ])
+    }
+
+    /**
+     * 构造不联网的转换选项。
+     *
+     * @param overrides 覆盖字段
+     * @returns 转换选项
+     */
+    function options(
+        overrides: Partial<Parameters<typeof convertUgoira>[0]> = {},
+    ): Parameters<typeof convertUgoira>[0] {
+        return {
+            dataDir,
+            illustId: '42',
+            client: { ugoiraMeta: async () => meta },
+            fetchImpl: (async () => new Response(archive(), { status: 200 })) as typeof fetch,
+            ...overrides,
+        }
+    }
+
+    it('命中 WebP 缓存时不发网络、不启动 ffmpeg', async () => {
+        const paths = resolveUgoiraCachePaths(dataDir, '42')
+        mkdirSync(paths.outputDir, { recursive: true })
+        writeFileSync(paths.webpPath, 'RIFF-cached-webp')
+        writeFileSync(`${paths.webpPath}.json`, JSON.stringify({ frameCount: 3, durationMs: 210 }))
+        let clientCalls = 0
+        let fetchCalls = 0
+        let ffmpegCalls = 0
+
+        const result = await convertUgoira(
+            options({
+                client: {
+                    ugoiraMeta: async () => {
+                        clientCalls += 1
+                        throw new Error('不应请求元数据')
+                    },
+                },
+                fetchImpl: (async () => {
+                    fetchCalls += 1
+                    throw new Error('不应下载 ZIP')
+                }) as typeof fetch,
+                runFfmpeg: async () => {
+                    ffmpegCalls += 1
+                },
+            }),
+        )
+
+        expect(result).toEqual({
+            key: `${paths.keyHash}.webp`,
+            frameCount: 3,
+            durationMs: 210,
+            format: 'webp',
+        })
+        expect(clientCalls).toBe(0)
+        expect(fetchCalls).toBe(0)
+        expect(ffmpegCalls).toBe(0)
+    })
+
+    it('缓存文件为空时视为未命中', async () => {
+        const paths = resolveUgoiraCachePaths(dataDir, '42')
+        mkdirSync(paths.outputDir, { recursive: true })
+        writeFileSync(paths.gifPath, '')
+        let clientCalls = 0
+
+        await expect(
+            convertUgoira(
+                options({
+                    format: 'gif',
+                    client: {
+                        ugoiraMeta: async () => {
+                            clientCalls += 1
+                            throw new Error('空缓存不应命中')
+                        },
+                    },
+                }),
+            ),
+        ).rejects.toThrow('空缓存不应命中')
+        expect(clientCalls).toBe(1)
+    })
+
+    it('WebP 编码失败后回退 GIF，且不残留临时产物', async () => {
+        const targets: string[] = []
+        const runFfmpeg = async (args: readonly string[]): Promise<void> => {
+            const target = args[args.length - 1] ?? ''
+            targets.push(target)
+            if (target.endsWith('.webp')) {
+                throw new Error('libwebp 不可用')
+            }
+            writeFileSync(target, 'GIF89a')
+        }
+
+        const result = await convertUgoira(options({ runFfmpeg }))
+        const paths = resolveUgoiraCachePaths(dataDir, '42')
+
+        expect(result.format).toBe('gif')
+        expect(result.key).toBe(`${paths.keyHash}.gif`)
+        expect(targets[0]).toMatch(/\.webp$/)
+        expect(targets[1]).toMatch(/\.gif$/)
+        const files = readdirSync(paths.outputDir)
+        expect(files).toContain(`${paths.keyHash}.gif`)
+        expect(files.some((name) => name.endsWith('.webp'))).toBe(false)
+        expect(files.some((name) => name.includes('.tmp'))).toBe(false)
+    })
+
+    it('两种格式都失败时清理临时文件', async () => {
+        const runFfmpeg = async (args: readonly string[]): Promise<void> => {
+            const target = args[args.length - 1] ?? ''
+            writeFileSync(target, 'partial')
+            throw new Error('编码失败')
+        }
+
+        await expect(convertUgoira(options({ runFfmpeg }))).rejects.toThrow('编码失败')
+        const paths = resolveUgoiraCachePaths(dataDir, '42')
+        const files = existsSync(paths.outputDir) ? readdirSync(paths.outputDir) : []
+        expect(files).toEqual([])
+    })
+
+    it('取消信号中断转码且不留下产物', async () => {
+        let receivedSignal: AbortSignal | undefined
+        const runFfmpeg = (_args: readonly string[], signal?: AbortSignal): Promise<void> =>
+            new Promise<void>((_resolve, reject) => {
+                receivedSignal = signal
+                const abort = (): void => {
+                    const error = new Error('已取消')
+                    error.name = 'AbortError'
+                    reject(error)
+                }
+                if (signal?.aborted === true) {
+                    abort()
+                    return
+                }
+                signal?.addEventListener('abort', abort, { once: true })
+            })
+        const controller = new AbortController()
+        const pending = convertUgoira(
+            options({ format: 'webp', runFfmpeg, signal: controller.signal }),
+        )
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        controller.abort()
+
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        expect(receivedSignal?.aborted).toBe(true)
+        const paths = resolveUgoiraCachePaths(dataDir, '42')
+        const files = existsSync(paths.outputDir) ? readdirSync(paths.outputDir) : []
+        expect(files).toEqual([])
+    })
+
+    it('已取消的信号在请求开始前就拒绝', async () => {
+        const controller = new AbortController()
+        controller.abort()
+        let clientCalls = 0
+
+        await expect(
+            convertUgoira(
+                options({
+                    signal: controller.signal,
+                    client: {
+                        ugoiraMeta: async () => {
+                            clientCalls += 1
+                            return meta
+                        },
+                    },
+                }),
+            ),
+        ).rejects.toMatchObject({ name: 'AbortError' })
+        expect(clientCalls).toBe(0)
     })
 })

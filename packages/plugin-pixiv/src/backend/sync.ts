@@ -3,7 +3,7 @@ import type { AppDatabase } from '@picturex/core/db'
 import { mergeAssetTags, normalizeTagKey } from '@picturex/core/tags'
 import { linkAuthorIds } from './author-link'
 import { PixivClient, getSharedPixivClient, type PixivIllustDetail } from './client'
-import { isPixivRateLimitError, pixivRateLimitWaitMs } from './client'
+import { isPixivRateLimitError, pixivRateLimitRemainingMs, pixivRateLimitWaitMs } from './client'
 import { ensurePixivCredentials, savePixivCredentials } from './credentials'
 import { downloadPixivWorks, type PixivDownloadLogger } from './download'
 import {
@@ -16,8 +16,8 @@ import {
 } from './local-cache'
 import { parseJsonStringArray } from './json-array'
 import { downloadMissingPages } from './pages'
-import { resolveDeviceId, upsertPixivWork } from './store'
-import { sleep } from '@picturex/core/utils'
+import { markPixivWorksLocal, resolveDeviceId, upsertPixivWork } from './store'
+import { sleep, sleepAbortable } from '@picturex/core/utils'
 
 /**
  * 同步流程使用的客户端能力。
@@ -71,6 +71,12 @@ const FAILURE_BACKOFF_BASE_MS = 50
 
 /** 连续失败退避的上限（毫秒）。 */
 const FAILURE_BACKOFF_MAX_MS = 200
+
+/** 同步限流等待的最小单次时长（毫秒）：错误没带 Retry-After 时也不能忙等。 */
+const RATE_LIMIT_MIN_WAIT_MS = 1_000
+
+/** 同步限流等待的单次上限（毫秒）：分段睡才能持续刷新进度并响应取消。 */
+const RATE_LIMIT_MAX_SLICE_MS = 60_000
 
 /**
  * 计算连续上游失败的退避时长。
@@ -229,6 +235,12 @@ export interface PixivSyncOptions {
     readonly logger?: PixivDownloadLogger
     /** 注入当前时间（毫秒），仅用于连续失败时间窗；省略时使用 Date.now */
     readonly now?: () => number
+    /**
+     * 注入限流等待实现，返回是否完整等待完成。
+     *
+     * 仅用于测试缩短等待；省略时使用 {@link sleepAbortable}，真实同步必须能被取消。
+     */
+    readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<boolean>
 }
 
 /** Pixiv 同步统计。 */
@@ -253,9 +265,9 @@ export interface PixivSyncResult {
     readonly downloaded: number
     /** 本轮下载失败的分P 数量 */
     readonly downloadFailed: number
-    /** 上游连续限流、本轮提前收尾并保留游标时为 true */
+    /** 同一段上游连续失败超时、本轮提前收尾并保留游标时为 true */
     readonly truncated?: boolean
-    /** 提前收尾的原因：限流或连续失败 */
+    /** 提前收尾的原因；限流已改为等待后继续，`rate-limit` 仅保留类型兼容 */
     readonly truncatedReason?: 'rate-limit' | 'consecutive-failures'
     /** 本轮实际处理（走完同步分支）的资产数；仅提前收尾时输出，用于任务进度停在真实位置 */
     readonly processed?: number
@@ -630,14 +642,63 @@ function linkAuthorIdsBestEffort(
 }
 
 /**
+ * 同步任务被限流后等待上游冷却结束。
+ *
+ * 交互路由保持快速失败；同步任务在后台继续，因此这里不能像路由那样直接放弃。
+ * 每次等待取 Retry-After、进程级冷却剩余与最小值的最大者，再按单次上限分段睡，
+ * 既让任务中心持续看到「限流等待」，也不会因一次长睡把取消拖到冷却结束之后。
+ *
+ * @param options 同步选项
+ * @param error 捕获的限流错误
+ * @param done 已处理资产数
+ * @param total 本轮待处理资产总数
+ * @returns 完整等到冷却结束返回 true；期间被取消返回 false
+ */
+async function waitForRateLimitRecovery(
+    options: PixivSyncOptions,
+    error: unknown,
+    done: number,
+    total: number,
+): Promise<boolean> {
+    const sleepImpl = options.sleep ?? sleepAbortable
+    for (;;) {
+        if (isAborted(options.signal)) {
+            return false
+        }
+        const remaining = Math.max(
+            pixivRateLimitWaitMs(error),
+            pixivRateLimitRemainingMs(),
+            RATE_LIMIT_MIN_WAIT_MS,
+        )
+        const slice = Math.min(remaining, RATE_LIMIT_MAX_SLICE_MS)
+        options.onProgress?.({
+            done,
+            total,
+            current: `限流等待 ${Math.ceil(slice / 1000)}s`,
+        })
+        options.logger?.warn('Pixiv 同步被限流，等待后继续', {
+            waitMs: slice,
+        })
+        const completed = await sleepImpl(slice, options.signal)
+        if (!completed || isAborted(options.signal)) {
+            return false
+        }
+        // 单次最多睡到上限：进程级冷却可能被其它任务延长，下一轮按最新剩余继续等。
+        if (slice >= remaining && pixivRateLimitRemainingMs() <= 0) {
+            return true
+        }
+    }
+}
+
+/**
  * 按文件名关联 Pixiv 插画、缓存作品信息并补全标签。
  *
  * 全量同步按 `(added_at, seq)` 单向下行游标分批推进：每批只查询游标之后的行，
  * 不维护不断增长的 `visited` 序号列表，也不在 JS 侧把同作品的分P 推迟到后续批次。
  * 游标每 20 条与每批结束时落盘，中断后下一轮直接从断点继续；本轮跑完清空游标。
  * 进度分母只在开始时用带游标的 SQL COUNT 取一次，之后仅因补页新增资产而增加。
- * 默认不再设置单次处理上限，任务会一直跑到没有待处理资产；只有上游连续限流时
- * 才以 `truncated: true` 提前收尾并保留游标。
+ * 默认不再设置单次处理上限，任务会一直跑到没有待处理资产；限流时自动等待后继续，
+ * 只有同一段连续上游失败持续超过时间窗才以 `truncated: true` 提前收尾并保留游标。
  *
  * @param options 同步选项
  * @returns 关联统计
@@ -704,7 +765,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
         refreshStale,
     )
     let truncated = false
-    /** 提前收尾的原因；只有 truncated 时有值。 */
+    /** 提前收尾的原因；只有 truncated 时有值，目前只会是连续失败超时。 */
     let truncatedReason: 'rate-limit' | 'consecutive-failures' | undefined
     /** 相册媒体根；undefined 表示尚未解析，null 表示相册根不可用。 */
     let albumMediaRoot: string | null | undefined
@@ -769,7 +830,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
             if (isAborted(options.signal)) {
                 break batches
             }
-            /** 限流提前收尾时当前资产并未完成，不把它写进恢复游标。 */
+            /** 提前收尾时当前资产并未完成，不把它写进恢复游标。 */
             let skipCheckpoint = false
             const parsed = parsePixivFilename(asset.filename)
             options.onProgress?.({
@@ -864,30 +925,27 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                 }
                 if (!detail) {
                     let upstream: PixivIllustDetail | null = null
-                    let rateLimitAttempts = 0
                     let stopBatches = false
+                    /** 限流等待期间被取消：当前资产未完成，安静退出而不是记为失败。 */
+                    let cancelled = false
                     for (;;) {
+                        if (isAborted(options.signal)) {
+                            cancelled = true
+                            break
+                        }
                         try {
                             upstream = await client.illustDetail(parsed.illustId)
                             break
                         } catch (error) {
-                            if (isPixivRateLimitError(error) && !isAborted(options.signal)) {
-                                if (rateLimitAttempts < 2) {
-                                    rateLimitAttempts += 1
-                                    const wait = Math.max(pixivRateLimitWaitMs(error), 1000)
-                                    options.logger?.warn('Pixiv 同步被限流，稍后重试', {
-                                        illustId: parsed.illustId,
-                                        waitMs: wait,
-                                    })
-                                    await sleep(wait)
-                                    continue
+                            if (isPixivRateLimitError(error)) {
+                                // 交互路由快速失败，同步任务则自己等到冷却结束再重试同一条详情。
+                                if (
+                                    !(await waitForRateLimitRecovery(options, error, done, total))
+                                ) {
+                                    cancelled = true
+                                    break
                                 }
-                                // 连续限流说明上游窗口还没恢复：停止本轮并保留游标，下次继续。
-                                truncated = true
-                                truncatedReason = 'rate-limit'
-                                stopBatches = true
-                                skipCheckpoint = true
-                                break
+                                continue
                             }
                             if (isAuthFailure(error)) {
                                 // 认证失效不是可重试的连续失败：先保留已有断点，再直接让任务失败。
@@ -938,6 +996,11 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                     if (stopBatches) {
                         break batches
                     }
+                    if (cancelled) {
+                        // 取消时当前资产尚未完成：不推进游标，也不写失败统计。
+                        skipCheckpoint = true
+                        break batches
+                    }
                     if (!upstream) {
                         continue
                     }
@@ -956,6 +1019,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                          VALUES (?, ?, ?, ?)`,
                         )
                         .run(options.albumId, asset.seq, parsed.illustId, parsed.pageIndex)
+                    markPixivWorksLocal(options.database, [parsed.illustId], Date.now())
                     // 标签按资产合并写入：只补上游标签，绝不解绑用户手打或 AI 标签；
                     // 多分P 作品的每个落库资产都要写一次，所以按资产序号而不是作品号去重。
                     if (!taggedAssets.has(asset.seq)) {
@@ -1015,7 +1079,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                 done += 1
                 /*
                  * 游标每处理完一条就更新，每 20 条落盘一次：中断最多丢 20 条进度。
-                 * 限流提前收尾时当前条目未完成，保留上一条游标，下次仍会重试它。
+                 * 取消或连续失败提前收尾时当前条目未完成，保留上一条游标，下次仍会重试它。
                  */
                 if (resumable && !skipCheckpoint) {
                     savedCursor = { addedAt: asset.added_at, seq: asset.seq }
@@ -1039,7 +1103,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
             })
         }
         /*
-         * 整批处理完才把游标推进到最旧一行并落盘；中途取消/限流时走上面的
+         * 整批处理完才把游标推进到最旧一行并落盘；中途取消或提前收尾时走上面的
          * 逐条游标，不会被这一批里尚未处理的行带过头。
          */
         const oldest = batch[batch.length - 1]
@@ -1253,6 +1317,7 @@ export async function syncAssetPixiv(options: PixivAssetSyncOptions): Promise<Pi
              VALUES (?, ?, ?, ?)`,
         )
         .run(options.albumId, options.seq, parsed.illustId, parsed.pageIndex)
+    markPixivWorksLocal(options.database, [parsed.illustId], fetchedAt)
     // 标签按资产合并写入：只补上游标签，保留用户手打与 AI 标签。
     mergeAssetTags(options.database, options.albumId, options.seq, collectAssetTagNames(detail))
     savePixivCredentials(options.dataDir, { ...credentials, lastSyncAt: fetchedAt })

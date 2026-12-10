@@ -15,11 +15,14 @@ import type {
     PixivIllustDetail,
     PixivImageBody,
     PixivImageResult,
+    PixivImportResult,
     PixivMe,
     PixivCommentPage,
     PixivOnlineWorkPage,
+    PixivOverview,
     PixivRankingMode,
     PixivSpotlightPage,
+    PixivSpotlightArticle,
     PixivSearchSort,
     PixivSearchTarget,
     PixivStatus,
@@ -37,10 +40,12 @@ import {
     convertUgoiraRoute,
     downloadPixivWorksRoute,
     exportPixivRoute,
+    importPixivRoute,
     getAssetPixivRoute,
     getPixivAuthorRoute,
     getPixivIllustRoute,
     getPixivMeRoute,
+    getPixivOverviewRoute,
     getPixivStatusRoute,
     getPixivTagRoute,
     getPixivWorkRoute,
@@ -72,6 +77,7 @@ import {
     searchPixivUsersRoute,
     listPixivRecommendedUsersRoute,
     listPixivSpotlightRoute,
+    getPixivSpotlightArticleRoute,
     listPixivTrendingTagsRoute,
     setPixivBookmarkRoute,
     setPixivBookmarksRoute,
@@ -94,6 +100,15 @@ import { createRequest, requestData } from '@picturex/renderer/lib/api/core'
  */
 export function getPixivStatus(): Promise<PixivStatus> {
     return requestData<PixivStatus>(createRequest('GET', getPixivStatusRoute.path))
+}
+
+/**
+ * 读取 Pixiv 总览计数。
+ *
+ * @returns 作品、作者与标签的本地/全部数量
+ */
+export function getPixivOverview(): Promise<PixivOverview> {
+    return requestData<PixivOverview>(createRequest('GET', getPixivOverviewRoute.path))
 }
 
 /**
@@ -306,6 +321,10 @@ export interface ListPixivWorksOptions {
     sort?: PixivWorkSort
     /** 排序方向 */
     direction?: 'asc' | 'desc'
+    /** 绝对偏移；滚动条跳转时使用 */
+    offset?: number
+    /** 只保留本地存在过的作品（含已删除） */
+    localOnly?: boolean
 }
 
 /**
@@ -326,6 +345,9 @@ export function listPixivWorks(options: ListPixivWorksOptions = {}): Promise<Pix
         seriesId: options.seriesId,
         sort: options.sort,
         direction: options.direction,
+        offset: options.offset,
+        // false 不写进查询串：查询层把非空值按真值处理。
+        localOnly: options.localOnly === true ? true : undefined,
     })
     return requestData<PixivWorkPage>(createRequest('GET', listPixivWorksRoute.path, { query }))
 }
@@ -429,9 +451,13 @@ export function getPixivWork(illustId: string): Promise<PixivWorkDetail> {
  * @returns 作者分页
  */
 export function listPixivAuthors(
-    options: { cursor?: string; limit?: number } = {},
+    options: { cursor?: string; limit?: number; offset?: number } = {},
 ): Promise<PixivAuthorPage> {
-    const query = buildQueryObject({ limit: options.limit ?? 60, cursor: options.cursor })
+    const query = buildQueryObject({
+        limit: options.limit ?? 60,
+        cursor: options.cursor,
+        offset: options.offset,
+    })
     return requestData<PixivAuthorPage>(createRequest('GET', listPixivAuthorsRoute.path, { query }))
 }
 
@@ -442,24 +468,40 @@ export function listPixivAuthors(
  * @returns 标签分页
  */
 export function listPixivTags(
-    options: { cursor?: string; limit?: number; search?: string } = {},
+    options: { cursor?: string; limit?: number; search?: string; offset?: number } = {},
 ): Promise<PixivTagPage> {
     const query = buildQueryObject({
         limit: options.limit ?? 60,
         cursor: options.cursor,
         search: options.search,
+        offset: options.offset,
     })
     return requestData<PixivTagPage>(createRequest('GET', listPixivTagsRoute.path, { query }))
 }
 
 /**
- * 导出本地 Pixiv 数据。
+ * 导出本地 Pixiv 数据为 .pixdb。
  *
+ * @param targetPath 用户选择的绝对保存路径；省略时写到数据目录 exports 下
  * @returns 导出文件路径与作品、作者、标签、字节数统计
  */
-export function exportPixivData(): Promise<PixivExportResult> {
+export function exportPixivData(targetPath?: string): Promise<PixivExportResult> {
     return requestData<PixivExportResult>(
-        createRequest('POST', exportPixivRoute.path, { body: {} }),
+        createRequest('POST', exportPixivRoute.path, {
+            body: targetPath === undefined ? {} : { targetPath },
+        }),
+    )
+}
+
+/**
+ * 导入 .pixdb 本地数据。
+ *
+ * @param path 用户选择的 .pixdb 绝对路径
+ * @returns 导入文件路径、自动备份路径与导入后各表计数
+ */
+export function importPixivData(path: string): Promise<PixivImportResult> {
+    return requestData<PixivImportResult>(
+        createRequest('POST', importPixivRoute.path, { body: { path } }),
     )
 }
 
@@ -901,6 +943,21 @@ export function listPixivSpotlight(options: PixivOnlineOptions = {}): Promise<Pi
     const query = buildQueryObject({ limit: options.limit ?? 12, cursor: options.cursor })
     return requestData<PixivSpotlightPage>(
         createRequest('GET', listPixivSpotlightRoute.path, { query }),
+    )
+}
+
+/**
+ * 读取并解析官方特辑文章。
+ *
+ * 服务端完成域校验、抓取与白名单解析，渲染层只接收结构化内容块。
+ *
+ * @param url 特辑文章地址，必须是 pixiv.net 域内 URL
+ * @returns 文章标题与内容块
+ */
+export function getPixivSpotlightArticle(url: string): Promise<PixivSpotlightArticle> {
+    const query = buildQueryObject({ url })
+    return requestData<PixivSpotlightArticle>(
+        createRequest('GET', getPixivSpotlightArticleRoute.path, { query }),
     )
 }
 

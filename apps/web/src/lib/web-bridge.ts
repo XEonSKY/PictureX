@@ -264,6 +264,7 @@ function createWebApi(): PictureXApi {
             pickDirectory: async () => null,
             pickFile: async () => null,
             pickFiles: async () => [],
+            pickSavePath: async () => null,
             authorizePixiv: async () => null,
             cancelPixivAuthorize: async () => undefined,
             saveMediaAs: async (request) => {

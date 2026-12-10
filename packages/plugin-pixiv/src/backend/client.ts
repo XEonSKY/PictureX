@@ -2,6 +2,7 @@ import { AppError } from '@picturex/contracts'
 import pRetry from 'p-retry'
 import { pixivFetch } from './pixiv-connection'
 import { pixivAppHeaders } from './headers'
+import { assertSpotlightArticleUrl, MAX_SPOTLIGHT_HTML_CHARS } from './spotlight'
 
 /** 可退避重试的失败：429/5xx 或网络层错误，携带 Retry-After 建议等待时间。 */
 class RetryableError extends AppError {
@@ -529,6 +530,8 @@ interface RawUser {
         readonly medium?: unknown
     }
     readonly profile?: {
+        /** 主页背景图；作者页真正的背景字段，缺失时才回退到插画封面 */
+        readonly background_image_url?: unknown
         readonly image_urls?: {
             readonly medium?: unknown
             readonly big?: unknown
@@ -709,8 +712,10 @@ export class PixivClient {
         }
         this.lastRequestAt = this.now()
         const fetchImpl = this.fetchImpl ?? this.fetchFactory()
+        // 只有特辑文章走绝对地址；其它路径仍拼 API 基地址，避免调用点自建 URL。
+        const target = path.startsWith('https://') ? path : `${this.baseUrl}${path}`
         try {
-            return await fetchImpl(`${this.baseUrl}${path}`, {
+            return await fetchImpl(target, {
                 ...init,
                 headers: { ...this.headers(), ...(init.headers as Record<string, string>) },
                 signal: AbortSignal.timeout(this.timeoutMs),
@@ -1268,6 +1273,39 @@ export class PixivClient {
     }
 
     /**
+     * 按受限地址抓取官方特辑文章 HTML。
+     *
+     * 只接受 `www.pixiv.net/spotlight/` 下的 https 地址；响应必须是 HTML 且不超过
+     * 长度上限，避免把超大页面读进内存。网络与状态码错误沿用客户端统一映射。
+     *
+     * @param url 特辑文章地址
+     * @returns 页面 HTML
+     * @throws {AppError} 地址非法时为 BAD_REQUEST；非 200、非 HTML 或体积超限时为 UNAVAILABLE
+     */
+    async fetchArticleHtml(url: string): Promise<string> {
+        const target = assertSpotlightArticleUrl(url)
+        const response = await this.request(target, {
+            headers: {
+                accept: 'text/html,application/xhtml+xml',
+                referer: 'https://www.pixiv.net/',
+            },
+        })
+        const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+        if (!contentType.includes('text/html')) {
+            throw new AppError('UNAVAILABLE', '特辑文章返回的不是网页内容')
+        }
+        const declared = Number(response.headers.get('content-length') ?? 0)
+        if (Number.isFinite(declared) && declared > MAX_SPOTLIGHT_HTML_CHARS) {
+            throw new AppError('UNAVAILABLE', '特辑文章页面过大，无法在应用内解析')
+        }
+        const html = await response.text()
+        if (html.length > MAX_SPOTLIGHT_HTML_CHARS) {
+            throw new AppError('UNAVAILABLE', '特辑文章页面过大，无法在应用内解析')
+        }
+        return html
+    }
+
+    /**
      * 读取当前账号的收藏标签。
      *
      * 官方端点 `/v1/user/bookmark-tags/illust`，需要登录。
@@ -1307,7 +1345,11 @@ export class PixivClient {
             throw new AppError('UNAVAILABLE', 'Pixiv 响应缺少作者数据')
         }
         const avatar = user.profile_image_urls?.px_170x170 ?? user.profile_image_urls?.medium
-        const cover = user.profile?.image_urls?.big ?? user.profile?.image_urls?.medium
+        // 背景图优先用 profile.background_image_url；image_urls 是旧版/列表响应里的封面兜底。
+        const cover =
+            user.profile?.background_image_url ??
+            user.profile?.image_urls?.big ??
+            user.profile?.image_urls?.medium
         const total = Number(payload.profile?.total_illusts ?? user.total_illusts ?? 0)
         const followingCount = Number(user.total_follow_users ?? 0)
         const followerCount = Number(user.total_follwer_users ?? 0)

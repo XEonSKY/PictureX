@@ -1,8 +1,10 @@
+import type { AppDatabase } from '@picturex/core/db'
+
 /**
  * Pixiv 自有表结构。
  *
- * 所有语句都是 `IF NOT EXISTS`，插件每次加载都直接执行；
- * 不检查也不迁移旧结构，结构不符的库由核心层整体重建。
+ * 所有语句都是 `IF NOT EXISTS`，插件每次加载都直接执行；已有库新增的列由
+ * {@link upgradePixivSchema} 以幂等 `ALTER TABLE` 补齐。
  */
 export const pixivSchema = `
 CREATE TABLE IF NOT EXISTS pixiv_links (
@@ -45,7 +47,11 @@ CREATE TABLE IF NOT EXISTS pixiv_illusts (
     description TEXT NOT NULL DEFAULT '',
     series_id TEXT,
     series_title TEXT,
-    series_order INTEGER
+    series_order INTEGER,
+    origin TEXT NOT NULL DEFAULT 'local',
+    has_local_ever INTEGER NOT NULL DEFAULT 0,
+    local_first_seen_at INTEGER,
+    local_last_seen_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS pixiv_links_illust_page_idx ON pixiv_links (illust_id, page_index);
@@ -97,7 +103,7 @@ CREATE TABLE IF NOT EXISTS pixiv_image_cache (
     height     INTEGER,
     fetched_at INTEGER NOT NULL,
     last_access INTEGER NOT NULL DEFAULT 0,
-    source     TEXT NOT NULL DEFAULT 'proxy'
+    source     TEXT NOT NULL DEFAULT 'online'
 );
 
 CREATE INDEX IF NOT EXISTS pixiv_image_cache_partition_idx
@@ -132,3 +138,64 @@ CREATE TABLE IF NOT EXISTS pixiv_download_pages (
 CREATE INDEX IF NOT EXISTS pixiv_download_pages_status_idx
     ON pixiv_download_pages (illust_id, status);
 `
+
+/** `pixiv_illusts` 升级时需要补齐的本地来源列。 */
+const localOriginColumns = [
+    {
+        name: 'origin',
+        ddl: "origin TEXT NOT NULL DEFAULT 'local'",
+    },
+    {
+        name: 'has_local_ever',
+        ddl: 'has_local_ever INTEGER NOT NULL DEFAULT 0',
+    },
+    {
+        name: 'local_first_seen_at',
+        ddl: 'local_first_seen_at INTEGER',
+    },
+    {
+        name: 'local_last_seen_at',
+        ddl: 'local_last_seen_at INTEGER',
+    },
+] as const
+
+/**
+ * 幂等补齐 `pixiv_illusts` 的本地来源列。
+ *
+ * 按 `PRAGMA table_info` 逐列检查，缺哪列补哪列；首次新增 `has_local_ever`
+ * 时把当时仍存在 `pixiv_links` 关联的作品回填为 1。重复执行不会重复回填，
+ * 也不会重置运行期已经写入的标记。
+ *
+ * @param database 应用数据库
+ * @returns 无
+ * @throws {Error} 数据库结构升级失败时抛出
+ */
+export function upgradePixivSchema(database: AppDatabase): void {
+    const columns = database.handle
+        .prepare('PRAGMA table_info(pixiv_illusts)')
+        .all() as unknown as { name: string }[]
+    if (columns.length === 0) {
+        return
+    }
+    const existing = new Set(columns.map((column) => column.name))
+    let addedLocalEver = false
+    for (const column of localOriginColumns) {
+        if (existing.has(column.name)) {
+            continue
+        }
+        database.handle.exec(`ALTER TABLE pixiv_illusts ADD COLUMN ${column.ddl}`)
+        if (column.name === 'has_local_ever') {
+            addedLocalEver = true
+        }
+    }
+    if (!addedLocalEver) {
+        return
+    }
+    database.handle.exec(`UPDATE pixiv_illusts
+        SET has_local_ever = 1
+        WHERE has_local_ever = 0
+          AND EXISTS (
+              SELECT 1 FROM pixiv_links AS link
+              WHERE link.illust_id = pixiv_illusts.id
+          )`)
+}

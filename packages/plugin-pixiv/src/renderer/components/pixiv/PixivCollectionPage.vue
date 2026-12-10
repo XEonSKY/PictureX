@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { PxEmpty, PxIcon, PxIconButton, PxStatePanel } from '@xeonsky/app-ui'
 import PixivLocalWorkList from './PixivLocalWorkList.vue'
 import PixivOnlineGrid from './PixivOnlineGrid.vue'
-import PixivWorkGrid from './PixivWorkGrid.vue'
+import PixivGridView from './PixivGridView.vue'
 import type { PixivCardItem } from './pixiv-card'
 import type { PixivViewerQueueItem, PixivWorkOpenRequest } from '../../lib/pixiv-viewer'
 import { useAssetLayout } from '@picturex/renderer/lib/asset-layout'
@@ -146,11 +146,26 @@ function onSeriesCardSelect(item: PixivCardItem): void {
                     icon="picture"
                     :description="t('pixiv.series.empty')"
                 />
-                <PixivWorkGrid
+                <PixivGridView
                     v-else
                     :items="props.items"
                     :layout="seriesLayout"
-                    @select="onSeriesCardSelect"
+                    :loading="false"
+                    :error="null"
+                    :loading-more="false"
+                    :has-more="false"
+                    :busy="false"
+                    :total="props.items.length"
+                    :start-index="0"
+                    :can-download="false"
+                    :can-bookmark="false"
+                    :progress-label="t('pixiv.loading')"
+                    :empty-description="t('pixiv.series.empty')"
+                    :loading-text="t('common.loading')"
+                    :error-title="t('common.error')"
+                    :retry-text="t('common.retry')"
+                    :end-text="t('pixiv.list.end')"
+                    @open="onSeriesCardSelect"
                 />
             </section>
             <div v-else class="collection__offline">
@@ -265,15 +280,12 @@ function onSeriesCardSelect(item: PixivCardItem): void {
     justify-content: center;
 }
 
-/* 系列篇章是页面里唯一的滚动容器：与列表区同一读法，切换返回时由滚动记忆复位。 */
+/* 系列篇章复用共享列表自己的滚动容器，这里只提供弹性高度，避免出现第二根滚动条。 */
 .collection__works {
     display: flex;
     flex: 1;
     min-height: 0;
     flex-direction: column;
-    overflow-x: hidden;
-    overflow-y: auto;
-    padding-inline-end: var(--px-space-4);
     scroll-margin-block-start: var(--px-space-12);
 }
 </style>

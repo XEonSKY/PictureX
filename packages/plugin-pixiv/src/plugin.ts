@@ -25,7 +25,7 @@ import { cleanupLegacyPixivData } from './backend/cache-db'
 import { clearPixivOnlineCache, configurePixivOnlineCache } from './backend/online-cache'
 import { registerPixivRoutes } from './routes/pixiv'
 import { cleanupUnlinkedAlbum } from './backend/unbind'
-import { pixivSchema } from './schema'
+import { pixivSchema, upgradePixivSchema } from './schema'
 
 /** 媒体签名有效期：7 天，与引擎媒体地址一致。 */
 const mediaUrlTtl = 7 * 24 * 60 * 60 * 1000
@@ -67,6 +67,7 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
             inject: ['pxLogger'],
             apply(ctx) {
                 database.handle.exec(pixivSchema)
+                upgradePixivSchema(database)
 
                 const settingsStore = getSettingsStore(dataDir)
                 configurePixivConnection(settingsStore.get('pixiv.connection'))

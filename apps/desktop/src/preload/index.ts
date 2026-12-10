@@ -8,6 +8,7 @@ import {
     type EnginePortMessage,
     type OpenFileRequest,
     type PickFileOptions,
+    type PickSavePathOptions,
     type PictureXApi,
     type PictureXWindowState,
     type RequestEnvelope,
@@ -319,6 +320,10 @@ const api: PictureXApi = {
         pickFiles: (options?: PickFileOptions) =>
             ipcRenderer.invoke(windowIpcChannels.dialogPickFiles, options ?? {}) as Promise<
                 string[]
+            >,
+        pickSavePath: (options?: PickSavePathOptions) =>
+            ipcRenderer.invoke(windowIpcChannels.dialogPickSavePath, options ?? {}) as Promise<
+                string | null
             >,
         authorizePixiv: () =>
             ipcRenderer.invoke(windowIpcChannels.pixivAuthorize) as Promise<{

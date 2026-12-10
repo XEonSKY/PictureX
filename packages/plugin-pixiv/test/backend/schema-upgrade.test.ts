@@ -1,0 +1,106 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { AppDatabase } from '@picturex/core/db'
+import { openPixivDatabase } from '../test-db.ts'
+import { upgradePixivSchema } from '../../src/schema.ts'
+
+let workDir: string | undefined
+let database: AppDatabase | undefined
+
+afterEach(() => {
+    database?.close()
+    database = undefined
+    if (workDir) {
+        rmSync(workDir, { recursive: true, force: true })
+        workDir = undefined
+    }
+})
+
+/**
+ * 读取表列名。
+ *
+ * @param db 应用数据库
+ * @param table 表名
+ * @returns 列名数组
+ */
+function columnNames(db: AppDatabase, table: string): string[] {
+    const rows = db.handle.prepare('PRAGMA table_info(' + table + ')').all() as { name: string }[]
+    return rows.map((row) => row.name)
+}
+
+/**
+ * 构造只有旧结构的内存库。
+ *
+ * @returns 仅含 handle 的数据库替身
+ */
+function createLegacyDatabase(): AppDatabase {
+    const handle = new DatabaseSync(':memory:')
+    handle.exec(`
+        CREATE TABLE pixiv_illusts (
+            id TEXT PRIMARY KEY
+        );
+        CREATE TABLE pixiv_links (
+            album_id TEXT NOT NULL,
+            asset_seq INTEGER NOT NULL,
+            illust_id TEXT NOT NULL,
+            page_index INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (album_id, asset_seq)
+        );
+    `)
+    handle.prepare('INSERT INTO pixiv_illusts (id) VALUES (?)').run('1')
+    handle.prepare('INSERT INTO pixiv_illusts (id) VALUES (?)').run('2')
+    handle
+        .prepare(
+            'INSERT INTO pixiv_links (album_id, asset_seq, illust_id, page_index) VALUES (?, ?, ?, ?)',
+        )
+        .run('a', 1, '1', 0)
+    return { handle } as unknown as AppDatabase
+}
+
+describe('Pixiv schema v2', () => {
+    it('新建表包含来源与本地出现时间列', () => {
+        workDir = mkdtempSync(join(tmpdir(), 'picturex-pixiv-schema-'))
+        database = openPixivDatabase(join(workDir, 'app.db'))
+        expect(columnNames(database, 'pixiv_illusts')).toEqual(
+            expect.arrayContaining([
+                'origin',
+                'has_local_ever',
+                'local_first_seen_at',
+                'local_last_seen_at',
+            ]),
+        )
+    })
+
+    it('旧库补列后回填仍被链接引用的作品，且重复升级不回退标记', () => {
+        const legacy = createLegacyDatabase()
+        upgradePixivSchema(legacy)
+        expect(columnNames(legacy, 'pixiv_illusts')).toEqual(
+            expect.arrayContaining([
+                'origin',
+                'has_local_ever',
+                'local_first_seen_at',
+                'local_last_seen_at',
+            ]),
+        )
+        const linked = legacy.handle
+            .prepare('SELECT origin, has_local_ever FROM pixiv_illusts WHERE id = ?')
+            .get('1') as { origin: string; has_local_ever: number }
+        expect(linked).toEqual({ origin: 'local', has_local_ever: 1 })
+        const onlineOnly = legacy.handle
+            .prepare('SELECT has_local_ever FROM pixiv_illusts WHERE id = ?')
+            .get('2') as { has_local_ever: number }
+        expect(onlineOnly.has_local_ever).toBe(0)
+
+        // 再次升级不重复回填，也不会把运行期清掉的标记重新置回。
+        legacy.handle.prepare('UPDATE pixiv_illusts SET has_local_ever = 0 WHERE id = ?').run('1')
+        upgradePixivSchema(legacy)
+        const after = legacy.handle
+            .prepare('SELECT has_local_ever FROM pixiv_illusts WHERE id = ?')
+            .get('1') as { has_local_ever: number }
+        expect(after.has_local_ever).toBe(0)
+        legacy.handle.close()
+    })
+})

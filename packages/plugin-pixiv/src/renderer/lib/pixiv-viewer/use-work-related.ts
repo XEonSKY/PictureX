@@ -68,13 +68,17 @@ export function useWorkRelated(options: UseWorkRelatedOptions): UseWorkRelatedRe
     }
 
     /**
-     * 清空相关作品与加载态，保留去重标记以维持原有行为。
+     * 清空相关作品、加载态与去重标记。
+     *
+     * 本地/在线状态切换后来源变了，同一个作品号需要重新请求；
+     * 只清列表会把首次请求的标记留下，再次打开同一作品就永远不加载。
      *
      * @returns 无
      */
     function reset(): void {
         related.value = []
         loading.value = false
+        loadedFor = ''
     }
 
     return { related, loading, load, reset }

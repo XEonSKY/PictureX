@@ -2,10 +2,10 @@
 import PxIcon from './PxIcon.vue'
 
 /**
- * 圆形勾选标记：图片瓦片与作品卡共用。
+ * 圆角方形勾选标记：图片瓦片与作品卡共用。
  *
- * 与表单里的 `PxCheckbox` 分开：图片上的勾选是「选中这张」的操作按钮，
- * 需要一个高对比的圆形底与对勾，而不是方形表单控件。
+ * 未选中时使用主题色半透明平面底，与卡片融为一体；
+ * 选中后才填充品牌色，保证对勾在任意图片上都能读清。
  */
 const props = withDefaults(
     defineProps<{
@@ -13,8 +13,8 @@ const props = withDefaults(
         selected: boolean
         /** 无障碍名称：由调用方给出「选中 / 取消选中」 */
         label: string
-        /** 尺寸档位 */
-        size?: 'sm' | 'md'
+        /** 尺寸档位；列表行使用 xs（视觉 16px，热区 28px） */
+        size?: 'xs' | 'sm' | 'md'
     }>(),
     { size: 'md' },
 )
@@ -35,7 +35,7 @@ const emit = defineEmits<{
         :aria-label="props.label"
         @click.stop="emit('toggle', $event)"
     >
-        <PxIcon v-if="props.selected" name="check" :size="14" />
+        <PxIcon v-if="props.selected" name="check" :size="props.size === 'xs' ? 12 : 14" />
     </button>
 </template>
 
@@ -45,15 +45,28 @@ const emit = defineEmits<{
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    border: 1px solid var(--px-color-media-ink-1);
-    border-radius: var(--px-radius-full);
-    background: var(--px-color-media-veil);
-    color: var(--px-color-text-on-accent);
+    border: 1px solid color-mix(in srgb, var(--px-color-border) 72%, transparent);
+    border-radius: var(--px-radius-4);
+    background: color-mix(in srgb, var(--px-color-bg-1) 76%, transparent);
+    color: var(--px-color-text-2);
     cursor: pointer;
     transition:
         background var(--px-motion-fast) var(--px-ease-standard),
         border-color var(--px-motion-fast) var(--px-ease-standard),
         opacity var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.px-select-mark--xs {
+    position: relative;
+    width: 16px;
+    height: 16px;
+}
+
+/* 视觉尺寸保持 16px，点击热区向四周各扩 6px，达到 28px 的最小可点尺寸。 */
+.px-select-mark--xs::after {
+    position: absolute;
+    content: '';
+    inset: -6px;
 }
 
 .px-select-mark--sm {
@@ -69,6 +82,7 @@ const emit = defineEmits<{
 .px-select-mark--checked {
     border-color: var(--px-color-brand);
     background: var(--px-color-brand);
+    color: var(--px-color-text-on-accent);
 }
 
 .px-select-mark:focus-visible {

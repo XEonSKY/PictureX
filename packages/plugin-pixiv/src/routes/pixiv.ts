@@ -5,6 +5,7 @@ import {
     getPixivStatusRoute,
     getPixivIllustRoute,
     getUgoiraMetaRoute,
+    getPixivOverviewRoute,
     listPixivAuthorsRoute,
     listPixivLibraryRoute,
     listPixivTagsRoute,
@@ -13,6 +14,7 @@ import {
     listPixivWorksRoute,
     getPixivWorkRoute,
     exportPixivRoute,
+    importPixivRoute,
     fillPixivPagesRoute,
     getPixivAuthorRoute,
     refreshPixivAuthorRoute,
@@ -48,6 +50,7 @@ import {
     listPixivRelatedUsersRoute,
     searchPixivUsersRoute,
     listPixivSpotlightRoute,
+    getPixivSpotlightArticleRoute,
     listPixivBookmarkTagsRoute,
     syncPixivLibraryRoute,
     syncAssetPixivRoute,
@@ -56,14 +59,20 @@ import {
 } from '@picturex/contracts'
 import { signCacheUrl } from '@picturex/contracts/signing'
 import { type AppDatabase } from '@picturex/core/db'
-import { clearPixivCache, readPixivCacheSizes } from '../backend/storage'
+import {
+    clearPixivCache,
+    createPixivCacheStatsReader,
+    readPixivCacheSizes,
+} from '../backend/storage'
 import { listPixivIllusts } from '../backend/library'
 import { convertUgoira, getUgoiraMeta } from '../backend/ugoira'
 import { exportPixivData } from '../backend/export'
+import { importPixivData } from '../backend/import'
 import {
     listPixivAuthors,
     listPixivTags,
     listPixivWorks,
+    readPixivOverview,
     readPixivWorkDetail,
 } from '../backend/works'
 import { fillPixivPages } from '../backend/pages'
@@ -94,6 +103,7 @@ import {
     searchWorksOnline,
 } from '../backend/online'
 import { readAssetPixivWork, syncAssetPixiv } from '../backend/sync'
+import { fetchSpotlightArticle } from '../backend/spotlight'
 import { repairPixivData } from '../backend/repair'
 import { downloadPixivWorks } from '../backend/download'
 import { setPixivBookmarks } from '../backend/bookmark'
@@ -204,6 +214,12 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         userOffset,
     } = deps
 
+    // 缓存统计要扫整个缓存目录：首页与设置页短时间内重复读取时复用同一份结果，
+    // 清理缓存后立即失效，避免刚清完还显示旧占用。
+    const cacheStatsReader = createPixivCacheStatsReader({
+        measure: () => readPixivCacheSizes(options.dataDir),
+    })
+
     // 头像/封面统一进 profile pack：签名器会先确认 pack 里真有这一条，
     // 失效的索引行直接返回 null，让渲染层走上游地址而不是先 404。
     const cachedImageUrl = createCachedImageUrlSigner({
@@ -244,6 +260,8 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
     }
 
     router.get(getPixivStatusRoute, () => readPixivStatus(options.dataDir))
+
+    router.get(getPixivOverviewRoute, () => readPixivOverview(database))
 
     router.post(loginPixivRoute, async (ctx) => {
         const connection = ctx.body.connection ?? readPixivConnection()
@@ -367,7 +385,16 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         items: setPixivWorkTags(database, ctx.params.illustId, ctx.body.tags),
     }))
 
-    router.post(exportPixivRoute, () => exportPixivData(database, options.dataDir))
+    router.post(exportPixivRoute, async (ctx) =>
+        exportPixivData(database, options.dataDir, {
+            targetPath: ctx.body.targetPath,
+            signal: ctx.signal,
+        }),
+    )
+
+    router.post(importPixivRoute, (ctx) =>
+        importPixivData(database, options.dataDir, ctx.body.path),
+    )
 
     router.post(syncPixivRoute, (ctx) => {
         // 同一相册只允许一个同步任务在跑：重复发起会共享进程级限流冷却，
@@ -476,14 +503,11 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         return { work }
     })
 
-    router.get(readPixivCacheStatsRoute, () => {
-        const { bytes, files } = readPixivCacheSizes(options.dataDir)
-        const totalBytes = Object.values(bytes).reduce((sum, value) => sum + value, 0)
-        return { bytes, files, totalBytes, measuredAt: Date.now() }
-    })
+    router.get(readPixivCacheStatsRoute, () => cacheStatsReader.read())
 
     router.delete(clearPixivCacheRoute, (ctx) => {
         const result = clearPixivCache(database, options.dataDir, ctx.body.partitions)
+        cacheStatsReader.invalidate()
         return result
     })
 
@@ -621,6 +645,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             dataDir: options.dataDir,
             illustId: ctx.params.illustId,
             client,
+            signal: ctx.signal,
         })
         return {
             url: signCacheUrl(mediaSecret, result.key, 24 * 60 * 60 * 1000),
@@ -898,6 +923,11 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             limit: ctx.query.limit,
             ...(ctx.query.cursor === undefined ? {} : { cursor: ctx.query.cursor }),
         }),
+    )
+
+    // 文章抓取与解析都在引擎侧完成：渲染层只拿结构化内容块，不解析 HTML、不直连网页。
+    router.get(getPixivSpotlightArticleRoute, async (ctx) =>
+        fetchSpotlightArticle(await requirePixivClient(), ctx.query.url),
     )
 
     router.get(listPixivBookmarkTagsRoute, async () => {

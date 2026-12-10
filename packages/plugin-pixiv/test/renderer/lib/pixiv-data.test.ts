@@ -68,6 +68,7 @@ describe('usePixivWorksData 增量刷新', () => {
         expect(mocks.listPixivWorks).toHaveBeenLastCalledWith({
             sort: 'updated',
             direction: 'desc',
+            localOnly: true,
         })
         expect(data.nextCursor.value).toBe('cursor-2')
         scope.stop()

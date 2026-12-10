@@ -301,6 +301,13 @@ export interface PixivWorksData extends PixivListData<PixivWorkSummary> {
      * @returns 写入结果
      */
     bookmark: (illustIds: string[], bookmarked: boolean) => Promise<PixivBookmarksResult>
+    /**
+     * 按绝对偏移读取一页并替换当前窗口。
+     *
+     * @param offset 目标作品在完整排序中的下标
+     * @returns 无
+     */
+    seek: (offset: number) => Promise<void>
 }
 
 /**
@@ -319,6 +326,8 @@ export function usePixivWorksData(options: PixivWorksDataOptions): PixivWorksDat
                 ...(cursor ? { cursor } : {}),
                 sort: options.sort(),
                 direction: options.direction(),
+                // 本地作品库只列「本地存在（过）」的作品：在线浏览缓存不进这个列表。
+                localOnly: true,
             }),
         (work) => work.illustId,
     )
@@ -353,6 +362,34 @@ export function usePixivWorksData(options: PixivWorksDataOptions): PixivWorksDat
         return result
     }
 
+    /**
+     * 按绝对偏移读取一页并替换当前窗口，供滚动条跳转使用。
+     *
+     * @param offset 目标下标
+     * @returns 无
+     */
+    async function seek(offset: number): Promise<void> {
+        list.loading.value = true
+        list.error.value = null
+        try {
+            const page = await listPixivWorks({
+                limit: 60,
+                offset: Math.max(0, Math.floor(offset)),
+                sort: options.sort(),
+                direction: options.direction(),
+                // 与首屏同一筛选：跳转后的窗口不能混进纯在线缓存。
+                localOnly: true,
+            })
+            list.items.value = page.items
+            list.total.value = page.total
+            list.nextCursor.value = page.nextCursor
+        } catch (caught) {
+            list.error.value = describeIpcError(caught, t('common.error'))
+        } finally {
+            list.loading.value = false
+        }
+    }
+
     // 排序是真正的查询条件变化：整表重载并回到顶部。
     watch(
         [options.sort, options.direction],
@@ -376,7 +413,7 @@ export function usePixivWorksData(options: PixivWorksDataOptions): PixivWorksDat
         },
     )
 
-    return { ...list, reload, bookmark }
+    return { ...list, reload, bookmark, seek }
 }
 
 /**
@@ -443,6 +480,33 @@ export function usePixivLocalWorksData(options: PixivLocalWorksDataOptions): Pix
         return result
     }
 
+    /**
+     * 按绝对偏移读取一页并替换当前窗口。
+     *
+     * @param offset 目标下标
+     * @returns 无
+     */
+    async function seek(offset: number): Promise<void> {
+        list.loading.value = true
+        list.error.value = null
+        try {
+            const page = await listPixivWorks({
+                limit: 60,
+                offset: Math.max(0, Math.floor(offset)),
+                ...(options.kind() === 'author'
+                    ? { authorId: options.id() }
+                    : { tag: options.id() }),
+            })
+            list.items.value = page.items
+            list.total.value = page.total
+            list.nextCursor.value = page.nextCursor
+        } catch (caught) {
+            list.error.value = describeIpcError(caught, t('common.error'))
+        } finally {
+            list.loading.value = false
+        }
+    }
+
     // 作者或标签变化才整体刷新；刷新信号只增量合并，保住已加载页与滚动位置。
     watch(
         [options.kind, options.id],
@@ -465,7 +529,7 @@ export function usePixivLocalWorksData(options: PixivLocalWorksDataOptions): Pix
         },
     )
 
-    return { ...list, reload, bookmark }
+    return { ...list, reload, bookmark, seek }
 }
 
 /**

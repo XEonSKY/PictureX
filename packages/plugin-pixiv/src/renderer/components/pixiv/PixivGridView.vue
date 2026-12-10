@@ -1,17 +1,45 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { PxFeedState, PxFeedTail, PxLoadBar } from '@xeonsky/app-ui'
-import PixivWorkGrid from './PixivWorkGrid.vue'
-import type { PixivCardItem } from './pixiv-card'
+import { computed, ref, watch } from 'vue'
+import { PxFeedState, PxFeedTail, PxIcon, PxLoadBar, type PxMenuItem } from '@xeonsky/app-ui'
+import type { AssetSummary } from '@picturex/contracts'
 import type { AssetLayout } from '@picturex/renderer/lib/asset-layout'
-import { usePixivBottomTrigger } from './use-pixiv-paging'
+import type { AssetListColumn } from '@picturex/renderer/lib/asset-grid/list-columns'
+import AssetCollection from '@picturex/renderer/components/asset-view/AssetCollection.vue'
+import PxContextMenu from '@picturex/renderer/components/PxContextMenu.vue'
+import { t } from '@picturex/renderer/lib/i18n'
+import PixivWorkCard from './PixivWorkCard.vue'
+import PixivRemoteThumb from './PixivRemoteThumb.vue'
+import { cardAsAsset, emptyPixivCard, type PixivCardItem } from './pixiv-card'
+
+/** 列表模式列定义：与相册列表共用同一套表头、行与选择逻辑。 */
+const pixivListColumns: AssetListColumn[] = [
+    { key: 'select', labelKey: '', role: 'select', width: 36 },
+    { key: 'thumb', labelKey: '', role: 'thumb', width: 40 },
+    { key: 'title', labelKey: 'pixiv.sort.title', role: 'name', minWidth: 160 },
+    { key: 'author', labelKey: 'pixiv.filter.authors', role: 'text', width: 120, dropOrder: 2 },
+    {
+        key: 'pages',
+        labelKey: 'pixiv.detail.pageCount',
+        role: 'text',
+        width: 72,
+        align: 'end',
+        dropOrder: 3,
+    },
+    {
+        key: 'bookmark',
+        labelKey: 'list.header.favorite',
+        role: 'icon',
+        width: 40,
+        align: 'center',
+        dropOrder: 4,
+    },
+]
 
 /**
  * Pixiv 列表视图。
  *
- * 五个列表面板（作品库 / 在线 / 关注 / 搜索 / 本地）此前各写一遍
- * 「滚动容器 + 加载进度 + 首屏四态 + 网格 + 列尾」；这里收成一份，
- * 面板只保留自己的工具条、批量条与数据来源，差异通过插槽与 props 表达。
+ * 直接复用相册的 `AssetCollection`：虚拟滚动、框选、滚动条与布局几何都由它提供，
+ * 这里只负责把卡片映射成资产模型、把相册事件翻译回 Pixiv 的作品事件。
  */
 const props = withDefaults(
     defineProps<{
@@ -27,6 +55,8 @@ const props = withDefaults(
         quickActions?: boolean
         /** 快捷动作是否提供下载 */
         canDownload?: boolean
+        /** 右键菜单是否提供收藏动作 */
+        canBookmark?: boolean
         /** 首屏加载中 */
         loading: boolean
         /** 失败文案 */
@@ -57,16 +87,23 @@ const props = withDefaults(
         endText: string
         /** 自增即把列表滚回顶部（换排序/筛选后） */
         resetToken?: number
+        /** 完整总数；省略时按已加载数量计算 */
+        total?: number
+        /** 当前窗口在完整列表中的起始下标 */
+        startIndex?: number
     }>(),
     {
         selectable: false,
         selectedIds: () => [],
         quickActions: false,
         canDownload: true,
+        canBookmark: true,
         emptyIcon: 'picture',
         emptyHint: '',
         loadingMoreText: '',
         resetToken: 0,
+        total: undefined,
+        startIndex: 0,
     },
 )
 
@@ -88,111 +125,50 @@ const emit = defineEmits<{
     'retry-more': []
     /** Ctrl+A：全选已加载 */
     'select-all': []
-    /** 列表失败：错误由空变非空时触发，宿主据此累计在线连续失败 */
+    /** 列表失败：错误由空变非空时触发 */
     error: [message: string]
-    /** 列表从失败中恢复：错误由非空变空时触发 */
+    /** 列表从失败中恢复 */
     recovered: []
+    /** 滚动条跳转到完整列表的某个下标 */
+    seek: [index: number]
+    /** 列表选择集变化（共用表头与行后由 AssetCollection 上报） */
+    'selection-change': [ids: string[]]
 }>()
 
-/** 滚动容器。 */
-const scroller = ref<HTMLElement | null>(null)
+/** 相册集合实例。 */
+const collection = ref<InstanceType<typeof AssetCollection> | null>(null)
 
-/** 滚动容器当前滚动偏移，传给作品网格做虚拟窗口。 */
-const scrollTop = ref(0)
+/** 映射后的资产模型：只用于几何与虚拟窗口。 */
+const assets = computed(() => props.items.map(cardAsAsset))
 
-/** 滚动容器可视区高度，传给作品网格做虚拟窗口。 */
-const viewportHeight = ref(0)
-
-/** 待执行的滚动帧。 */
-let scrollFrame: number | null = null
-
-/** 滚动容器的尺寸观察器。 */
-let resizeObserver: ResizeObserver | null = null
+/** 作品号到原始卡片的索引。 */
+const cardIndex = computed(() => new Map(props.items.map((item) => [item.illustId, item])))
 
 /**
- * 测量滚动容器的滚动偏移与可视区高度。
+ * 读取作品号对应的原始卡片。
  *
- * @returns 无
+ * 虚拟画布可能在列表清空或补页竞态时请求已经下架的下标，
+ * 找不到时返回空卡片，渲染成占位而不是崩溃。
+ *
+ * @param id 作品号
+ * @returns 原始卡片；列表里没有该行时为空卡片
  */
-function measure(): void {
-    const node = scroller.value
-    if (!node) {
-        return
-    }
-    scrollTop.value = node.scrollTop
-    viewportHeight.value = node.clientHeight
+function cardOf(id: string): PixivCardItem {
+    return cardIndex.value.get(id) ?? emptyPixivCard(id)
 }
 
-/**
- * 滚动事件入口：按动画帧节流后更新虚拟窗口，再检查触底加载。
- *
- * 触底判断仍用滚动容器的真实 scrollHeight，虚拟占位不会改变翻页阈值。
- *
- * @returns 无
- */
-function onScroll(): void {
-    if (scrollFrame !== null) {
-        return
-    }
-    scrollFrame = requestAnimationFrame(() => {
-        scrollFrame = null
-        const node = scroller.value
-        if (!node) {
-            return
-        }
-        scrollTop.value = node.scrollTop
-        bottom.onScroll()
-    })
-}
-
-onMounted(() => {
-    measure()
-    if (typeof ResizeObserver !== 'function') {
-        return
-    }
-    resizeObserver = new ResizeObserver(() => measure())
-    if (scroller.value) {
-        resizeObserver.observe(scroller.value)
-    }
-})
-
-onBeforeUnmount(() => {
-    resizeObserver?.disconnect()
-    resizeObserver = null
-    if (scrollFrame !== null) {
-        cancelAnimationFrame(scrollFrame)
-        scrollFrame = null
-    }
-})
-
-/** 触底加载：由组件自己管理，面板不再持有滚动节点。 */
-const bottom = usePixivBottomTrigger(
-    scroller,
-    () => props.hasMore && !props.loadingMore && !props.loading,
-    () => emit('load-more'),
+/** 首屏三态是否成立。 */
+const firstLoadError = computed<string | null>(() =>
+    props.items.length === 0 ? props.error : null,
 )
 
-// 数据变化后再判一次：内容不足一屏时自动补到撑满视口。
-// 换排序/筛选后回到顶部：滚动节点在组件内部，面板只需递增令牌。
+// 换排序/筛选后回到顶部：滚动节点在集合内部，这里转发令牌。
 watch(
     () => props.resetToken,
     () => {
-        if (scroller.value) {
-            scroller.value.scrollTop = 0
-        }
-        scrollTop.value = 0
+        collection.value?.scrollToTop()
     },
 )
-
-watch(
-    () => props.items.length,
-    () => {
-        void nextTick(() => bottom.check())
-    },
-)
-
-/** 首屏三态是否成立。 */
-const firstLoadError = (): string | null => (props.items.length === 0 ? props.error : null)
 
 // 失败与恢复各通知一次：面板只转发，页面据此统计在线连续失败并决定是否回落本地。
 watch(
@@ -209,6 +185,19 @@ watch(
 )
 
 /**
+ * 点击卡片：按映射后的下标回读原始作品。
+ *
+ * @param index 列表下标
+ * @returns 无
+ */
+function onOpen(index: number): void {
+    const item = props.items[index]
+    if (item) {
+        emit('open', item)
+    }
+}
+
+/**
  * 转发勾选事件并保留 Shift 状态。
  *
  * @param item 卡片
@@ -217,6 +206,86 @@ watch(
  */
 function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
     emit('toggle-select', item, shiftKey)
+}
+
+/** 右键菜单状态：卡片与视口坐标。 */
+const contextMenu = ref<{ card: PixivCardItem; x: number; y: number } | null>(null)
+
+/** 右键菜单项：打开、收藏/取消收藏、下载；按当前场景决定是否可用。 */
+const contextMenuItems = computed<PxMenuItem[]>(() => {
+    const menu = contextMenu.value
+    if (!menu) {
+        return []
+    }
+    const items: PxMenuItem[] = [{ key: 'open', label: t('menu.open') }]
+    if (props.canBookmark) {
+        items.push({
+            key: 'bookmark',
+            label: menu.card.bookmarked ? t('pixiv.bulk.unbookmark') : t('pixiv.bulk.bookmark'),
+        })
+    }
+    if (props.canDownload) {
+        items.push({ key: 'download', label: t('pixiv.bulk.downloadOne') })
+    }
+    return items
+})
+
+/**
+ * 打开某张卡片的右键菜单。
+ *
+ * @param card 卡片
+ * @param x 视口横坐标
+ * @param y 视口纵坐标
+ * @returns 无
+ */
+function openCardMenu(card: PixivCardItem, x: number, y: number): void {
+    contextMenu.value = { card, x, y }
+}
+
+/**
+ * 卡片行右键：直接使用指针坐标。
+ *
+ * @param event 鼠标事件
+ * @param card 卡片
+ * @returns 无
+ */
+function onCardContextMenu(event: MouseEvent, card: PixivCardItem): void {
+    openCardMenu(card, event.clientX, event.clientY)
+}
+
+/**
+ * 列表行右键：AssetCollection 只回传资产模型与坐标，这里换回原始卡片。
+ *
+ * @param payload 资产与坐标
+ * @returns 无
+ */
+function onRowContextMenu(payload: { asset: AssetSummary; x: number; y: number }): void {
+    openCardMenu(cardOf(payload.asset.id), payload.x, payload.y)
+}
+
+/**
+ * 执行右键菜单动作。
+ *
+ * @param key 菜单项键
+ * @returns 无
+ */
+function onContextMenuSelect(key: string): void {
+    const menu = contextMenu.value
+    contextMenu.value = null
+    if (!menu) {
+        return
+    }
+    if (key === 'open') {
+        emit('open', menu.card)
+        return
+    }
+    if (key === 'bookmark') {
+        emit('bookmark', menu.card)
+        return
+    }
+    if (key === 'download') {
+        emit('download', menu.card)
+    }
 }
 </script>
 
@@ -228,21 +297,12 @@ function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
         <p v-if="props.error && props.items.length > 0" class="pixiv-grid-view__alert" role="alert">
             {{ props.error }}
         </p>
-        <div
-            ref="scroller"
-            v-px-scrollbar
-            class="pixiv-grid-view__scroll"
-            @scroll.passive="onScroll"
-        >
-            <PxLoadBar
-                :active="props.busy"
-                :failed="props.error !== null"
-                :label="props.progressLabel"
-            />
+
+        <div v-if="props.items.length === 0" class="pixiv-grid-view__state">
             <PxFeedState
-                :loading="props.loading && props.items.length === 0 && !props.error"
-                :error="firstLoadError()"
-                :empty="props.items.length === 0 && !props.loading"
+                :loading="props.loading && !props.error"
+                :error="firstLoadError"
+                :empty="!props.loading && !props.error"
                 :icon="props.emptyIcon"
                 :loading-text="props.loadingText"
                 :error-title="props.errorTitle"
@@ -254,22 +314,82 @@ function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
                 <template #empty-actions>
                     <slot name="empty-actions" />
                 </template>
-                <PixivWorkGrid
-                    :items="props.items"
-                    roving
+            </PxFeedState>
+        </div>
+
+        <AssetCollection
+            v-else
+            ref="collection"
+            class="pixiv-grid-view__grid"
+            :items="assets"
+            :layout="props.layout"
+            :loading-more="props.loadingMore"
+            :has-more="props.hasMore"
+            :total="props.total"
+            :start-index="props.startIndex"
+            :selected-ids="props.selectedIds"
+            :selection-enabled="props.layout === 'list' && props.selectable"
+            :show-header="props.layout === 'list' && props.selectable"
+            :list-columns="pixivListColumns"
+            bleed
+            @open="onOpen"
+            @selection-change="emit('selection-change', $event)"
+            @context-menu="onRowContextMenu"
+            @load-more="emit('load-more')"
+            @seek="emit('seek', $event)"
+        >
+            <template #toolbar>
+                <PxLoadBar
+                    :active="props.busy"
+                    :failed="props.error !== null"
+                    :label="props.progressLabel"
+                />
+            </template>
+            <template #tile="{ item, compact }">
+                <PixivWorkCard
+                    :item="cardOf(item.id)"
                     :layout="props.layout"
-                    virtual
-                    :scroll-top="scrollTop"
-                    :viewport-height="viewportHeight"
-                    :scroll-element="scroller"
+                    :tile-only="props.layout === 'grid'"
+                    :compact="compact"
                     :selectable="props.selectable"
-                    :selected-ids="props.selectedIds"
+                    :selected="props.selectedIds.includes(item.id)"
                     :quick-actions="props.quickActions"
                     :can-download="props.canDownload"
                     @select="emit('open', $event)"
                     @toggle-select="onToggleSelect"
-                    @select-all="emit('select-all')"
+                    @bookmark="emit('bookmark', $event)"
+                    @download="emit('download', $event)"
+                    @context-menu="onCardContextMenu"
                 />
+            </template>
+            <!-- 列表行由 AssetCollection 的共享行渲染，这里只提供单元格内容。 -->
+            <template #list-cell="{ column, item }">
+                <PixivRemoteThumb
+                    v-if="column.role === 'thumb'"
+                    :local-url="cardOf(item.id).coverUrl"
+                    :remote-url="cardOf(item.id).remoteUrl"
+                    :label="t('pixiv.card.notDownloaded')"
+                    usage="thumb"
+                    :retry-label="t('pixiv.thumb.retry')"
+                />
+                <template v-else-if="column.key === 'title'">
+                    {{ cardOf(item.id).title }}
+                </template>
+                <template v-else-if="column.key === 'author'">
+                    {{ cardOf(item.id).userName }}
+                </template>
+                <template v-else-if="column.key === 'pages'">
+                    {{
+                        t('pixiv.card.pages', {
+                            count: cardOf(item.id).pageCount,
+                        })
+                    }}
+                </template>
+                <template v-else-if="column.key === 'bookmark'">
+                    <PxIcon v-if="cardOf(item.id).bookmarked" name="star-filled" :size="12" />
+                </template>
+            </template>
+            <template #footer>
                 <PxFeedTail
                     :has-items="props.items.length > 0"
                     :error="props.error"
@@ -280,8 +400,17 @@ function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
                     :end-text="props.endText"
                     @retry="emit('retry-more')"
                 />
-            </PxFeedState>
-        </div>
+            </template>
+        </AssetCollection>
+
+        <PxContextMenu
+            :open="contextMenu !== null"
+            :x="contextMenu?.x ?? 0"
+            :y="contextMenu?.y ?? 0"
+            :items="contextMenuItems"
+            @select="onContextMenuSelect"
+            @close="contextMenu = null"
+        />
     </section>
 </template>
 
@@ -304,13 +433,23 @@ function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
     font-size: var(--px-font-size-12);
 }
 
-.pixiv-grid-view__scroll {
-    position: relative;
-    min-height: 0;
+.pixiv-grid-view__state {
+    display: flex;
     flex: 1;
-    /* 与作者/标签页一致：宿主占满整行，细滚动条贴页面右缘。 */
-    margin-inline: calc(var(--px-page-gutter) * -1);
-    padding-inline: var(--px-page-gutter);
-    overflow-y: auto;
+    min-height: 0;
+    align-items: center;
+    justify-content: center;
 }
+
+.pixiv-grid-view__grid {
+    flex: 1;
+    min-height: 0;
+}
+
+/* 复用相册的画布后，Pixiv 卡片只负责填满宿主瓦片。 */
+.pixiv-grid-view__grid .work-card {
+    height: 100%;
+}
+
+/* 列表行标题的单行省略由共享行的 .asset-tile__cell 负责，这里不再穿透改样式。 */
 </style>

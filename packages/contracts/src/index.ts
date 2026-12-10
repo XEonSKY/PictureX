@@ -18,6 +18,7 @@ export type {
     NetworkSettings,
     OpenFileRequest,
     PickFileOptions,
+    PickSavePathOptions,
     PictureXApi,
     PxDragFile,
     PictureXViewerApi,

@@ -1,4 +1,5 @@
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { delimiter, join } from 'node:path'
 import ffmpegStatic from 'ffmpeg-static'
 
@@ -27,8 +28,40 @@ function findOnPath(name: string): string | null {
     return null
 }
 
+/** 记住首次验证通过的可执行文件，避免每次探测都起进程。 */
+let cachedFfmpegPath: string | null = null
+
+/**
+ * 判断一个候选文件能否真正作为 ffmpeg 执行。
+ *
+ * 只看文件存在不够：下载不完整的 `ffmpeg-static` 或 Windows 应用执行别名
+ * 可能是一个坏的 PE，spawn 时才报 EFTYPE。这里实际跑一次 `-version` 验证。
+ *
+ * @param candidate 候选路径
+ * @returns 可执行时为 true
+ */
+function isUsableFfmpeg(candidate: string): boolean {
+    try {
+        if (!existsSync(candidate) || !statSync(candidate).isFile()) {
+            return false
+        }
+        const result = spawnSync(candidate, ['-version'], {
+            timeout: 4000,
+            windowsHide: true,
+            stdio: 'ignore',
+        })
+        return result.status === 0
+    } catch {
+        return false
+    }
+}
+
 /**
  * 解析 ffmpeg 可执行文件路径。
+ *
+ * 优先使用显式覆盖；其次系统 PATH 与常见安装位置；最后才退回打包的
+ * `ffmpeg-static`。每个候选都会实际执行一次 `-version` 校验，避免把损坏的
+ * 二进制交给 spawn 后报 EFTYPE。
  *
  * 独立成模块：`ffmpeg-static` 只提供路径字符串，没必要和 sharp 的图像编解码
  * 一起被引擎启动路径加载。
@@ -36,13 +69,26 @@ function findOnPath(name: string): string | null {
  * @returns 可执行文件路径
  */
 export function resolveFfmpegPath(): string {
-    const override = process.env['PX_FFMPEG_PATH']
-    if (override !== undefined && override.trim() !== '') {
-        return override.trim()
+    if (cachedFfmpegPath !== null) {
+        return cachedFfmpegPath
     }
-    /*
-     * 内置 ffmpeg-static 在部分环境里下载不完整，Windows 起进程会直接报 EFTYPE，
-     * 连带视频探测、缩略图与转码全部失效。系统装了 ffmpeg 时优先用它。
-     */
-    return findOnPath('ffmpeg') ?? ffmpegStatic ?? 'ffmpeg'
+    const override = process.env['PX_FFMPEG_PATH']?.trim()
+    const bundled = ffmpegStatic ?? null
+    const bundledUnpacked = bundled?.replace('app.asar', 'app.asar.unpacked') ?? null
+    const candidates = [
+        ...(override ? [override] : []),
+        findOnPath('ffmpeg'),
+        'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\ffmpeg\\bin\\ffmpeg.exe',
+        bundledUnpacked,
+        bundled,
+    ].filter((value): value is string => Boolean(value))
+    for (const candidate of candidates) {
+        if (isUsableFfmpeg(candidate)) {
+            cachedFfmpegPath = candidate
+            return candidate
+        }
+    }
+    cachedFfmpegPath = override ?? bundled ?? 'ffmpeg'
+    return cachedFfmpegPath
 }

@@ -41,11 +41,14 @@ export function touchAuthorFromIllust(database: AppDatabase, detail: PixivIllust
  * 把插画详情写入本地作品缓存。
  *
  * 批量下载与相册同步共用同一份 UPSERT，避免两处字段口径漂移。
+ * `origin` 区分最近一次写入来源：在线浏览类抓取传 `online`，同步、下载与导入保持
+ * 默认 `local`；只有 `local` 写入才更新本地首次/最近出现时间。
  * 写入后顺带刷新作者昵称与头像（见 {@link touchAuthorFromIllust}）。
  *
  * @param database 应用数据库
  * @param detail 插画详情
  * @param fetchedAt 抓取时间戳（毫秒）
+ * @param origin 数据来源；默认 `local`
  * @returns 无
  * @throws {Error} 数据库写入失败时抛出
  */
@@ -53,15 +56,18 @@ export function upsertPixivWork(
     database: AppDatabase,
     detail: PixivIllustDetail,
     fetchedAt: number,
+    origin: 'local' | 'online' = 'local',
 ): void {
+    const localSeenAt = origin === 'local' ? fetchedAt : null
     database
         .prepare(
             `INSERT INTO pixiv_illusts (
                 id, title, user_name, user_id, page_count, thumb_url, tags_json,
                 translated_tags_json, page_urls_json, is_ugoira, fetched_at, status, updated_at,
                 illust_type, create_date, width, height, x_restrict, sanity_level,
-                stats_json, description, series_id, series_title, series_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                stats_json, description, series_id, series_title, series_order,
+                origin, local_first_seen_at, local_last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 user_name = excluded.user_name,
@@ -85,7 +91,14 @@ export function upsertPixivWork(
                 description = excluded.description,
                 series_id = excluded.series_id,
                 series_title = excluded.series_title,
-                series_order = excluded.series_order`,
+                series_order = excluded.series_order,
+                origin = excluded.origin,
+                local_first_seen_at = COALESCE(
+                    pixiv_illusts.local_first_seen_at, excluded.local_first_seen_at
+                ),
+                local_last_seen_at = COALESCE(
+                    excluded.local_last_seen_at, pixiv_illusts.local_last_seen_at
+                )`,
         )
         .run(
             detail.id,
@@ -111,8 +124,49 @@ export function upsertPixivWork(
             detail.series?.id ?? null,
             detail.series?.title ?? null,
             detail.series?.order ?? null,
+            origin,
+            localSeenAt,
+            localSeenAt,
         )
     touchAuthorFromIllust(database, detail)
+}
+
+/** 单条 UPDATE 最多带的作品数，避免撞上 SQLite 的绑定变量上限。 */
+const LOCAL_MARK_CHUNK = 500
+
+/**
+ * 标记作品曾经在本地存在。
+ *
+ * 只在作品真正落成本地资产时调用；删除本地链接不回退该标记，因此“本地存在过”
+ * 能在资产被删除后继续保留。首次出现时间只写一次，最近出现时间每次刷新。
+ *
+ * @param database 应用数据库
+ * @param illustIds 作品 ID 列表
+ * @param now 当前时间戳（毫秒）
+ * @returns 无
+ * @throws {Error} 数据库写入失败时抛出
+ */
+export function markPixivWorksLocal(
+    database: AppDatabase,
+    illustIds: readonly string[],
+    now: number,
+): void {
+    for (let start = 0; start < illustIds.length; start += LOCAL_MARK_CHUNK) {
+        const chunk = illustIds.slice(start, start + LOCAL_MARK_CHUNK)
+        if (chunk.length === 0) {
+            continue
+        }
+        const placeholders = chunk.map(() => '?').join(', ')
+        database
+            .prepare(
+                `UPDATE pixiv_illusts
+                 SET has_local_ever = 1,
+                     local_first_seen_at = COALESCE(local_first_seen_at, ?),
+                     local_last_seen_at = ?
+                 WHERE id IN (${placeholders})`,
+            )
+            .run(now, now, ...chunk)
+    }
 }
 
 /**

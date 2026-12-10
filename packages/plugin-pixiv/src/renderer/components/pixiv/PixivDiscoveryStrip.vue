@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
-import type { PixivSpotlight, PixivUserPage } from '@picturex/contracts'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { PixivSpotlight, PixivSpotlightArticle, PixivUserPage } from '@picturex/contracts'
 import { PxIcon } from '@xeonsky/app-ui'
-import { listPixivRecommendedUsers, listPixivSpotlight } from '../../api/pixiv'
+import {
+    getPixivSpotlightArticle,
+    listPixivRecommendedUsers,
+    listPixivSpotlight,
+} from '../../api/pixiv'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
+import PixivSpotlightArticleLayer from './PixivSpotlightArticle.vue'
 import { t } from '@picturex/renderer/lib/i18n'
 import { notifyError, notifyInfo } from '@picturex/renderer/lib/notify'
 import { spotlightArticleUrl } from '../../lib/pixiv-links'
@@ -16,6 +21,14 @@ import { usePixivOfflineMode } from '../../lib/pixiv-offline'
  * 两块数据互不影响，任一失败只隐藏自己；未登录时推荐画师失败，
  * 仍保留特辑入口（特辑不需要登录）。
  */
+const props = withDefaults(
+    defineProps<{
+        /** 是否允许发起在线请求；宿主首屏稳定且可见后才置为 true */
+        enabled?: boolean
+    }>(),
+    { enabled: true },
+)
+
 const emit = defineEmits<{
     /** 点击推荐画师：交给宿主打开作者页 */
     author: [target: { userId: string; userName: string; online: boolean }]
@@ -27,22 +40,35 @@ const users = ref<PixivUserPage['items']>([])
 const spotlights = ref<PixivSpotlight[]>([])
 /** 本地模式：整个发现条不请求、不渲染。 */
 const offline = usePixivOfflineMode()
+/** 当前在应用内打开的特辑文章；为空时不显示文章层。 */
+const article = ref<PixivSpotlightArticle | null>(null)
+/** 特辑文章加载中：避免连点重复请求。 */
+const articleLoading = ref(false)
+/** 文章请求代次：关闭文章或卸载后，迟到结果直接丢弃。 */
+let articleGeneration = 0
+/** 请求代次：禁用、切离线或卸载后，迟到结果直接丢弃。 */
+let generation = 0
 
 /**
  * 读取官方特辑与推荐画师。
  *
- * 两块数据互不影响，任一失败只隐藏自己；本地模式直接跳过，避免发出在线请求。
+ * 两块数据互不影响，任一失败只隐藏自己；未启用或本地模式直接跳过，
+ * 避免在线请求与首页统计抢同一批 IPC/代理。
  *
  * @returns 无
  */
 async function load(): Promise<void> {
-    if (offline.value) {
+    if (!props.enabled || offline.value) {
         return
     }
+    const token = ++generation
     const [userResult, spotlightResult] = await Promise.allSettled([
         listPixivRecommendedUsers({ limit: 12 }),
         listPixivSpotlight({ limit: 6 }),
     ])
+    if (token !== generation || offline.value) {
+        return
+    }
     if (userResult.status === 'fulfilled') {
         users.value = userResult.value.items
     }
@@ -52,6 +78,7 @@ async function load(): Promise<void> {
 }
 
 watch(offline, (isOffline) => {
+    generation += 1
     if (isOffline) {
         users.value = []
         spotlights.value = []
@@ -60,22 +87,46 @@ watch(offline, (isOffline) => {
     void load()
 })
 
+watch(
+    () => props.enabled,
+    (enabled) => {
+        if (!enabled) {
+            generation += 1
+            return
+        }
+        void load()
+    },
+)
+
 onMounted(() => {
-    void load()
+    if (props.enabled) {
+        void load()
+    }
+})
+
+onBeforeUnmount(() => {
+    generation += 1
+    articleGeneration += 1
 })
 
 /**
- * 打开特辑原文：交给系统浏览器，不在应用内嵌网页。
+ * 是否运行在浏览器宿主。
  *
- * @param item 特辑条目
+ * Web 端无法在应用内抓取文章，跨域 iframe 也会被站点策略拒绝，因此直接外链。
+ *
+ * @returns 浏览器宿主时为 true
+ */
+function isWebHost(): boolean {
+    return typeof window !== 'undefined' && window.picturex?.platform === 'web'
+}
+
+/**
+ * 交给系统浏览器打开，失败时退回复制链接。
+ *
+ * @param url 目标地址
  * @returns 无
  */
-async function openSpotlight(item: PixivSpotlight): Promise<void> {
-    const url = spotlightArticleUrl(item)
-    if (url === null) {
-        notifyError(t('pixiv.spotlight.invalid'))
-        return
-    }
+async function openExternalUrl(url: string): Promise<void> {
     try {
         await window.picturex.app.openExternal(url)
     } catch {
@@ -86,6 +137,57 @@ async function openSpotlight(item: PixivSpotlight): Promise<void> {
         } catch {
             notifyError(t('pixiv.spotlight.failed'), { detail: url })
         }
+    }
+}
+
+/**
+ * 关闭应用内文章层。
+ *
+ * @returns 无
+ */
+function closeArticle(): void {
+    articleGeneration += 1
+    articleLoading.value = false
+    article.value = null
+}
+
+/**
+ * 打开特辑：桌面端先尝试应用内解析，失败回退系统浏览器。
+ *
+ * 文章由引擎抓取并解析成内容块，渲染层不直连网页；Web 宿主直接外链。
+ *
+ * @param item 特辑条目
+ * @returns 无
+ */
+async function openSpotlight(item: PixivSpotlight): Promise<void> {
+    const url = spotlightArticleUrl(item)
+    if (url === null) {
+        notifyError(t('pixiv.spotlight.invalid'))
+        return
+    }
+    if (isWebHost()) {
+        await openExternalUrl(url)
+        return
+    }
+    if (articleLoading.value) {
+        return
+    }
+    const token = ++articleGeneration
+    articleLoading.value = true
+    try {
+        const parsed = await getPixivSpotlightArticle(url)
+        if (token !== articleGeneration) {
+            return
+        }
+        article.value = parsed
+    } catch {
+        // 解析失败不改动首页状态：回退到与旧版一致的系统浏览器打开。
+        if (token === articleGeneration) {
+            await openExternalUrl(url)
+        }
+    } finally {
+        // 并发由上面的 loading 短路挡住，这里无条件复位，避免关闭文章层后一直卡在加载态。
+        articleLoading.value = false
     }
 }
 </script>
@@ -100,6 +202,7 @@ async function openSpotlight(item: PixivSpotlight): Promise<void> {
                 type="button"
                 class="discovery__spotlight"
                 :title="item.title"
+                :aria-busy="articleLoading"
                 @click="openSpotlight(item)"
             >
                 <span class="discovery__spotlight-cover">
@@ -149,6 +252,14 @@ async function openSpotlight(item: PixivSpotlight): Promise<void> {
             </button>
         </div>
     </div>
+
+    <!-- 应用内文章层：内容由引擎解析，图片仍走图片代理；关闭后首页状态不丢。 -->
+    <PixivSpotlightArticleLayer
+        v-if="article"
+        :article="article"
+        @close="closeArticle"
+        @external="openExternalUrl"
+    />
 </template>
 
 <style scoped>
@@ -184,6 +295,17 @@ async function openSpotlight(item: PixivSpotlight): Promise<void> {
     color: inherit;
     cursor: pointer;
     text-align: left;
+    transition: transform var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.discovery__spotlight:hover {
+    transform: translateY(-1px);
+}
+
+.discovery__spotlight:focus-visible,
+.discovery__author:focus-visible {
+    outline: 2px solid var(--px-color-brand);
+    outline-offset: 2px;
 }
 
 .discovery__spotlight-cover {
@@ -219,6 +341,11 @@ async function openSpotlight(item: PixivSpotlight): Promise<void> {
     background: none;
     color: inherit;
     cursor: pointer;
+    transition: transform var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.discovery__author:hover {
+    transform: translateY(-1px);
 }
 
 .discovery__avatar {
@@ -248,5 +375,17 @@ async function openSpotlight(item: PixivSpotlight): Promise<void> {
     font-size: var(--px-font-size-12);
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .discovery__spotlight,
+    .discovery__author {
+        transition: none;
+    }
+
+    .discovery__spotlight:hover,
+    .discovery__author:hover {
+        transform: none;
+    }
 }
 </style>

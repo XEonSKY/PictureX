@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { PixivComment, PixivOnlineWork } from '@picturex/contracts'
 import { PxButton, PxIcon } from '@xeonsky/app-ui'
 import { t } from '@picturex/renderer/lib/i18n'
@@ -33,8 +34,6 @@ const props = defineProps<{
     bookmarkReady: boolean
     /** 作者键；空字符串表示无法跳转 */
     authorKey: string
-    /** 是否动图作品 */
-    isUgoira: boolean
     /** 作品类型标签 */
     detailType: string | null
     /** 首图尺寸 */
@@ -82,8 +81,6 @@ const emit = defineEmits<{
     'toggle-bookmark': []
     /** 打开作者页 */
     'open-author': []
-    /** 打开动图播放器 */
-    'open-ugoira': []
     /** 打开系列页 */
     'open-series': []
     /** 在本地库打开当前作品 */
@@ -98,10 +95,43 @@ const emit = defineEmits<{
     'comments-more': []
     /** 发送评论 */
     'comments-post': []
+    /** 滚动到推荐作品区块附近，交给父组件按需请求 */
+    'related-visible': []
 }>()
 
 /** 评论输入框内容；由父组件持有，抽屉重开时保留未发送草稿。 */
 const commentDraft = defineModel<string>('commentDraft', { default: '' })
+
+/** 推荐作品锚点：进入视口才请求，打开抽屉不立即打上游。 */
+const relatedAnchor = ref<HTMLElement | null>(null)
+
+/** 推荐作品可见性观察器。 */
+let relatedObserver: IntersectionObserver | null = null
+
+onMounted(() => {
+    const element = relatedAnchor.value
+    if (!element || typeof IntersectionObserver !== 'function') {
+        emit('related-visible')
+        return
+    }
+    relatedObserver = new IntersectionObserver(
+        (entries) => {
+            if (!entries.some((entry) => entry.isIntersecting)) {
+                return
+            }
+            relatedObserver?.disconnect()
+            relatedObserver = null
+            emit('related-visible')
+        },
+        { rootMargin: '120px 0px' },
+    )
+    relatedObserver.observe(element)
+})
+
+onBeforeUnmount(() => {
+    relatedObserver?.disconnect()
+    relatedObserver = null
+})
 </script>
 
 <template>
@@ -162,14 +192,6 @@ const commentDraft = defineModel<string>('commentDraft', { default: '' })
                     <span class="pixiv-btn__text">
                         {{ t('pixiv.author.openPage') }}
                     </span>
-                </PxButton>
-                <PxButton
-                    v-if="props.isUgoira"
-                    size="small"
-                    type="text"
-                    @click="emit('open-ugoira')"
-                >
-                    {{ t('pixiv.playUgoira') }}
                 </PxButton>
             </div>
         </div>
@@ -272,7 +294,33 @@ const commentDraft = defineModel<string>('commentDraft', { default: '' })
             </p>
         </ViewerDetailSection>
 
-        <!-- 相关作品：上游按标签与系列推荐，点击直接在同一查看器里切换。 -->
+        <!-- 评论：首屏 20 条，可继续翻页；输入框直接发送顶层评论。本地模式没有评论可读，整块不渲染。 -->
+        <PixivWorkComments
+            v-if="!props.offline"
+            v-model:draft="commentDraft"
+            :comments="props.comments"
+            :cursor="props.commentCursor"
+            :loading="props.commentLoading"
+            :more="props.commentMore"
+            :error="props.commentError"
+            :posting="props.commentPosting"
+            @load-more="emit('comments-more')"
+            @post="emit('comments-post')"
+        />
+
+        <div class="pixiv-drawer__section">
+            <ul class="pixiv-drawer__tags">
+                <li v-for="tag in props.tags" :key="tag">
+                    <button type="button" class="pixiv-drawer__tag" @click="emit('tag', tag)">
+                        {{ tag }}
+                    </button>
+                </li>
+            </ul>
+            <p v-if="props.tags.length === 0" class="pixiv-drawer__hint">—</p>
+        </div>
+
+        <!-- 推荐作品放在信息流末尾：先看作者/标签/简介/评论，滚到底部才请求上游。 -->
+        <div ref="relatedAnchor" class="pixiv-drawer__anchor" aria-hidden="true"></div>
         <ViewerDetailSection
             v-if="!props.offline && (props.relatedLoading || props.related.length > 0)"
             media
@@ -302,31 +350,6 @@ const commentDraft = defineModel<string>('commentDraft', { default: '' })
                 </button>
             </div>
         </ViewerDetailSection>
-
-        <!-- 评论：首屏 20 条，可继续翻页；输入框直接发送顶层评论。本地模式没有评论可读，整块不渲染。 -->
-        <PixivWorkComments
-            v-if="!props.offline"
-            v-model:draft="commentDraft"
-            :comments="props.comments"
-            :cursor="props.commentCursor"
-            :loading="props.commentLoading"
-            :more="props.commentMore"
-            :error="props.commentError"
-            :posting="props.commentPosting"
-            @load-more="emit('comments-more')"
-            @post="emit('comments-post')"
-        />
-
-        <div class="pixiv-drawer__section">
-            <ul class="pixiv-drawer__tags">
-                <li v-for="tag in props.tags" :key="tag">
-                    <button type="button" class="pixiv-drawer__tag" @click="emit('tag', tag)">
-                        {{ tag }}
-                    </button>
-                </li>
-            </ul>
-            <p v-if="props.tags.length === 0" class="pixiv-drawer__hint">—</p>
-        </div>
 
         <p class="pixiv-drawer__foot">{{ t('pixiv.panel.localOnly') }}</p>
     </ViewerDetailPanel>
@@ -517,6 +540,10 @@ html[data-visuals='performance']
 }
 
 /* 相关作品：三列小卡，封面固定 3:4，标题两行截断。 */
+.pixiv-drawer__anchor {
+    height: 1px;
+}
+
 .pixiv-drawer__related {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

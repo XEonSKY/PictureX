@@ -53,6 +53,14 @@ const props = withDefaults(
         position?: string | null
         /** 底部元信息里的补充提示，如「当前仅缩略图」 */
         hint?: string | null
+        /** 底部元信息里是否显示下载进度条（高清档升级中） */
+        progressActive?: boolean
+        /** 下载进度 0–100；null 表示长度未知，进度条走不确定态 */
+        progress?: number | null
+        /** 进度条左侧说明，如「正在加载原图」 */
+        progressLabel?: string | null
+        /** 进度条右侧读数，如「46%」或「1.2 MB」 */
+        progressDetail?: string | null
         /** AI 打标进行中 */
         aiTagging?: boolean
         /** 信息面板按下态 */
@@ -87,6 +95,10 @@ const props = withDefaults(
         dimension: null,
         position: null,
         hint: null,
+        progressActive: false,
+        progress: null,
+        progressLabel: null,
+        progressDetail: null,
         aiTagging: false,
         infoActive: false,
         tagsActive: false,
@@ -440,7 +452,33 @@ function onZoomFocus(event: FocusEvent): void {
         <span v-if="props.mediaId" class="chrome-meta__item">{{ props.mediaId }}</span>
         <span v-if="props.dimension" class="chrome-meta__item">{{ props.dimension }}</span>
         <span v-if="props.position" class="chrome-meta__item">{{ props.position }}</span>
-        <span v-if="props.hint" class="chrome-meta__item chrome-meta__item--hint">
+        <!-- 下载进度：与元信息同处一条胶囊，不额外浮一层遮挡画面。 -->
+        <span
+            v-if="props.progressActive"
+            class="chrome-meta__item chrome-meta__progress"
+            :aria-label="props.progressLabel ?? undefined"
+        >
+            <span v-if="props.progressLabel" class="chrome-meta__progress-label">
+                {{ props.progressLabel }}
+            </span>
+            <span
+                class="chrome-meta__progress-track"
+                :class="{ 'chrome-meta__progress-track--indeterminate': props.progress === null }"
+                role="progressbar"
+                :aria-valuenow="props.progress ?? undefined"
+                aria-valuemin="0"
+                aria-valuemax="100"
+            >
+                <span
+                    class="chrome-meta__progress-fill"
+                    :style="props.progress === null ? undefined : { width: props.progress + '%' }"
+                ></span>
+            </span>
+            <span v-if="props.progressDetail" class="chrome-meta__progress-value px-num">
+                {{ props.progressDetail }}
+            </span>
+        </span>
+        <span v-else-if="props.hint" class="chrome-meta__item chrome-meta__item--hint">
             {{ props.hint }}
         </span>
         <span class="chrome-meta__item chrome-meta__zoom">{{ Math.round(props.zoom) }}%</span>
@@ -784,6 +822,55 @@ function onZoomFocus(event: FocusEvent): void {
     color: var(--px-color-media-ink-2);
 }
 
+/* 进度块：说明 + 细轨 + 读数，与元信息同一行，尺寸变化不推开胶囊。 */
+.chrome-meta__progress {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    color: var(--px-color-media-ink-2);
+}
+
+.chrome-meta__progress-track {
+    position: relative;
+    overflow: hidden;
+    width: 96px;
+    height: 4px;
+    border-radius: var(--px-radius-8);
+    background: var(--px-color-media-line-strong);
+}
+
+.chrome-meta__progress-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--px-color-brand);
+    transition: width var(--px-motion-fast) linear;
+}
+
+/* 长度未知时走不确定态：一条短光带来回滑动。 */
+.chrome-meta__progress-track--indeterminate .chrome-meta__progress-fill {
+    width: 40%;
+    animation: chrome-progress-slide var(--px-motion-slow) var(--px-ease-standard) infinite
+        alternate;
+    transition: none;
+}
+
+@keyframes chrome-progress-slide {
+    from {
+        transform: translateX(-10%);
+    }
+
+    to {
+        transform: translateX(160%);
+    }
+}
+
+.chrome-meta__progress-value {
+    min-width: 4ch;
+    color: var(--px-color-text-on-accent);
+    text-align: end;
+}
+
 .chrome-meta__zoom {
     color: var(--px-color-media-ink-2);
 }
@@ -798,6 +885,16 @@ html[data-visuals='performance'] .chrome-meta {
 
 /* 减少动效偏好下不做任何过渡。 */
 @media (prefers-reduced-motion: reduce) {
+    .chrome-meta__progress-track--indeterminate .chrome-meta__progress-fill {
+        animation: none;
+        width: 100%;
+        opacity: 0.5;
+    }
+
+    .chrome-meta__progress-fill {
+        transition: none;
+    }
+
     .chrome,
     .chrome :deep(.ant-btn),
     .chrome-meta {

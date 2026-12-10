@@ -4,6 +4,7 @@ import type { AppDatabase } from '@picturex/core/db'
 import { mergeAssetTags } from '@picturex/core/tags'
 import type { PixivIllustDetail } from './client'
 import { parseJsonStringArray } from './json-array'
+import { markPixivWorksLocal } from './store'
 
 /**
  * 单次批量查询最多带的作品数。
@@ -282,6 +283,7 @@ export function adoptUnlinkedAssetByHash(options: {
              VALUES (?, ?, ?, ?)`,
         )
         .run(albumId, row.seq, illustId, pageIndex)
+    markPixivWorksLocal(database, [illustId], Date.now())
     if (tags.length > 0) {
         mergeAssetTags(database, albumId, row.seq, [...tags])
     }

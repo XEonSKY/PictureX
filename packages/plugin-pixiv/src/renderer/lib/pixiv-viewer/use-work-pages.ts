@@ -11,6 +11,7 @@ import {
     cachedPixivImageUrl,
     forgetPixivImageFailure,
     loadPixivImageUrl,
+    pixivImageBytes,
     pixivImageSpeed,
     subscribePixivImagePhase,
 } from '../../components/pixiv/pixiv-images'
@@ -77,6 +78,14 @@ export interface UseWorkPagesResult {
     ringStatus: ComputedRef<PixivThumbStatus>
     /** 进度环进度 */
     ringProgress: ComputedRef<number | null>
+    /** 是否正在把已显示的缩略图升级到更高清的一档 */
+    upgradeActive: ComputedRef<boolean>
+    /** 升级下载进度（0..1）；长度未知时为 null */
+    upgradeProgress: ComputedRef<number | null>
+    /** 升级中的已下载字节文案；没有采样时为空串 */
+    upgradeReceivedText: ComputedRef<string>
+    /** 正在升级到的目标档位 */
+    upgradeTarget: Ref<'original' | 'large' | null>
     /** 下载速度文案 */
     speedText: ComputedRef<string>
     /** 完成淡出标记 */
@@ -95,6 +104,44 @@ export interface UseWorkPagesResult {
     resetForWork: () => void
     /** 只让在途分页请求失效，不清理已加载的图 */
     invalidatePage: () => void
+}
+
+/**
+ * 把下载进度换算成界面展示的整数百分比。
+ *
+ * 四舍五入并夹在 0–100：浮点误差可能给出 100.0000001，界面不能先显示 100% 再换图。
+ *
+ * @param progress 0..1 的进度；长度未知时为 null
+ * @returns 0–100 的整数；进度未知时为 null
+ */
+export function toUpgradePercent(progress: number | null): number | null {
+    if (progress === null || !Number.isFinite(progress)) {
+        return null
+    }
+    return Math.min(100, Math.max(0, Math.round(progress * 100)))
+}
+
+/**
+ * 选择用于展示的升级进度。
+ *
+ * 优先用事件里的 0..1 进度；只有字节采样时用「已收 / 总长」换算；
+ * 两者都没有就返回 null，界面走不确定态。
+ *
+ * @param progress 引擎给出的 0..1 进度
+ * @param bytes 字节采样
+ * @returns 0..1 进度；无法换算时为 null
+ */
+export function resolveUpgradeProgress(
+    progress: number | null,
+    bytes: { received: number; total: number | null } | null,
+): number | null {
+    if (progress !== null && Number.isFinite(progress)) {
+        return Math.min(1, Math.max(0, progress))
+    }
+    if (bytes !== null && bytes.total !== null && bytes.total > 0) {
+        return Math.min(1, Math.max(0, bytes.received / bytes.total))
+    }
+    return null
 }
 
 /**
@@ -183,8 +230,17 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
     const activeLoadUrl = ref<string | null>(null)
     /** 当前下载速度（字节/秒）；只在实际收到字节后更新。 */
     const loadSpeed = ref<number | null>(null)
+    /** 当前下载的字节采样；总长度未知时也能给出「已下载多少」。 */
+    const loadBytes = ref<{ received: number; total: number | null } | null>(null)
     /** 当前原图下载的真实进度（0..1）；长度未知时 null。 */
     const loadProgress = ref<number | null>(null)
+    /**
+     * 正在升级到的目标档位。
+     *
+     * 已经先出缩略图、但还在等更高清的一档时标记为 original / large，
+     * 底部据此画确定性百分比进度条；没有升级时为 null。
+     */
+    const upgradeTarget = ref<'original' | 'large' | null>(null)
     /** 速度轮询定时器：字节事件稀疏时也能平滑回落。 */
     let speedTimer: ReturnType<typeof setInterval> | undefined
 
@@ -195,6 +251,7 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      */
     function updateLoadSpeed(): void {
         loadSpeed.value = pixivImageSpeed(activeLoadUrl.value)
+        loadBytes.value = pixivImageBytes(activeLoadUrl.value)
     }
 
     /**
@@ -230,9 +287,7 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      * @returns 上游原始地址；没有可用地址时为 null
      */
     function currentRemoteUrl(): string | null {
-        if (offline.value) {
-            return null
-        }
+        // 本地模式也允许为缺失页临时联网取图：只在本地读不到时才走到这里。
         const entry = detail.value?.pages[pageIndex.value - 1]
         return entry?.thumbUrl ?? (pageIndex.value === 1 ? (seed.value?.thumbUrl ?? null) : null)
     }
@@ -265,6 +320,26 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
             return null
         }
         return loadProgress.value ?? pageThumb.progress.value
+    })
+    /** 是否正在把已显示的缩略图升级到更高清的一档。 */
+    const upgradeActive = computed<boolean>(
+        () => pageUrl.value !== null && pageLoading.value && upgradeTarget.value !== null,
+    )
+    /** 升级下载进度（0..1）；长度未知时为 null，进度条走不确定态。 */
+    const upgradeProgress = computed<number | null>(() => {
+        if (!upgradeActive.value) {
+            return null
+        }
+        // 事件带进度优先；只有字节采样时按「已收 / 总长」换算成同一个百分比。
+        return resolveUpgradeProgress(loadProgress.value, loadBytes.value)
+    })
+    /** 已下载字节文案：长度未知时至少让用户看到下载在推进。 */
+    const upgradeReceivedText = computed<string>(() => {
+        if (!upgradeActive.value) {
+            return ''
+        }
+        const bytes = loadBytes.value
+        return bytes !== null && bytes.received > 0 ? formatBytes(bytes.received) : ''
     })
     /** 下载速度文案：优先跟当前原图请求，退回缩略图请求；缓存命中时不显示。 */
     const speedText = computed<string>(() => {
@@ -364,9 +439,6 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      * @returns 已代理地址；没有可用地址时为 null
      */
     async function readThumbPage(page: number): Promise<string | null> {
-        if (offline.value) {
-            return null
-        }
         const cached = thumbPages.get(page)
         if (cached) {
             return cached
@@ -447,15 +519,12 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
     async function readOnlinePage(page: number): Promise<string | null> {
         const entry = detail.value?.pages[page - 1]
         const missingLocal = !entry?.albumId || entry.seq === null
-        // 本地模式只为“尚未下载的分P”破例：这是缺失自动下载，不是展示在线内容。
-        if (offline.value && !missingLocal) {
-            return null
-        }
         const cached = remotePages.get(page)
         if (cached) {
             return cached
         }
-        const info = await ensureOnline(false, missingLocal)
+        // 本地页文件缺失或分P未下载时都允许临时联网补图。
+        const info = await ensureOnline(false, missingLocal || offline.value)
         const raw = info?.urls[page - 1] ?? null
         if (raw) {
             let signed = await signedOrNull(raw, 'original')
@@ -505,9 +574,6 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      * @returns 已代理地址；没有可推导地址或代理失败时为 null
      */
     async function readLargePage(page: number): Promise<string | null> {
-        if (offline.value) {
-            return null
-        }
         const cached = largePages.get(page)
         if (cached) {
             return cached
@@ -585,8 +651,10 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
         imageError.value = null
         loadProgress.value = null
         loadSpeed.value = null
+        loadBytes.value = null
         activeLoadUrl.value = null
         clearPageFailures(page)
+        upgradeTarget.value = null
         pageLoading.value = true
         try {
             // 一级：本机已有该页资产时先立刻出图，再并行升级到原图。
@@ -619,6 +687,9 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
                 applyImage(thumb, 'thumb')
             }
             // 三级：上游原图升级；失败时保留二级结果。
+            if (pageUrl.value !== null) {
+                upgradeTarget.value = 'original'
+            }
             const full = await readOnlinePage(page)
             if (token !== pageToken) {
                 return
@@ -628,6 +699,9 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
                 return
             }
             // 四级：由方形缩略图推导 1200px 大图，比网格缩略图清楚得多。
+            if (pageUrl.value !== null) {
+                upgradeTarget.value = 'large'
+            }
             const large = await readLargePage(page)
             if (token !== pageToken) {
                 return
@@ -649,6 +723,8 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
         } finally {
             if (token === pageToken) {
                 pageLoading.value = false
+                upgradeTarget.value = null
+                loadProgress.value = null
             }
         }
     }
@@ -728,6 +804,10 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
         quality.value = null
         imageLoaded.value = false
         failure.value = null
+        upgradeTarget.value = null
+        loadProgress.value = null
+        loadSpeed.value = null
+        loadBytes.value = null
     }
 
     onMounted(() => {
@@ -758,6 +838,10 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
         ringVisible,
         ringStatus,
         ringProgress,
+        upgradeActive,
+        upgradeProgress,
+        upgradeReceivedText,
+        upgradeTarget,
         speedText,
         ringFading,
         backdropStyle,

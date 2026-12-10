@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import sharp from 'sharp'
+import { openPixivDatabase, type AppDatabase } from '../test-db.ts'
 import { pixivDataDir } from '../../src/backend/paths.ts'
 import type { PixivImageEvent } from '@picturex/contracts'
 import {
@@ -14,7 +15,12 @@ import {
 /** 临时数据目录，逐用例清理。 */
 let workDir: string | undefined
 
+/** 索引测试用数据库。 */
+let database: AppDatabase | undefined
+
 afterEach(() => {
+    database?.close()
+    database = undefined
     if (workDir) {
         rmSync(workDir, { recursive: true, force: true })
         workDir = undefined
@@ -498,5 +504,49 @@ describe('pixiv 图片缓存事件相位', () => {
         ).rejects.toThrow('缓存配额')
         expect(events.map((event) => event.phase)).toEqual(['failed'])
         expect(calls).toHaveLength(0)
+    })
+})
+
+describe('pixiv 图片缓存来源', () => {
+    it('头像/封面记 profile，作品图记 online，命中已有行时保留原来源', async () => {
+        const dataDir = createDataDir()
+        const db = openPixivDatabase(join(dataDir, 'app.db'))
+        database = db
+        const png = await realImage()
+        const { fetchImpl } = countingFetch(() => imageResponse(png, 'image/png'))
+        const cache = createPixivImageCache({ dataDir, database: db, fetchImpl })
+        const thumbUrl = 'https://i.pximg.net/img/thumb.jpg'
+        const largeUrl = 'https://i.pximg.net/img/large.jpg'
+        const avatarUrl = 'https://i.pximg.net/img/avatar.png'
+        const coverUrl = 'https://i.pximg.net/img/cover.png'
+        const originalUrl = 'https://i.pximg.net/img/original.jpg'
+
+        await cache.ensure({ partition: 'thumb', url: thumbUrl })
+        await cache.ensure({ partition: 'large', url: largeUrl })
+        await cache.ensure({ partition: 'avatar', url: avatarUrl })
+        await cache.ensure({ partition: 'cover', url: coverUrl })
+        await cache.ensure({ partition: 'original', url: originalUrl })
+
+        const rows = db
+            .prepare('SELECT partition, source FROM pixiv_image_cache ORDER BY partition')
+            .all() as unknown as { partition: string; source: string }[]
+        expect(rows).toEqual([
+            { partition: 'avatar', source: 'profile' },
+            { partition: 'cover', source: 'profile' },
+            { partition: 'large', source: 'online' },
+            { partition: 'original', source: 'online' },
+            { partition: 'thumb', source: 'online' },
+        ])
+
+        // 命中已有文件时只刷新 last_access，不按分区默认值覆盖原来源。
+        db.prepare('UPDATE pixiv_image_cache SET source = ? WHERE cache_key = ?').run(
+            'local',
+            pixivImageCacheKey(thumbUrl),
+        )
+        await cache.ensure({ partition: 'thumb', url: thumbUrl })
+        const thumb = db
+            .prepare('SELECT source FROM pixiv_image_cache WHERE cache_key = ?')
+            .get(pixivImageCacheKey(thumbUrl)) as { source: string }
+        expect(thumb.source).toBe('local')
     })
 })

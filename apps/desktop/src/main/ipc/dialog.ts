@@ -98,4 +98,33 @@ export function registerDialogIpc(context: MainIpcContext): void {
         }
         return [...new Set(result.filePaths)]
     })
+
+    /** 选择保存位置：只返回路径，供引擎直接写入导出文件。 */
+    ipcMain.handle(windowIpcChannels.dialogPickSavePath, async (event, payload: unknown) => {
+        if (!context.isTrustedSender(event)) {
+            throw new Error('Untrusted sender')
+        }
+        const parsed = windowIpcPayloads[windowIpcChannels.dialogPickSavePath].safeParse(
+            payload ?? {},
+        )
+        if (!parsed.success) {
+            throw new Error('保存路径参数非法')
+        }
+        const extensions = sanitizeFileExtensions(parsed.data)
+        // 默认文件名只允许 basename，防止把目录写进对话框初值。
+        const defaultName = (parsed.data.defaultName ?? '')
+            .replace(/[\\/:*?"<>|]/g, '')
+            .slice(0, 200)
+        const title = parsed.data.title?.slice(0, 120) ?? 'Save as'
+        const window = context.windowFrom(event)
+        const options: Electron.SaveDialogOptions = {
+            title,
+            ...(defaultName.length > 0 ? { defaultPath: defaultName } : {}),
+            ...(extensions.length > 0 ? { filters: [{ name: 'Files', extensions }] } : {}),
+        }
+        const result = window
+            ? await dialog.showSaveDialog(window, options)
+            : await dialog.showSaveDialog(options)
+        return result.canceled ? null : (result.filePath ?? null)
+    })
 }

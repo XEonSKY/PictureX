@@ -27,7 +27,7 @@ import PixivWorkDetailDrawer from './PixivWorkDetailDrawer.vue'
 import { useWorkComments } from '../../lib/pixiv-viewer/use-work-comments'
 import { useWorkDetail } from '../../lib/pixiv-viewer/use-work-detail'
 import { useWorkRelated } from '../../lib/pixiv-viewer/use-work-related'
-import { useWorkPages } from '../../lib/pixiv-viewer/use-work-pages'
+import { toUpgradePercent, useWorkPages } from '../../lib/pixiv-viewer/use-work-pages'
 
 /** 本地模式：查看器只读本地资产，不请求上游详情/封面。 */
 const offline = usePixivOfflineMode()
@@ -105,8 +105,6 @@ const detailError = ref<string | null>(null)
 const pageIndex = ref(1)
 /** 上游详情：原图地址与收藏状态都来自它。 */
 const online = ref<PixivIllustDetail | null>(null)
-/** 动图播放器是否打开。 */
-const ugoiraOpen = ref(false)
 /** 右侧抽屉是否展开。 */
 const drawerOpen = ref(false)
 /** 队列游标：-1 表示单作品模式，不跟随列表前后移动。 */
@@ -130,7 +128,8 @@ const playerEl = ref<InstanceType<typeof AnimatedImagePlayer> | null>(null)
 /** 工具条能力：作品查看器固定提供保存/详情/标签/缩放锁定与关闭。 */
 const chromeCapabilities = computed<ViewerChromeCapability[]>(() => {
     const capabilities: ViewerChromeCapability[] = ['lockZoom', 'save', 'info', 'tags', 'close']
-    if (pageUrl.value !== null) {
+    // 动图由 UgoiraPlayer 自管画布与播放，缩放/平移交给它，不叠加查看器变换。
+    if (pageUrl.value !== null && !isUgoira.value) {
         capabilities.push('zoom')
     }
     if (playerEl.value?.supported === true) {
@@ -269,6 +268,10 @@ const {
     ringVisible,
     ringStatus,
     ringProgress,
+    upgradeActive,
+    upgradeProgress,
+    upgradeReceivedText,
+    upgradeTarget,
     speedText,
     ringFading,
     backdropStyle,
@@ -328,8 +331,39 @@ const thumbOnly = computed<boolean>(
 )
 /** 当前是否只拿到 1200px 大图：标注「当前为大图」，不当作「仅缩略图」。 */
 const largeOnly = computed<boolean>(() => quality.value === 'large' && pageUrl.value !== null)
+/**
+ * 高清档升级的百分比：只在拿到真实字节进度时有值。
+ *
+ * 四舍五入到整数并夹在 0–100，避免浮点误差出现 100% 却还没换图。
+ */
+const upgradePercent = computed<number | null>(() => toUpgradePercent(upgradeProgress.value))
+
+/** 升级进度条文案：原图与 1200 大图分别说明，让用户知道在等什么。 */
+const upgradeLabel = computed<string>(() =>
+    upgradeTarget.value === 'large'
+        ? t('pixiv.viewer.upgradeLarge')
+        : t('pixiv.viewer.upgradeOriginal'),
+)
+
+/**
+ * 进度条右侧读数。
+ *
+ * 有真实百分比时显示百分数；只有字节采样时退到「已下载多少」；都没有则显示连接中。
+ */
+const upgradeDetail = computed<string>(() => {
+    const percent = upgradePercent.value
+    if (percent !== null) {
+        return percent + '%'
+    }
+    return upgradeReceivedText.value || t('pixiv.viewer.upgradePending')
+})
+
 /** 底部元信息的补充提示：大图标记、缩略图标记，或队列里的位置。 */
 const hint = computed<string | null>(() => {
+    // 正在升级高清档时，底部由进度条说明状态，不再重复「仅缩略图」。
+    if (upgradeActive.value) {
+        return null
+    }
     if (largeOnly.value) {
         return t('pixiv.viewer.largeOnly')
     }
@@ -398,7 +432,6 @@ async function load(illustId: string): Promise<void> {
     detailError.value = null
     bookmarkError.value = null
     queueLoading.value = false
-    ugoiraOpen.value = false
     pageIndex.value = 1
     resetTransform()
     if (!illustId) {
@@ -713,15 +746,6 @@ function onKeydown(event: KeyboardEvent): void {
         nextPage()
         return
     }
-    if (event.key === ' ' || event.key === 'Spacebar') {
-        // 空格切换动图预览；非动图作品不拦截，避免吞掉其它控件的空格。
-        if (!isUgoira.value) {
-            return
-        }
-        event.preventDefault()
-        toggleUgoiraPreview()
-        return
-    }
     if (event.key === '+' || event.key === '=') {
         event.preventDefault()
         zoomBy(VIEWER_ZOOM_FACTOR)
@@ -780,29 +804,16 @@ function onStageClick(event: MouseEvent): void {
     if (scale.value > 1) {
         return
     }
-    // 点的是图片本身（动图）就切换预览；点在图片外的空白处则退出查看器。
+    // 点在图片/画布上不关闭；点在图片外的空白处则退出查看器。
     const target = event.target
-    if (!(target instanceof HTMLImageElement) && !(target instanceof HTMLVideoElement)) {
-        if (drawerOpen.value) {
-            drawerOpen.value = false
-            return
-        }
-        emit('close')
+    if (target instanceof HTMLImageElement || target instanceof HTMLVideoElement) {
         return
     }
-    toggleUgoiraPreview()
-}
-
-/**
- * 切换动图预览的播放与暂停。
- *
- * @returns 无
- */
-function toggleUgoiraPreview(): void {
-    if (!isUgoira.value) {
+    if (drawerOpen.value) {
+        drawerOpen.value = false
         return
     }
-    ugoiraOpen.value = !ugoiraOpen.value
+    emit('close')
 }
 
 watch(
@@ -863,7 +874,23 @@ watch(
     },
 )
 
-// 抽屉打开或切到另一件作品时补一次相关作品；同一件作品只请求一次。
+/** 推荐作品区块是否已经进入过视口；切作品时据此决定要不要重新请求。 */
+const relatedVisible = ref(false)
+
+/**
+ * 抽屉滚动到推荐作品区块：此时才按需请求上游。
+ *
+ * @returns 无
+ */
+function onRelatedVisible(): void {
+    relatedVisible.value = true
+    if (!drawerOpen.value || offline.value || activeIllustId.value === '') {
+        return
+    }
+    void loadRelated(activeIllustId.value)
+}
+
+// 抽屉打开时只读评论；推荐作品等滚到底部再请求，打开抽屉不打上游。
 // 本地模式不请求相关作品与评论，并清掉可能残留的在线区块。
 watch(
     () => [drawerOpen.value, activeIllustId.value, offline.value] as const,
@@ -871,13 +898,20 @@ watch(
         if (isOffline) {
             resetRelated()
             resetComments()
+            relatedVisible.value = false
             return
         }
-        if (!open || illustId === '') {
+        if (!open) {
+            relatedVisible.value = false
             return
         }
-        void loadRelated(illustId)
+        if (illustId === '') {
+            return
+        }
         void loadComments(illustId)
+        if (relatedVisible.value) {
+            void loadRelated(illustId)
+        }
     },
     { immediate: true },
 )
@@ -924,6 +958,10 @@ onBeforeUnmount(() => {
             :media-id="mediaLabel"
             :position="`${String(pageIndex)} / ${String(pageCount)}`"
             :hint="hint"
+            :progress-active="upgradeActive"
+            :progress="upgradePercent"
+            :progress-label="upgradeLabel"
+            :progress-detail="upgradeDetail"
             :info-active="drawerOpen"
             :tags-active="drawerOpen"
             @zoom-in="zoomBy(VIEWER_ZOOM_FACTOR)"
@@ -994,66 +1032,76 @@ onBeforeUnmount(() => {
                 @click="onStageClick"
                 @pointerdown="onPointerDown"
             >
-                <AnimatedImagePlayer
-                    v-if="pageUrl"
-                    ref="playerEl"
-                    class="pixiv-viewer__image"
-                    :class="{
-                        'pixiv-viewer__image--loaded': imageLoaded,
-                        'pixiv-viewer__image--dragging': dragging,
-                    }"
-                    :src="pageUrl"
+                <!-- 动图打开即转：封面先上屏，转换完成直接播放，失败给重试入口。 -->
+                <UgoiraPlayer
+                    v-if="isUgoira && activeIllustId"
+                    :illust-id="activeIllustId"
+                    :active="Boolean(props.illustId)"
+                    :cover-url="pageUrl"
                     :label="title"
-                    @load="onImageLoad"
                 />
-                <!-- 等待期占位：可代理时画环形进度，否则显示文字。 -->
-                <span
-                    v-else-if="pageLoading && ringVisible"
-                    class="pixiv-viewer__meter"
-                    role="status"
-                    :aria-label="t('common.loading')"
-                >
-                    <span class="pixiv-viewer__ring">
-                        <PixivThumbRing
-                            :status="ringStatus"
-                            :progress="ringProgress"
-                            :size="64"
-                            :fading="ringFading"
-                            :retry-label="t('pixiv.thumb.retry')"
-                            @retry="retry"
-                        />
+                <template v-else>
+                    <AnimatedImagePlayer
+                        v-if="pageUrl"
+                        ref="playerEl"
+                        class="pixiv-viewer__image"
+                        :class="{
+                            'pixiv-viewer__image--loaded': imageLoaded,
+                            'pixiv-viewer__image--dragging': dragging,
+                        }"
+                        :src="pageUrl"
+                        :label="title"
+                        @load="onImageLoad"
+                    />
+                    <!-- 等待期占位：可代理时画环形进度，否则显示文字。 -->
+                    <span
+                        v-else-if="pageLoading && ringVisible"
+                        class="pixiv-viewer__meter"
+                        role="status"
+                        :aria-label="t('common.loading')"
+                    >
+                        <span class="pixiv-viewer__ring">
+                            <PixivThumbRing
+                                :status="ringStatus"
+                                :progress="ringProgress"
+                                :size="64"
+                                :fading="ringFading"
+                                :retry-label="t('pixiv.thumb.retry')"
+                                @retry="retry"
+                            />
+                        </span>
+                        <span v-if="speedText" class="pixiv-viewer__speed">{{ speedText }}</span>
                     </span>
-                    <span v-if="speedText" class="pixiv-viewer__speed">{{ speedText }}</span>
-                </span>
-                <span v-else-if="pageLoading" class="pixiv-viewer__status" role="status">
-                    {{ queueLoading ? t('pixiv.viewer.queueLoading') : t('common.loading') }}
-                </span>
-                <div v-else-if="queueLoading" class="pixiv-viewer__status" role="status">
-                    <span class="pixiv-viewer__skeleton" aria-hidden="true"></span>
-                    <span>{{ t('pixiv.viewer.queueLoading') }}</span>
-                </div>
-                <!-- 三级回退全部失败：给出可读原因与两条出口，绝不白屏。 -->
-                <div v-else-if="failure" class="pixiv-viewer__fallback" role="status">
-                    <PxIcon name="picture" :size="24" />
-                    <p class="pixiv-viewer__fallback-title">
-                        {{ t('pixiv.viewer.pageMissing') }}
-                    </p>
-                    <p class="pixiv-viewer__fallback-hint">{{ failure }}</p>
-                    <div class="pixiv-viewer__fallback-actions">
-                        <PxButton type="primary" size="small" @click="retry">
-                            {{ t('common.retry') }}
-                        </PxButton>
-                        <PxButton size="small" @click="requestDownload">
-                            {{ t('pixiv.download.title') }}
-                        </PxButton>
+                    <span v-else-if="pageLoading" class="pixiv-viewer__status" role="status">
+                        {{ queueLoading ? t('pixiv.viewer.queueLoading') : t('common.loading') }}
+                    </span>
+                    <div v-else-if="queueLoading" class="pixiv-viewer__status" role="status">
+                        <span class="pixiv-viewer__skeleton" aria-hidden="true"></span>
+                        <span>{{ t('pixiv.viewer.queueLoading') }}</span>
                     </div>
-                </div>
-                <span v-else-if="detailError" class="pixiv-viewer__status" role="alert">
-                    {{ detailError }}
-                </span>
-                <span v-else-if="detailLoading" class="pixiv-viewer__status" role="status">
-                    {{ t('common.loading') }}
-                </span>
+                    <!-- 三级回退全部失败：给出可读原因与两条出口，绝不白屏。 -->
+                    <div v-else-if="failure" class="pixiv-viewer__fallback" role="status">
+                        <PxIcon name="picture" :size="24" />
+                        <p class="pixiv-viewer__fallback-title">
+                            {{ t('pixiv.viewer.pageMissing') }}
+                        </p>
+                        <p class="pixiv-viewer__fallback-hint">{{ failure }}</p>
+                        <div class="pixiv-viewer__fallback-actions">
+                            <PxButton type="primary" size="small" @click="retry">
+                                {{ t('common.retry') }}
+                            </PxButton>
+                            <PxButton size="small" @click="requestDownload">
+                                {{ t('pixiv.download.title') }}
+                            </PxButton>
+                        </div>
+                    </div>
+                    <span v-else-if="detailError" class="pixiv-viewer__status" role="alert">
+                        {{ detailError }}
+                    </span>
+                    <span v-else-if="detailLoading" class="pixiv-viewer__status" role="status">
+                        {{ t('common.loading') }}
+                    </span>
+                </template>
             </div>
         </div>
 
@@ -1070,7 +1118,6 @@ onBeforeUnmount(() => {
                 :bookmark-busy="bookmarkBusy"
                 :bookmark-ready="bookmarkReady"
                 :author-key="authorKey"
-                :is-ugoira="isUgoira"
                 :detail-type="detailType"
                 :detail-size="detailSize"
                 :detail-published="detailPublished"
@@ -1093,7 +1140,6 @@ onBeforeUnmount(() => {
                 @close="drawerOpen = false"
                 @toggle-bookmark="toggleBookmark"
                 @open-author="openAuthorPage"
-                @open-ugoira="ugoiraOpen = true"
                 @open-series="openSeries"
                 @open-local="openLocal"
                 @select-page="goToPage"
@@ -1101,10 +1147,9 @@ onBeforeUnmount(() => {
                 @tag="emit('tag', $event)"
                 @comments-more="loadComments(activeIllustId, true)"
                 @comments-post="postComment"
+                @related-visible="onRelatedVisible"
             />
         </Transition>
-
-        <UgoiraPlayer :illust-id="activeIllustId" :open="ugoiraOpen" @close="ugoiraOpen = false" />
 
         <ViewerHelp :open="helpOpen" :overrides="keybindings.overrides" @close="helpOpen = false" />
     </ViewerShell>

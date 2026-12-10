@@ -4,7 +4,11 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openPixivDatabase as openAppDatabase, type AppDatabase } from '../test-db.ts'
 import type { PixivIllustDetail } from '../../src/backend/client.ts'
-import { touchAuthorFromIllust, upsertPixivWork } from '../../src/backend/store.ts'
+import {
+    markPixivWorksLocal,
+    touchAuthorFromIllust,
+    upsertPixivWork,
+} from '../../src/backend/store.ts'
 
 let dataDir: string | undefined
 let database: AppDatabase | undefined
@@ -208,5 +212,86 @@ describe('Pixiv 作品详情字段', () => {
             )
             .all() as { name: string }[]
         expect(indexes.map((index) => index.name)).toContain('pixiv_illusts_series_idx')
+    })
+})
+
+describe('Pixiv 作品来源与本地标记', () => {
+    it('online 写入不更新本地出现时间，local 写入同时写首末时间', () => {
+        const db = createFixture()
+
+        upsertPixivWork(db, makeDetail(), 5000)
+        let row = db
+            .prepare(
+                `SELECT origin, has_local_ever, local_first_seen_at, local_last_seen_at
+                 FROM pixiv_illusts WHERE id = ?`,
+            )
+            .get('123456') as Record<string, unknown>
+        expect(row).toEqual({
+            origin: 'local',
+            has_local_ever: 0,
+            local_first_seen_at: 5000,
+            local_last_seen_at: 5000,
+        })
+
+        upsertPixivWork(db, makeDetail({ title: '在线标题' }), 6000, 'online')
+        row = db
+            .prepare(
+                `SELECT origin, has_local_ever, local_first_seen_at, local_last_seen_at
+                 FROM pixiv_illusts WHERE id = ?`,
+            )
+            .get('123456') as Record<string, unknown>
+        expect(row).toEqual({
+            origin: 'online',
+            has_local_ever: 0,
+            local_first_seen_at: 5000,
+            local_last_seen_at: 5000,
+        })
+
+        upsertPixivWork(db, makeDetail(), 7000, 'local')
+        row = db
+            .prepare(
+                `SELECT origin, has_local_ever, local_first_seen_at, local_last_seen_at
+                 FROM pixiv_illusts WHERE id = ?`,
+            )
+            .get('123456') as Record<string, unknown>
+        expect(row).toEqual({
+            origin: 'local',
+            has_local_ever: 0,
+            local_first_seen_at: 5000,
+            local_last_seen_at: 7000,
+        })
+    })
+
+    it('markPixivWorksLocal 只置标记，首次时间保留、最近时间刷新', () => {
+        const db = createFixture()
+        upsertPixivWork(db, makeDetail(), 5000)
+
+        markPixivWorksLocal(db, ['123456'], 8000)
+        let row = db
+            .prepare(
+                `SELECT has_local_ever, local_first_seen_at, local_last_seen_at
+                 FROM pixiv_illusts WHERE id = ?`,
+            )
+            .get('123456') as Record<string, unknown>
+        expect(row).toEqual({
+            has_local_ever: 1,
+            local_first_seen_at: 5000,
+            local_last_seen_at: 8000,
+        })
+
+        // 后续 online 写入不能回退“曾经本地存在”。
+        upsertPixivWork(db, makeDetail(), 9000, 'online')
+        markPixivWorksLocal(db, ['123456'], 9500)
+        row = db
+            .prepare(
+                `SELECT has_local_ever, local_first_seen_at, local_last_seen_at
+                 FROM pixiv_illusts WHERE id = ?`,
+            )
+            .get('123456') as Record<string, unknown>
+        expect(row).toEqual({
+            has_local_ever: 1,
+            local_first_seen_at: 5000,
+            local_last_seen_at: 9500,
+        })
     })
 })

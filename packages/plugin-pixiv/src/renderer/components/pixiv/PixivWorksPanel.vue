@@ -64,12 +64,14 @@ const {
     reload: reloadData,
     loadMore,
     bookmark,
+    seek,
 } = usePixivWorksData({
     revision: () => props.revision,
     sort: () => sort.value,
     direction: () => direction.value,
     onReset: () => clear(),
     onReload: () => {
+        startIndex.value = 0
         resetToken.value += 1
     },
     onLoaded: () => emit('ready'),
@@ -77,6 +79,9 @@ const {
 
 /** 卡片数据。 */
 const cards = computed<PixivCardItem[]>(() => items.value.map(cardFromWork))
+
+/** 当前窗口在完整列表中的起始下标。 */
+const startIndex = ref(0)
 
 /** 进度条是否在途：首屏与翻页都算。 */
 const busy = computed<boolean>(() => loading.value || loadingMore.value)
@@ -86,6 +91,16 @@ const busy = computed<boolean>(() => loading.value || loadingMore.value)
 const { selected, toggleSelect, selectAll, clear } = usePixivSelection(() => items.value)
 
 const selectedCount = computed<number>(() => selected.value.length)
+
+/**
+ * 接收列表统一选择集：列表布局由共享行负责选择，网格/瀑布流仍走卡片勾选。
+ *
+ * @param ids 选中的作品号
+ * @returns 无
+ */
+function onSelectionChange(ids: string[]): void {
+    selected.value = ids
+}
 
 /**
  * 清空选择。
@@ -148,7 +163,19 @@ const directionOptions = computed<{ label: string; value: string }[]>(() => [
 function reload(): void {
     // 重试时同样清掉旧选择，避免选中项已不在新一页里。
     clear()
+    startIndex.value = 0
     void reloadData()
+}
+
+/**
+ * 滚动条跳转：按绝对偏移读取目标附近的一页。
+ *
+ * @param index 目标下标
+ * @returns 无
+ */
+async function onSeek(index: number): Promise<void> {
+    await seek(index)
+    startIndex.value = Math.max(0, index)
 }
 
 /**
@@ -257,7 +284,11 @@ onMounted(() => {
             :error="error"
             :loading-more="loadingMore"
             :has-more="nextCursor !== null"
+            :total="total"
+            :start-index="startIndex"
             :busy="busy"
+            :can-download="false"
+            :can-bookmark="false"
             :progress-label="t('pixiv.loading')"
             :empty-description="t('pixiv.empty.works')"
             :loading-text="t('common.loading')"
@@ -268,9 +299,11 @@ onMounted(() => {
             :reset-token="resetToken"
             @open="onSelectCard"
             @toggle-select="toggleSelect"
+            @selection-change="onSelectionChange"
             @load-more="loadMore()"
             @retry-more="loadMore()"
             @retry="reload"
+            @seek="onSeek"
         />
     </section>
 </template>

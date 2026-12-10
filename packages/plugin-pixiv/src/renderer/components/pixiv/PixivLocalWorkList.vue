@@ -51,14 +51,19 @@ const {
     reload: reloadData,
     loadMore,
     bookmark: bookmarkMany,
+    seek,
 } = usePixivLocalWorksData({
     kind: () => props.kind,
     id: () => props.id,
     revision: () => props.revision,
     onReload: () => {
+        startIndex.value = 0
         resetToken.value += 1
     },
 })
+
+/** 当前窗口在完整列表中的起始下标。 */
+const startIndex = ref(0)
 
 /** 卡片数据。 */
 const cards = computed<PixivCardItem[]>(() => items.value.map(cardFromWork))
@@ -76,6 +81,16 @@ const bulkNote = ref<string | null>(null)
 const { selected, toggleSelect, selectAll, clear } = usePixivSelection(() => items.value)
 
 const selectedCount = computed<number>(() => selected.value.length)
+
+/**
+ * 接收列表统一选择集：列表布局由共享行负责选择，网格/瀑布流仍走卡片勾选。
+ *
+ * @param ids 选中的作品号
+ * @returns 无
+ */
+function onSelectionChange(ids: string[]): void {
+    selected.value = ids
+}
 
 /**
  * 批量收藏或取消收藏已选作品。
@@ -129,6 +144,17 @@ function refresh(): void {
     void reloadData()
 }
 
+/**
+ * 滚动条跳转：按绝对偏移读取目标附近的一页。
+ *
+ * @param index 目标下标
+ * @returns 无
+ */
+async function onSeek(index: number): Promise<void> {
+    await seek(index)
+    startIndex.value = Math.max(0, index)
+}
+
 watch(total, (value) => emit('total', value))
 
 onMounted(() => {
@@ -162,7 +188,11 @@ onMounted(() => {
             :error="error"
             :loading-more="loadingMore"
             :has-more="nextCursor !== null"
+            :total="total"
+            :start-index="startIndex"
             :busy="loading || loadingMore"
+            :can-download="false"
+            :can-bookmark="false"
             :progress-label="t('pixiv.loading')"
             :empty-description="t('pixiv.empty.works')"
             :loading-text="t('common.loading')"
@@ -173,9 +203,11 @@ onMounted(() => {
             :reset-token="resetToken"
             @open="onSelectCard"
             @toggle-select="toggleSelect"
+            @selection-change="onSelectionChange"
             @load-more="loadMore()"
             @retry-more="loadMore()"
             @retry="refresh"
+            @seek="onSeek"
         />
     </section>
 </template>

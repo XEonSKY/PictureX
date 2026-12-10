@@ -3,6 +3,7 @@ import { AppError } from '@picturex/contracts'
 import type {
     PixivAuthorPage,
     PixivAuthorsQuery,
+    PixivOverview,
     PixivTagCoverSource,
     PixivTagPage,
     PixivTagSummary,
@@ -72,6 +73,14 @@ interface WorkBaseRow {
     readonly series_order: number | null
     /** 作品简介 */
     readonly description: string
+    /** 上游首图宽度；本地资产缺失时供瀑布流按真实比例排版 */
+    readonly width: number | null
+    /** 上游首图高度 */
+    readonly height: number | null
+    /** 最近一次数据来源 */
+    readonly origin: string
+    /** 是否曾经在本地存在过 */
+    readonly has_local_ever: number
 }
 
 /** 作品关联统计行：一次批量聚合算出，再按插画 ID 合并。 */
@@ -294,6 +303,18 @@ export interface PixivExportSnapshot {
     }[]
 }
 
+/**
+ * 把尺寸收敛成可用的正数。
+ *
+ * 0 与负数来自旧库脏数据，不能当尺寸用；返回 null 让界面回落到 3:4 占位。
+ *
+ * @param value 原始尺寸
+ * @returns 正数尺寸或 null
+ */
+function positive(value: number | null | undefined): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
 /** 作品基础列查询：只读 `pixiv_illusts` 本表，排序与游标全部走索引。 */
 const workColumns = `SELECT
     w.id AS id, w.title AS title, w.user_name AS user_name, w.user_id AS user_id,
@@ -303,7 +324,8 @@ const workColumns = `SELECT
     w.illust_type AS illust_type, w.create_date AS create_date, w.x_restrict AS x_restrict,
     w.sanity_level AS sanity_level, w.stats_json AS stats_json,
     w.series_id AS series_id, w.series_title AS series_title, w.series_order AS series_order,
-    w.description AS description
+    w.description AS description, w.width AS width, w.height AS height,
+    w.origin AS origin, w.has_local_ever AS has_local_ever
 FROM pixiv_illusts AS w`
 
 /** 一次批量聚合关联统计时，单条语句最多带的作品数，避免撞上 SQLite 的参数上限。 */
@@ -595,9 +617,10 @@ function toWorkSummary(row: WorkRow, view: PixivWorkViewOptions = {}): PixivWork
         localPages: row.local_pages,
         assetCount: row.asset_count,
         coverThumbUrl: null,
-        // 0 / 负数来自旧库的脏数据：不能当尺寸用，统一收敛成 null 让界面回落到 3:4。
-        coverWidth: row.first_width !== null && row.first_width > 0 ? row.first_width : null,
-        coverHeight: row.first_height !== null && row.first_height > 0 ? row.first_height : null,
+        // 优先用本地首张资产的真实尺寸；未下载时回退上游首图宽高，
+        // 这样瀑布流不会因为「本地资产缺失」全部退化成同一比例。
+        coverWidth: positive(row.first_width) ?? positive(row.width),
+        coverHeight: positive(row.first_height) ?? positive(row.height),
         remoteThumbUrl: row.thumb_url,
         illustType:
             row.illust_type === 'manga' || row.illust_type === 'ugoira'
@@ -608,6 +631,8 @@ function toWorkSummary(row: WorkRow, view: PixivWorkViewOptions = {}): PixivWork
         sanityLevel: row.sanity_level > 0 ? row.sanity_level : 1,
         stats: parseStats(row.stats_json),
         description: row.description,
+        origin: row.origin === 'online' ? 'online' : 'local',
+        hasLocalEver: row.has_local_ever === 1,
         series:
             row.series_id !== null && row.series_title !== null
                 ? {
@@ -788,6 +813,10 @@ function queryWorks(
         // 默认隐藏 R-18 / R-18G：过滤放在 SQL 层，分页与总数口径一致。
         conditions.push('w.x_restrict = 0')
     }
+    if (query.localOnly === true) {
+        // “本地存在过”包含已删除的作品：标记只增不减，删除链接不会回退。
+        conditions.push('w.has_local_ever = 1')
+    }
     if (query.tag) {
         // 先用 instr 做字面量子串预筛：标签在 JSON 数组里带引号，
         // 因此 search 值为 JSON.stringify(tag) 时命中即等价（含引号、反斜杠都能对上），
@@ -815,7 +844,11 @@ function queryWorks(
         params.push(value as string | number, value as string | number, decoded.key)
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-    const pagination = limit === null ? '' : `LIMIT ${String(limit + 1)}`
+    const offset = query.offset ?? 0
+    const pagination =
+        limit === null
+            ? ''
+            : `LIMIT ${String(limit + 1)}${offset > 0 ? ` OFFSET ${String(offset)}` : ''}`
     // 第一段：只查 pixiv_illusts 本表，不带任何关联统计子查询。
     const rows = database
         .prepare(
@@ -983,7 +1016,11 @@ function queryAuthors(
         params.push(works, works, decoded.key)
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-    const pagination = limit === null ? '' : `LIMIT ${String(limit + 1)}`
+    const offset = limit === null ? 0 : (query.offset ?? 0)
+    const pagination =
+        limit === null
+            ? ''
+            : `LIMIT ${String(limit + 1)}${offset > 0 ? ` OFFSET ${String(offset)}` : ''}`
     const rows = database
         .prepare(
             `SELECT * FROM (${authorAggregate}) AS authors ${where}
@@ -1055,7 +1092,11 @@ function queryTags(
         params.push(works, works, decoded.key)
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
-    const pagination = limit === null ? '' : `LIMIT ${String(limit + 1)}`
+    const offset = limit === null ? 0 : (query.offset ?? 0)
+    const pagination =
+        limit === null
+            ? ''
+            : `LIMIT ${String(limit + 1)}${offset > 0 ? ` OFFSET ${String(offset)}` : ''}`
     const rows = database
         .prepare(
             `SELECT * FROM (${buildTagAggregate(pattern)}) AS tags ${where}
@@ -1144,6 +1185,50 @@ export function listPixivTags(
     view: PixivTagCoverOptions = {},
 ): PixivTagPage {
     return queryTags(database, query, query.limit, view)
+}
+
+/**
+ * 读取 Pixiv 总览计数。
+ *
+ * 作品按整表行数统计，本地口径只累加 `has_local_ever`；作者按作者键去重、
+ * 标签按 `json_each` 的原文去重，本地口径同样只保留 `has_local_ever = 1` 的行。
+ * 不复用列表查询拼计数，避免分页与排序影响“全部”口径。
+ *
+ * @param database 应用数据库
+ * @returns 作品、作者与标签的本地/全部计数
+ * @throws {Error} 数据库查询失败时抛出
+ */
+export function readPixivOverview(database: AppDatabase): PixivOverview {
+    const works = database
+        .prepare(
+            `SELECT COUNT(*) AS total,
+                    COALESCE(SUM(has_local_ever), 0) AS local
+             FROM pixiv_illusts`,
+        )
+        .get() as { total: number; local: number } | undefined
+    const authors = database
+        .prepare(
+            `SELECT COUNT(DISTINCT ${authorKeySql('')}) AS total,
+                    COUNT(DISTINCT CASE WHEN has_local_ever = 1
+                        THEN ${authorKeySql('')} END) AS local
+             FROM pixiv_illusts
+             WHERE user_name <> ''`,
+        )
+        .get() as { total: number; local: number } | undefined
+    const tags = database
+        .prepare(
+            `SELECT COUNT(DISTINCT tag.value) AS total,
+                    COUNT(DISTINCT CASE WHEN w.has_local_ever = 1
+                        THEN tag.value END) AS local
+             FROM pixiv_illusts AS w, json_each(w.tags_json) AS tag
+             WHERE tag.value <> ''`,
+        )
+        .get() as { total: number; local: number } | undefined
+    return {
+        works: { local: works?.local ?? 0, total: works?.total ?? 0 },
+        authors: { local: authors?.local ?? 0, total: authors?.total ?? 0 },
+        tags: { local: tags?.local ?? 0, total: tags?.total ?? 0 },
+    }
 }
 
 /**

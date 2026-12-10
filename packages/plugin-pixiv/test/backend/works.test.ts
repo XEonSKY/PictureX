@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,10 +18,10 @@ import {
     listPixivAuthors,
     listPixivTags,
     listPixivWorks,
+    readPixivOverview,
     readPixivWorkDetail,
     refreshTagCovers,
 } from '../../src/backend/works.ts'
-import { readZipEntries, readZipEntry } from '@picturex/core/utils/zip.ts'
 
 /** 测试相册 ID。 */
 const albumId = '0123456789ab'
@@ -51,13 +51,15 @@ function insertWork(
         translatedTags?: string[]
         thumbUrl?: string | null
         fetchedAt?: number
+        localEver?: boolean
     },
 ): void {
     db.prepare(
         `INSERT INTO pixiv_illusts (
             id, title, user_name, user_id, page_count, thumb_url, tags_json,
-            translated_tags_json, page_urls_json, is_ugoira, fetched_at, status, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'ok', ?)`,
+            translated_tags_json, page_urls_json, is_ugoira, fetched_at, status, updated_at,
+            has_local_ever
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'ok', ?, ?)`,
     ).run(
         work.id,
         work.title,
@@ -75,6 +77,7 @@ function insertWork(
         ),
         work.fetchedAt ?? 1000,
         work.fetchedAt ?? 1000,
+        work.localEver === true ? 1 : 0,
     )
 }
 
@@ -165,6 +168,35 @@ describe('Pixiv 本地作品查询', () => {
         })
         expect(third.items.map((item) => item.illustId)).toEqual(['100'])
         expect(third.nextCursor).toBeNull()
+    })
+
+    it('offset 直接取目标窗口，供滚动条跳转', () => {
+        const db = createFixture()
+        for (let index = 0; index < 5; index += 1) {
+            insertWork(db, {
+                id: String(100 + index),
+                title: `作品 ${String(index)}`,
+                fetchedAt: 1000 + index,
+            })
+        }
+
+        const middle = listPixivWorks(db, {
+            limit: 2,
+            offset: 2,
+            sort: 'updated',
+            direction: 'desc',
+        })
+        expect(middle.items.map((item) => item.illustId)).toEqual(['102', '101'])
+        expect(middle.total).toBe(5)
+
+        const tail = listPixivWorks(db, {
+            limit: 2,
+            offset: 4,
+            sort: 'updated',
+            direction: 'desc',
+        })
+        expect(tail.items.map((item) => item.illustId)).toEqual(['100'])
+        expect(tail.nextCursor).toBeNull()
     })
 
     it('支持搜索、作者与标签过滤，并按标题/页数排序', () => {
@@ -690,7 +722,7 @@ describe('Pixiv 本地作品查询', () => {
 })
 
 describe('Pixiv 本地数据导出', () => {
-    it('导出 zip 含全部 JSON 条目且计数与内容一致', async () => {
+    it('导出未压缩 .pixdb，覆盖全部自有表且计数一致', async () => {
         const db = createFixture()
         insertWork(db, {
             id: '601',
@@ -703,107 +735,72 @@ describe('Pixiv 本地数据导出', () => {
         db.prepare(
             'INSERT INTO pixiv_links (album_id, asset_seq, illust_id, page_index) VALUES (?, ?, ?, ?)',
         ).run(albumId, 1, '601', 0)
-        // 带系列与分级，用于核对导出清单与系列文件。
         db.prepare(
             `UPDATE pixiv_illusts
-             SET series_id = '900', series_title = '连载', series_order = 1, x_restrict = 1
+             SET series_id = '900', series_title = '连载', series_order = 1, x_restrict = 1,
+                 has_local_ever = 1
              WHERE id = '601'`,
         ).run()
 
-        const result = exportPixivData(db, dataDir as string)
+        const result = await exportPixivData(db, dataDir as string)
         expect(() => pixivExportResultSchema.parse(result)).not.toThrow()
         expect(result.path).toContain(join('exports'))
-        expect(result).toMatchObject({ works: 1, authors: 1, tags: 1 })
+        expect(result.path.endsWith('.pixdb')).toBe(true)
+        expect(result).toMatchObject({ works: 1, authors: 1, tags: 1, links: 1 })
         expect(result.bytes).toBeGreaterThan(0)
 
-        const zip = new Uint8Array(readFileSync(result.path))
-        const entries = readZipEntries(zip)
-        expect(entries.map((entry) => entry.name)).toEqual([
-            'pixiv.sqlite',
-            'manifest.json',
-            'series/900.json',
-            'README.txt',
-        ])
-        const byName = new Map(entries.map((entry) => [entry.name, entry]))
-        const readText = (name: string): string =>
-            new TextDecoder().decode(readZipEntry(zip, byName.get(name)!))
-        const databaseEntry = byName.get('pixiv.sqlite')!
-        expect(readZipEntry(zip, databaseEntry).subarray(0, 16).toString('utf8')).toContain(
-            'SQLite',
-        )
-        expect(readText('README.txt')).toContain('manifest.json')
-
-        // manifest.json 带分级、系列与本地页映射；series/900.json 按系列汇总。
-        const manifest = JSON.parse(readText('manifest.json')) as {
-            format: string
-            version: number
-            counts: { works: number }
-            works: {
-                illustId: string
-                xRestrict: number
-                seriesId: string | null
-                seriesOrder: number | null
-                pages: { pageIndex: number; seq: number | null; albumId: string | null }[]
-            }[]
-        }
-        expect(manifest.format).toBe('picturex-pixiv-manifest')
-        expect(manifest.version).toBe(1)
-        expect(manifest.counts.works).toBe(1)
-        expect(manifest.works[0]).toMatchObject({
-            illustId: '601',
-            xRestrict: 1,
-            seriesId: '900',
-            seriesOrder: 1,
-        })
-        expect(manifest.works[0]!.pages[0]).toMatchObject({ pageIndex: 1, seq: 1, albumId })
-        const series = JSON.parse(readText('series/900.json')) as {
-            format: string
-            id: string
-            title: string
-            works: { illustId: string }[]
-        }
-        expect(series).toMatchObject({ format: 'picturex-pixiv-series', id: '900', title: '连载' })
-        expect(series.works.map((work) => work.illustId)).toEqual(['601'])
-
-        // 导出包只保留 SQLite：直接打开数据库核对计数与作品页映射。
-        const databasePath = join(dataDir as string, 'export-check.sqlite')
-        writeFileSync(databasePath, readZipEntry(zip, databaseEntry))
-        const exported = new DatabaseSync(databasePath)
+        // .pixdb 就是标准 SQLite：直接打开核对 meta、表行与本地映射。
+        const exported = new DatabaseSync(result.path)
         try {
-            const version = exported
-                .prepare("SELECT value FROM meta WHERE key = 'version'")
-                .get() as { value: string } | undefined
-            expect(Number(version?.value)).toBe(1)
-            const works = (
-                exported
-                    .prepare("SELECT json FROM payload WHERE kind = 'works' ORDER BY ordinal")
-                    .all() as unknown as { json: string }[]
-            ).map(
-                (row) =>
-                    JSON.parse(row.json) as {
-                        illustId: string
-                        localPages: number
-                        assetCount: number
-                        pages: { pageIndex: number; seq: number | null; albumId: string | null }[]
-                    },
+            const meta = new Map(
+                (
+                    exported.prepare('SELECT key, value FROM meta').all() as unknown as {
+                        key: string
+                        value: string
+                    }[]
+                ).map((row) => [row.key, row.value]),
             )
-            expect(works[0]).toMatchObject({ illustId: '601', localPages: 1, assetCount: 1 })
-            expect(works[0]!.pages[0]).toMatchObject({ pageIndex: 1, seq: 1, albumId })
-            const links = (
-                exported
-                    .prepare("SELECT json FROM payload WHERE kind = 'links' ORDER BY ordinal")
-                    .all() as unknown as { json: string }[]
-            ).map((row) => JSON.parse(row.json) as unknown)
-            expect(links).toEqual([{ albumId, seq: 1, illustId: '601', pageIndex: 0 }])
-            const tags = (
-                exported
-                    .prepare("SELECT json FROM payload WHERE kind = 'tags' ORDER BY ordinal")
-                    .all() as unknown as { json: string }[]
-            ).map((row) => JSON.parse(row.json) as { tag: string; works: number })
-            expect(tags[0]).toMatchObject({ tag: '風景', works: 1 })
+            expect(meta.get('format')).toBe('picturex-pixiv-db')
+            expect(meta.get('version')).toBe('2')
+            expect(JSON.parse(meta.get('counts') ?? '{}')).toMatchObject({
+                pixiv_illusts: 1,
+                pixiv_links: 1,
+            })
+            const work = exported
+                .prepare(
+                    `SELECT title, x_restrict, series_id, series_order, has_local_ever
+                     FROM pixiv_illusts WHERE id = '601'`,
+                )
+                .get() as {
+                title: string
+                x_restrict: number
+                series_id: string
+                series_order: number
+                has_local_ever: number
+            }
+            expect(work).toMatchObject({
+                title: '导出作品',
+                x_restrict: 1,
+                series_id: '900',
+                series_order: 1,
+                has_local_ever: 1,
+            })
+            const link = exported
+                .prepare('SELECT album_id, asset_seq, illust_id, page_index FROM pixiv_links')
+                .get() as {
+                album_id: string
+                asset_seq: number
+                illust_id: string
+                page_index: number
+            }
+            expect(link).toEqual({
+                album_id: albumId,
+                asset_seq: 1,
+                illust_id: '601',
+                page_index: 0,
+            })
         } finally {
             exported.close()
-            rmSync(databasePath, { force: true })
         }
     })
 })
@@ -933,5 +930,108 @@ describe('R-18 过滤', () => {
         )
         expect(shown.items.map((item) => item.illustId).sort()).toEqual(['701', '702'])
         expect(shown.total).toBe(2)
+    })
+})
+
+describe('总览口径与本地过滤', () => {
+    it('作品按行数与 has_local_ever 统计，作者/标签按去重键统计', () => {
+        const db = createFixture()
+        insertWork(db, {
+            id: '1001',
+            title: '本地一',
+            userId: '1',
+            userName: '作者一',
+            tags: ['风景'],
+            localEver: true,
+        })
+        insertWork(db, {
+            id: '1002',
+            title: '在线一',
+            userId: '1',
+            userName: '作者一',
+            tags: ['风景', '在线'],
+        })
+        insertWork(db, {
+            id: '1003',
+            title: '本地二',
+            userId: '2',
+            userName: '作者二',
+            tags: ['人物'],
+            localEver: true,
+        })
+        insertWork(db, {
+            id: '1004',
+            title: '在线二',
+            userId: '3',
+            userName: '作者三',
+            tags: ['在线'],
+        })
+
+        expect(readPixivOverview(db)).toEqual({
+            works: { local: 2, total: 4 },
+            authors: { local: 2, total: 3 },
+            tags: { local: 2, total: 3 },
+        })
+    })
+
+    it('localOnly 只返回本地存在过的作品，总数与筛选一致', () => {
+        const db = createFixture()
+        insertWork(db, { id: '1101', title: '本地', localEver: true })
+        insertWork(db, { id: '1102', title: '在线' })
+        insertWork(db, { id: '1103', title: '本地二', localEver: true })
+
+        const page = listPixivWorks(db, {
+            limit: 20,
+            localOnly: true,
+            sort: 'updated',
+            direction: 'desc',
+        })
+        expect(page.items.map((item) => item.illustId)).toEqual(['1103', '1101'])
+        expect(page.total).toBe(2)
+
+        const all = listPixivWorks(db, { limit: 20, sort: 'updated', direction: 'desc' })
+        expect(all.total).toBe(3)
+    })
+
+    it('删除本地链接后仍计入本地口径，作品不出现在全量之外的筛选里', () => {
+        const db = createFixture()
+        insertWork(db, { id: '1201', title: '已删除', localEver: true })
+        insertAsset(db, albumId, 1, '1201_p0.jpg')
+        db.prepare(
+            'INSERT INTO pixiv_links (album_id, asset_seq, illust_id, page_index) VALUES (?, ?, ?, ?)',
+        ).run(albumId, 1, '1201', 0)
+        db.prepare('DELETE FROM pixiv_links WHERE illust_id = ?').run('1201')
+
+        expect(readPixivOverview(db).works).toEqual({ local: 1, total: 1 })
+        const page = listPixivWorks(db, {
+            limit: 20,
+            localOnly: true,
+            sort: 'updated',
+            direction: 'desc',
+        })
+        expect(page.items.map((item) => item.illustId)).toEqual(['1201'])
+        expect(page.items[0]?.localPages).toBe(0)
+    })
+
+    it('作者与标签支持 offset 跳转，总数保持完整', () => {
+        const db = createFixture()
+        for (let index = 0; index < 5; index += 1) {
+            insertWork(db, {
+                id: String(1300 + index),
+                title: '作品 ' + String(index),
+                userId: String(700 + index),
+                userName: '作者 ' + String(index),
+                tags: ['标签-' + String(index)],
+                fetchedAt: 1000 + index,
+            })
+        }
+
+        const authors = listPixivAuthors(db, { limit: 2, offset: 2 })
+        expect(authors.items.map((item) => item.userId)).toEqual(['702', '701'])
+        expect(authors.total).toBe(5)
+
+        const tags = listPixivTags(db, { limit: 2, offset: 2 })
+        expect(tags.items.map((item) => item.tag)).toEqual(['标签-2', '标签-1'])
+        expect(tags.total).toBe(5)
     })
 })

@@ -34,6 +34,8 @@ const emit = defineEmits<{
 const authors = ref<PixivAuthorSummary[]>([])
 /** 完整总数。 */
 const total = ref(0)
+/** 已加载窗口在完整列表中的起点。 */
+const startIndex = ref(0)
 /** 下一页游标。 */
 const cursor = ref<string | null>(null)
 /** 加载中。 */
@@ -42,6 +44,8 @@ const loading = ref(true)
 const loadingMore = ref(false)
 /** 失败文案。 */
 const error = ref<string | null>(null)
+/** 按 offset 替换窗口中。 */
+const seeking = ref(false)
 
 /** 是否还有下一页。 */
 const hasMore = computed<boolean>(() => cursor.value !== null)
@@ -68,9 +72,11 @@ function canAutoLoad(): boolean {
     return (
         !loading.value &&
         !loadingMore.value &&
+        !seeking.value &&
         !searchMode.value &&
         error.value === null &&
-        cursor.value !== null
+        cursor.value !== null &&
+        startIndex.value + authors.value.length >= total.value
     )
 }
 
@@ -88,17 +94,21 @@ const {
 /** 作者网格根节点：虚拟窗口的占位容器，宽度变化时据此重算列数。 */
 const gridRef = ref<HTMLElement | null>(null)
 
-/** 固定行高网格的虚拟窗口：只渲染可见行与上下 overscan 行。 */
+/** 固定行高网格的虚拟窗口：完整高度按 total 展开，窗口起点由 startIndex 决定。 */
 const {
     range,
     gridStyle,
     windowStyle,
     onScroll: onVirtualScroll,
+    measure: measureGrid,
 } = usePixivFixedGrid({
     scrollElement,
     gridElement: gridRef,
     count: () => authors.value.length,
+    total: () => total.value,
+    startIndex: () => startIndex.value,
     metrics: pixivAuthorGridMetrics,
+    onWindowRequest: requestWindow,
 })
 
 /** 当前窗口内需要渲染的作者。 */
@@ -119,12 +129,29 @@ function handleScroll(): void {
 }
 
 /**
+ * 重置已加载窗口与滚动位置。
+ *
+ * 刷新、重试与搜索都会回到完整列表顶部，避免旧窗口起点影响新结果。
+ *
+ * @returns 无
+ */
+function resetWindow(): void {
+    startIndex.value = 0
+    const scroller = scrollElement.value
+    if (scroller) {
+        scroller.scrollTop = 0
+    }
+    measureGrid()
+}
+
+/**
  * 搜索上游画师。
  *
  * @returns 无
  */
 async function runSearch(): Promise<void> {
     const word = searchWord.value.trim()
+    resetWindow()
     if (word === '') {
         searchResults.value = []
         return
@@ -145,6 +172,7 @@ async function runSearch(): Promise<void> {
  * @returns 无
  */
 async function load(): Promise<void> {
+    resetWindow()
     loading.value = true
     error.value = null
     try {
@@ -165,7 +193,7 @@ async function load(): Promise<void> {
  * @returns 无
  */
 async function loadMore(): Promise<void> {
-    if (loading.value || loadingMore.value || cursor.value === null) {
+    if (loading.value || loadingMore.value || seeking.value || cursor.value === null) {
         return
     }
     loadingMore.value = true
@@ -183,6 +211,47 @@ async function loadMore(): Promise<void> {
 }
 
 /**
+ * 按 offset 拉取目标页并替换当前窗口。
+ *
+ * 目标页按 PAGE_SIZE 对齐；与窗口末尾同页时继续走游标追加，保持原有翻页语义。
+ *
+ * @param targetIndex 可见区建议的窗口起点
+ * @param adjacent 目标是否紧贴当前窗口末尾
+ * @returns 无
+ */
+async function requestWindow(targetIndex: number, adjacent: boolean): Promise<void> {
+    if (loading.value || loadingMore.value || seeking.value || searchMode.value) {
+        return
+    }
+    const offset = Math.max(0, Math.floor(targetIndex / PAGE_SIZE) * PAGE_SIZE)
+    if (adjacent && cursor.value !== null && offset <= startIndex.value + authors.value.length) {
+        await loadMore()
+        return
+    }
+    if (offset === startIndex.value) {
+        return
+    }
+    seeking.value = true
+    error.value = null
+    try {
+        const page = await listPixivAuthors({ offset, limit: PAGE_SIZE })
+        if (page.items.length === 0) {
+            startIndex.value = 0
+            await load()
+            return
+        }
+        authors.value = page.items
+        total.value = page.total
+        startIndex.value = offset
+        cursor.value = page.nextCursor
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('common.error'))
+    } finally {
+        seeking.value = false
+    }
+}
+
+/**
  * 数据变化时增量刷新第一页作者。
  *
  * 新作者插到头部，已加载作者原位更新；不清空列表、不动游标，滚动位置保持不变。
@@ -190,11 +259,22 @@ async function loadMore(): Promise<void> {
  * @returns 无
  */
 async function refreshLatest(): Promise<void> {
-    if (loading.value || loadingMore.value) {
+    if (loading.value || loadingMore.value || seeking.value) {
         return
     }
     if (authors.value.length === 0) {
         await load()
+        return
+    }
+    if (startIndex.value > 0) {
+        try {
+            const page = await listPixivAuthors({ offset: startIndex.value, limit: PAGE_SIZE })
+            authors.value = page.items
+            total.value = page.total
+            cursor.value = page.nextCursor
+        } catch {
+            // 窗口刷新失败静默：当前页继续可用，下一次数据变化再试。
+        }
         return
     }
     try {

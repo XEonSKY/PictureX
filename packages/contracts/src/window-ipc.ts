@@ -36,6 +36,7 @@ export const windowIpcChannels = {
     dialogPickDirectory: 'dialog:pick-directory',
     dialogPickFile: 'dialog:pick-file',
     dialogPickFiles: 'dialog:pick-files',
+    dialogPickSavePath: 'dialog:pick-save-path',
     pixivAuthorize: 'pixiv:authorize',
     pixivAuthorizeCancel: 'pixiv:authorize-cancel',
     viewerGetState: 'viewer:get-state',
@@ -114,6 +115,16 @@ const pickFilePayloadSchema = z.object({
     extensions: z.array(z.string().max(16)).max(32).optional(),
 })
 
+/** 选择保存路径载荷：导出前由用户决定写到哪里。 */
+const pickSavePathPayloadSchema = z.object({
+    /** 对话框标题 */
+    title: z.string().max(120).optional(),
+    /** 默认文件名（不含目录） */
+    defaultName: z.string().max(200).optional(),
+    /** 允许的扩展名，最多 8 个 */
+    extensions: z.array(z.string().max(16)).max(8).optional(),
+})
+
 /** 另存为媒体载荷。 */
 export const saveMediaPayloadSchema = z.object({
     /** 带签名的媒体地址 */
@@ -157,6 +168,7 @@ export const windowIpcPayloads = {
     [windowIpcChannels.viewerStep]: viewerStepPayloadSchema,
     [windowIpcChannels.dialogPickFile]: pickFilePayloadSchema,
     [windowIpcChannels.dialogPickFiles]: pickFilePayloadSchema,
+    [windowIpcChannels.dialogPickSavePath]: pickSavePathPayloadSchema,
     [windowIpcChannels.appSaveMediaAs]: saveMediaPayloadSchema,
     [windowIpcChannels.appSaveBytes]: saveBytesPayloadSchema,
 } as const

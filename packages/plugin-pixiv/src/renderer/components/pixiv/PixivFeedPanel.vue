@@ -180,6 +180,16 @@ const { selected, toggleSelect, selectAll, clear } = usePixivSelection(() => ite
 
 const selectedCount = computed<number>(() => selected.value.length)
 
+/**
+ * 接收列表统一选择集：列表布局由共享行负责选择，网格/瀑布流仍走卡片勾选。
+ *
+ * @param ids 选中的作品号
+ * @returns 无
+ */
+function onSelectionChange(ids: string[]): void {
+    selected.value = ids
+}
+
 /** 进度条是否在途：首屏与翻页都算。 */
 const busy = computed<boolean>(() => loading.value || loadingMore.value)
 
@@ -405,6 +415,7 @@ function onSelectCard(item: PixivCardItem): void {
                 :reset-token="resetToken"
                 @open="onSelectCard"
                 @toggle-select="toggleSelect"
+                @selection-change="onSelectionChange"
                 @bookmark="quickBookmark"
                 @download="emit('download', [$event.illustId])"
                 @load-more="loadMore()"

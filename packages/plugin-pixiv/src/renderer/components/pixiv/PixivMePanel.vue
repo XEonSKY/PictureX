@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { PixivMe, PixivOnlineWork, PixivUserBrief } from '@picturex/contracts'
 import {
     PxButton,
@@ -12,7 +12,7 @@ import {
 } from '@xeonsky/app-ui'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
-import PixivWorkGrid from './PixivWorkGrid.vue'
+import PixivGridView from './PixivGridView.vue'
 import { cardFromOnline, type PixivCardItem } from './pixiv-card'
 import {
     getPixivMe,
@@ -26,9 +26,20 @@ import { readPixivHistory, type PixivHistoryEntry } from '../../lib/pixiv-histor
 import { t } from '@picturex/renderer/lib/i18n'
 import type { PixivViewerQueueItem, PixivWorkOpenRequest } from '../../lib/pixiv-viewer'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
+import { pixivMeListGridMetrics } from '../../lib/pixiv-virtual/grid-window'
+import { usePixivFixedGrid } from '../../lib/pixiv-virtual/use-pixiv-fixed-grid'
 
 /** 主页页签。 */
 type MeTab = 'bookmarks' | 'following' | 'followers' | 'history'
+
+/** 关注/粉丝单页条数：契约上限 100，取 60 让首屏窗口更小。 */
+const USER_PAGE_SIZE = 60
+
+/** 关注/粉丝已加载窗口上限：超过后丢弃头部，DOM 不随总人数增长。 */
+const USER_WINDOW_MAX = USER_PAGE_SIZE * 3
+
+/** 浏览历史一次渲染的窗口条数。 */
+const HISTORY_WINDOW_SIZE = 60
 
 /** 组件属性。 */
 const props = withDefaults(
@@ -90,18 +101,33 @@ function selectTag(tag: string): void {
 /** 收藏下一页游标。 */
 const bookmarkCursor = ref<string | null>(null)
 
-/** 关注/粉丝用户。 */
+/** 关注/粉丝用户：只保留当前窗口内的一页。 */
 const users = ref<PixivUserBrief[]>([])
 /** 用户下一页游标。 */
 const userCursor = ref<string | null>(null)
+/** 已加载用户在完整关注/粉丝列表中的起点。 */
+const userStart = ref(0)
 
 /** 浏览历史。 */
 const history = ref<PixivHistoryEntry[]>([])
+/** 历史窗口在完整历史中的起点。 */
+const historyStart = ref(0)
+
+/** 关注/粉丝滚动容器。 */
+const usersScrollEl = ref<HTMLElement | null>(null)
+/** 关注/粉丝窗口容器，用于测量网格宽度与顶部偏移。 */
+const usersGridEl = ref<HTMLElement | null>(null)
+/** 历史滚动容器。 */
+const historyScrollEl = ref<HTMLElement | null>(null)
+/** 历史窗口容器。 */
+const historyGridEl = ref<HTMLElement | null>(null)
 
 /** 加载中。 */
 const loading = ref(false)
 /** 追加加载中。 */
 const loadingMore = ref(false)
+/** 按 offset 换页中。 */
+const seeking = ref(false)
 /** 错误。 */
 const error = ref<string | null>(null)
 
@@ -174,6 +200,179 @@ const profileStats = computed<{ key: string; value: number; label: string }[]>((
 /** 收藏卡片。 */
 const cards = computed<PixivCardItem[]>(() => bookmarks.value.map(cardFromOnline))
 
+/**
+ * 关注/粉丝完整总数。
+ *
+ * 优先用账号资料里的计数；资料缺失时只按已加载条数兜底，不伪造更大的总量，
+ * 此时滚动条长度等于已加载窗口，续页仍可走「加载更多」。
+ */
+const userTotal = computed<number>(() => {
+    const known =
+        tab.value === 'following'
+            ? (me.value?.followingCount ?? null)
+            : (me.value?.followerCount ?? null)
+    const loaded = userStart.value + users.value.length
+    return known === null ? loaded : Math.max(known, loaded)
+})
+
+/** 当前渲染的历史窗口：历史全部在内存里，按窗口切片控制 DOM 数量。 */
+const historyWindow = computed<PixivHistoryEntry[]>(() =>
+    history.value.slice(historyStart.value, historyStart.value + HISTORY_WINDOW_SIZE),
+)
+
+/** 关注/粉丝列表的滚动窗口；行式列表固定单列，窗口起点由 offset 决定。 */
+const {
+    range: usersRange,
+    gridStyle: usersGridStyle,
+    windowStyle: usersWindowStyle,
+    onScroll: onUsersScroll,
+    measure: measureUsers,
+} = usePixivFixedGrid({
+    scrollElement: usersScrollEl,
+    gridElement: usersGridEl,
+    count: () => users.value.length,
+    total: () => userTotal.value,
+    startIndex: () => userStart.value,
+    metrics: pixivMeListGridMetrics,
+    fixedColumns: () => 1,
+    onWindowRequest: requestUserWindow,
+})
+
+/** 历史列表的滚动窗口：数据已在内存，窗口请求只移动起点。 */
+const {
+    gridStyle: historyGridStyle,
+    windowStyle: historyWindowStyle,
+    onScroll: onHistoryScroll,
+    measure: measureHistory,
+} = usePixivFixedGrid({
+    scrollElement: historyScrollEl,
+    gridElement: historyGridEl,
+    count: () => historyWindow.value.length,
+    total: () => history.value.length,
+    startIndex: () => historyStart.value,
+    metrics: pixivMeListGridMetrics,
+    fixedColumns: () => 1,
+    onWindowRequest: requestHistoryWindow,
+})
+
+/**
+ * 写入关注/粉丝滚动容器。
+ *
+ * @param element 模板 ref 传入的节点
+ * @returns 无
+ */
+function setUsersScroll(element: unknown): void {
+    usersScrollEl.value = (element as HTMLElement | null) ?? null
+}
+
+/**
+ * 写入历史滚动容器。
+ *
+ * @param element 模板 ref 传入的节点
+ * @returns 无
+ */
+function setHistoryScroll(element: unknown): void {
+    historyScrollEl.value = (element as HTMLElement | null) ?? null
+}
+
+/**
+ * 把两个列表的滚动容器拉回顶部。
+ *
+ * @returns 无
+ */
+function resetScrollTop(): void {
+    const elements = [usersScrollEl.value, historyScrollEl.value]
+    for (const element of elements) {
+        if (element) {
+            element.scrollTop = 0
+        }
+    }
+}
+
+/**
+ * 页签或筛选切换后回到列表顶部，并让窗口按新数据重新测量。
+ *
+ * 先就地清掉旧容器的滚动位置与窗口缓存，避免新数据进 DOM 时按旧偏移误触发换页；
+ * 新容器挂载后再测量一次，让行高与列数随新页签生效。
+ *
+ * @returns 无
+ */
+function resetWindows(): void {
+    userStart.value = 0
+    historyStart.value = 0
+    resetScrollTop()
+    measureUsers()
+    measureHistory()
+    void nextTick(() => {
+        resetScrollTop()
+        measureUsers()
+        measureHistory()
+    })
+}
+
+/**
+ * 滚动进入未加载区时按 offset 换页。
+ *
+ * 关注/粉丝的上游游标就是偏移量，因此中段跳转与相邻续页走同一套 offset 拉取，
+ * 已加载窗口始终只有一页，DOM 数量不随总人数增长。
+ *
+ * @param targetIndex 可见区建议的窗口起点
+ * @returns 无
+ */
+async function requestUserWindow(targetIndex: number): Promise<void> {
+    if (tab.value !== 'following' && tab.value !== 'followers') {
+        return
+    }
+    if (loading.value || loadingMore.value || seeking.value) {
+        return
+    }
+    const offset = Math.max(0, Math.floor(targetIndex / USER_PAGE_SIZE) * USER_PAGE_SIZE)
+    if (offset === userStart.value) {
+        return
+    }
+    seeking.value = true
+    error.value = null
+    try {
+        const page =
+            tab.value === 'following'
+                ? await listPixivFollowing({ cursor: String(offset), limit: USER_PAGE_SIZE })
+                : await listPixivFollowers({ cursor: String(offset), limit: USER_PAGE_SIZE })
+        if (page.items.length === 0) {
+            userStart.value = 0
+            await load()
+            return
+        }
+        users.value = page.items
+        userStart.value = offset
+        userCursor.value = page.nextCursor
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('common.error'))
+    } finally {
+        seeking.value = false
+    }
+}
+
+/**
+ * 历史滚动进入未加载区时移动窗口起点。
+ *
+ * @param targetIndex 可见区建议的窗口起点
+ * @returns 无
+ */
+function requestHistoryWindow(targetIndex: number): void {
+    if (tab.value !== 'history') {
+        return
+    }
+    const maxStart = Math.max(0, history.value.length - HISTORY_WINDOW_SIZE)
+    const offset = Math.min(
+        maxStart,
+        Math.max(0, Math.floor(targetIndex / HISTORY_WINDOW_SIZE) * HISTORY_WINDOW_SIZE),
+    )
+    if (offset === historyStart.value) {
+        return
+    }
+    historyStart.value = offset
+}
+
 /** 页签配置。 */
 const tabs: { key: MeTab; label: string }[] = [
     { key: 'bookmarks', label: t('pixiv.me.bookmarks') },
@@ -194,6 +393,7 @@ async function load(): Promise<void> {
     bookmarks.value = []
     userCursor.value = null
     bookmarkCursor.value = null
+    resetWindows()
     try {
         if (tab.value === 'bookmarks') {
             if (bookmarkTags.value.length === 0) {
@@ -210,8 +410,11 @@ async function load(): Promise<void> {
             bookmarks.value = page.items
             bookmarkCursor.value = page.nextCursor
         } else if (tab.value === 'following' || tab.value === 'followers') {
+            // 首屏页与 offset 换页用同一页长，窗口起点才能按页对齐。
             const page =
-                tab.value === 'following' ? await listPixivFollowing() : await listPixivFollowers()
+                tab.value === 'following'
+                    ? await listPixivFollowing({ limit: USER_PAGE_SIZE })
+                    : await listPixivFollowers({ limit: USER_PAGE_SIZE })
             users.value = page.items
             userCursor.value = page.nextCursor
         } else {
@@ -221,11 +424,20 @@ async function load(): Promise<void> {
         error.value = describeIpcError(caught, t('common.error'))
     } finally {
         loading.value = false
+        // 数据到位后再拉一次滚动位置，新页签的容器此时才真正存在。
+        void nextTick(() => {
+            resetScrollTop()
+            measureUsers()
+            measureHistory()
+        })
     }
 }
 
 /**
  * 追加当前页签下一页。
+ *
+ * 关注/粉丝超过窗口上限时丢弃头部并前移起点，滚动位置由上下占位保持，
+ * 因此「加载更多」不会让 DOM 随加载次数无限增长。
  *
  * @returns 无
  */
@@ -246,16 +458,37 @@ async function loadMore(): Promise<void> {
         } else if ((tab.value === 'following' || tab.value === 'followers') && userCursor.value) {
             const page =
                 tab.value === 'following'
-                    ? await listPixivFollowing({ cursor: userCursor.value })
-                    : await listPixivFollowers({ cursor: userCursor.value })
+                    ? await listPixivFollowing({ cursor: userCursor.value, limit: USER_PAGE_SIZE })
+                    : await listPixivFollowers({ cursor: userCursor.value, limit: USER_PAGE_SIZE })
             users.value = [...users.value, ...page.items]
             userCursor.value = page.nextCursor
+            trimUserWindow()
         }
     } catch (caught) {
         error.value = describeIpcError(caught, t('common.error'))
     } finally {
         loadingMore.value = false
     }
+}
+
+/**
+ * 已加载用户超过窗口上限时丢弃头部。
+ *
+ * 只丢弃可见区之上的行：起点与占位同步前移，用户当前看到的内容不会跳动。
+ *
+ * @returns 无
+ */
+function trimUserWindow(): void {
+    const excess = users.value.length - USER_WINDOW_MAX
+    if (excess <= 0) {
+        return
+    }
+    const visibleOffset = usersRange.value.visibleStartIndex - userStart.value
+    if (visibleOffset < excess) {
+        return
+    }
+    users.value = users.value.slice(excess)
+    userStart.value += excess
 }
 
 /**
@@ -508,56 +741,80 @@ onMounted(() => {
                     </PxButton>
                 </PxEmpty>
             </div>
-            <div v-else v-px-scrollbar class="me__scroll">
-                <PixivWorkGrid :items="cards" layout="masonry" @select="openBookmark" />
-                <div v-if="bookmarkCursor" class="me__more">
-                    <PxButton size="small" :loading="loadingMore" @click="loadMore">
-                        {{ t('common.loadMore') }}
-                    </PxButton>
-                </div>
-            </div>
+            <PixivGridView
+                v-else
+                class="me__bookmarks"
+                :items="cards"
+                layout="masonry"
+                :loading="false"
+                :error="null"
+                :loading-more="loadingMore"
+                :has-more="bookmarkCursor !== null"
+                :busy="loadingMore"
+                :total="bookmarks.length"
+                :start-index="0"
+                :can-download="false"
+                :can-bookmark="false"
+                :progress-label="t('pixiv.loading')"
+                :empty-description="t('pixiv.me.bookmarksEmpty')"
+                :loading-text="t('common.loading')"
+                :error-title="t('common.error')"
+                :retry-text="t('common.retry')"
+                :loading-more-text="t('common.loadMore')"
+                :end-text="t('pixiv.list.end')"
+                @open="openBookmark"
+                @load-more="loadMore"
+            />
         </template>
 
         <template v-else-if="tab === 'following' || tab === 'followers'">
             <div v-if="users.length === 0" class="me__empty">
                 <PxEmpty icon="picture" :description="t('pixiv.me.usersEmpty')" />
             </div>
-            <div v-else v-px-scrollbar class="me__scroll">
-                <ul class="me__users">
-                    <li v-for="user in users" :key="user.userId">
-                        <button
-                            type="button"
-                            class="me__user"
-                            @click="
-                                emit('author', {
-                                    userId: user.userId,
-                                    userName: user.userName,
-                                    online: true,
-                                })
-                            "
-                        >
-                            <span class="me__avatar">
-                                <PixivRemoteThumb
-                                    :remote-url="user.avatarUrl"
-                                    usage="avatar"
-                                    :retry-label="t('pixiv.thumb.retry')"
-                                >
-                                    <template #fallback>
-                                        <span class="me__initial">{{
-                                            user.userName.slice(0, 1)
-                                        }}</span>
-                                    </template>
-                                </PixivRemoteThumb>
-                            </span>
-                            <span class="me__user-text">
-                                <span class="me__user-name">{{ user.userName }}</span>
-                                <span v-if="user.account" class="me__user-account">
-                                    @{{ user.account }}
+            <div
+                v-else
+                v-px-scrollbar
+                :ref="setUsersScroll"
+                class="me__scroll"
+                @scroll.passive="onUsersScroll"
+            >
+                <div ref="usersGridEl" class="me__window" :style="usersWindowStyle">
+                    <ul class="me__users" :style="usersGridStyle">
+                        <li v-for="user in users" :key="user.userId">
+                            <button
+                                type="button"
+                                class="me__user"
+                                @click="
+                                    emit('author', {
+                                        userId: user.userId,
+                                        userName: user.userName,
+                                        online: true,
+                                    })
+                                "
+                            >
+                                <span class="me__avatar">
+                                    <PixivRemoteThumb
+                                        :remote-url="user.avatarUrl"
+                                        usage="avatar"
+                                        :retry-label="t('pixiv.thumb.retry')"
+                                    >
+                                        <template #fallback>
+                                            <span class="me__initial">{{
+                                                user.userName.slice(0, 1)
+                                            }}</span>
+                                        </template>
+                                    </PixivRemoteThumb>
                                 </span>
-                            </span>
-                        </button>
-                    </li>
-                </ul>
+                                <span class="me__user-text">
+                                    <span class="me__user-name">{{ user.userName }}</span>
+                                    <span v-if="user.account" class="me__user-account">
+                                        @{{ user.account }}
+                                    </span>
+                                </span>
+                            </button>
+                        </li>
+                    </ul>
+                </div>
                 <div v-if="userCursor" class="me__more">
                     <PxButton size="small" :loading="loadingMore" @click="loadMore">
                         {{ t('common.loadMore') }}
@@ -574,24 +831,32 @@ onMounted(() => {
                     </PxButton>
                 </PxEmpty>
             </div>
-            <div v-else v-px-scrollbar class="me__scroll">
-                <ul class="me__users">
-                    <li v-for="entry in history" :key="entry.illustId">
-                        <button type="button" class="me__user" @click="openHistory(entry)">
-                            <span class="me__avatar me__avatar--cover">
-                                <PixivRemoteThumb
-                                    :remote-url="entry.thumbUrl"
-                                    usage="cover"
-                                    :retry-label="t('pixiv.thumb.retry')"
-                                />
-                            </span>
-                            <span class="me__user-text">
-                                <span class="me__user-name">{{ entry.title }}</span>
-                                <span class="me__user-account">{{ entry.userName }}</span>
-                            </span>
-                        </button>
-                    </li>
-                </ul>
+            <div
+                v-else
+                v-px-scrollbar
+                :ref="setHistoryScroll"
+                class="me__scroll"
+                @scroll.passive="onHistoryScroll"
+            >
+                <div ref="historyGridEl" class="me__window" :style="historyWindowStyle">
+                    <ul class="me__users" :style="historyGridStyle">
+                        <li v-for="entry in historyWindow" :key="entry.illustId">
+                            <button type="button" class="me__user" @click="openHistory(entry)">
+                                <span class="me__avatar me__avatar--cover">
+                                    <PixivRemoteThumb
+                                        :remote-url="entry.thumbUrl"
+                                        usage="cover"
+                                        :retry-label="t('pixiv.thumb.retry')"
+                                    />
+                                </span>
+                                <span class="me__user-text">
+                                    <span class="me__user-name">{{ entry.title }}</span>
+                                    <span class="me__user-account">{{ entry.userName }}</span>
+                                </span>
+                            </button>
+                        </li>
+                    </ul>
+                </div>
             </div>
         </template>
     </section>
@@ -814,19 +1079,31 @@ onMounted(() => {
     justify-content: center;
 }
 
+/* 收藏作品区复用共享列表的滚动容器，这里只负责占满剩余高度。 */
+.me__bookmarks {
+    flex: 1;
+    min-height: 0;
+}
+
 .me__more {
     display: flex;
     justify-content: center;
     padding-block: var(--px-space-8);
 }
 
+/* 行式列表：列数与行高由虚拟窗口的内联样式下发，CSS 只负责列表复位。 */
 .me__users {
-    display: flex;
+    display: grid;
+    min-width: 0;
     margin: 0;
     padding: 0;
-    flex-direction: column;
-    gap: var(--px-space-4);
     list-style: none;
+}
+
+/* 虚拟窗口占位容器：上下内边距由窗口样式写入，未加载的行不进 DOM。 */
+.me__window {
+    display: block;
+    min-width: 0;
 }
 
 .me__user {

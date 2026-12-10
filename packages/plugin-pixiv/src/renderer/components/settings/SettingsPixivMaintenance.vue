@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { PxButton, PxSelect, PxTag } from '@xeonsky/app-ui'
-import { exportPixivData, getPixivStatus, syncPixivLibrary } from '../../api/pixiv'
+import { exportPixivData, getPixivStatus, importPixivData, syncPixivLibrary } from '../../api/pixiv'
 import { getSettings, saveSettings } from '@picturex/renderer/lib/engine'
 import { formatBytes } from '@picturex/renderer/lib/format'
 import { t } from '@picturex/renderer/lib/i18n'
@@ -30,6 +30,12 @@ const syncing = ref(false)
 const exporting = ref(false)
 /** 导出结果。 */
 const exported = ref<{ path: string; bytes: number } | null>(null)
+/** 导入中。 */
+const importing = ref(false)
+/** 待确认的导入文件；选择后先展示再确认，避免误覆盖。 */
+const importPath = ref<string | null>(null)
+/** 导入结果里的备份路径。 */
+const importBackup = ref<string | null>(null)
 /** 一行状态提示。 */
 const notice = ref<string | null>(null)
 /** 一行错误提示。 */
@@ -80,7 +86,10 @@ async function sync(): Promise<void> {
 }
 
 /**
- * 导出本地数据 zip。
+ * 导出本地数据为 .pixdb。
+ *
+ * 桌面端先弹保存对话框；用户取消时不产生文件。Web 端没有本地路径可选，
+ * 由引擎写到数据目录并使用返回路径。
  *
  * @returns 无
  */
@@ -92,12 +101,74 @@ async function exportData(): Promise<void> {
     error.value = null
     notice.value = null
     try {
-        const result = await exportPixivData()
+        let targetPath: string | undefined
+        if (window.picturex.platform !== 'web') {
+            const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+            const picked = await window.picturex.app.pickSavePath({
+                title: t('pixiv.menu.export'),
+                defaultName: `pixiv-${stamp}.pixdb`,
+                extensions: ['pixdb'],
+            })
+            if (picked === null) {
+                return
+            }
+            targetPath = picked
+        }
+        const result = await exportPixivData(targetPath)
         exported.value = result
+        notice.value = null
     } catch (caught) {
-        error.value = describeIpcError(caught, t('common.error'))
+        error.value = describeIpcError(caught, t('pixiv.maintenance.exportFailed'))
     } finally {
         exporting.value = false
+    }
+}
+
+/**
+ * 选择要导入的 .pixdb，先挂起等用户确认。
+ *
+ * @returns 无
+ */
+async function chooseImport(): Promise<void> {
+    error.value = null
+    notice.value = null
+    importBackup.value = null
+    try {
+        const path = await window.picturex.app.pickFile({
+            title: t('pixiv.maintenance.import'),
+            extensions: ['pixdb'],
+        })
+        importPath.value = path
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('pixiv.maintenance.importFailed'))
+    }
+}
+
+/**
+ * 确认导入选中的 .pixdb。
+ *
+ * @returns 无
+ */
+async function confirmImport(): Promise<void> {
+    const path = importPath.value
+    if (importing.value || path === null) {
+        return
+    }
+    importing.value = true
+    error.value = null
+    notice.value = null
+    try {
+        const result = await importPixivData(path)
+        importPath.value = null
+        importBackup.value = result.backupPath
+        notice.value = t('pixiv.maintenance.imported', {
+            works: result.counts.pixiv_illusts ?? 0,
+        })
+        emit('changed')
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('pixiv.maintenance.importFailed'))
+    } finally {
+        importing.value = false
     }
 }
 
@@ -153,6 +224,36 @@ onMounted(() => {
             <PxTag>{{ formatBytes(exported.bytes) }}</PxTag>
             <span class="pixiv-maintenance__path px-selectable">{{ exported.path }}</span>
         </div>
+
+        <SettingsRow
+            :label="t('pixiv.maintenance.import')"
+            :hint="t('pixiv.maintenance.importHint')"
+        >
+            <PxButton :loading="importing" :disabled="importing" @click="chooseImport">
+                {{ t('pixiv.maintenance.import') }}
+            </PxButton>
+        </SettingsRow>
+
+        <div v-if="importPath" class="pixiv-maintenance__export" role="group">
+            <span class="pixiv-maintenance__path px-selectable">{{ importPath }}</span>
+            <PxButton
+                :loading="importing"
+                :disabled="importing"
+                type="primary"
+                @click="confirmImport"
+            >
+                {{ t('pixiv.maintenance.importConfirmAction') }}
+            </PxButton>
+            <PxButton :disabled="importing" @click="importPath = null">
+                {{ t('pixiv.maintenance.importCancel') }}
+            </PxButton>
+        </div>
+
+        <div v-if="importBackup" class="pixiv-maintenance__export" role="status">
+            <PxTag>{{ t('pixiv.maintenance.import') }}</PxTag>
+            <span class="pixiv-maintenance__path px-selectable">{{ importBackup }}</span>
+        </div>
+
         <p v-if="notice" class="pixiv-maintenance__ok" role="status">{{ notice }}</p>
         <p v-if="error" class="pixiv-maintenance__error" role="alert">{{ error }}</p>
     </SettingsSection>

@@ -1704,6 +1704,10 @@ export const pixivWorkSummarySchema = z.object({
     series: pixivSeriesSchema.nullable().default(null),
     /** 作品简介 */
     description: z.string().default(''),
+    /** 最近一次数据来源：local 本地同步/下载，online 在线浏览缓存 */
+    origin: z.enum(['local', 'online']).default('local'),
+    /** 是否曾经在本地存在过（删除本地资产后仍为 true） */
+    hasLocalEver: z.boolean().default(false),
 })
 
 /** Pixiv 作品列表分页。 */
@@ -1828,9 +1832,27 @@ export const pixivTagPageSchema = z.object({
     total: z.number().int().nonnegative().default(0),
 })
 
+/** Pixiv 总览中单个维度的本地与全部计数。 */
+export const pixivOverviewCountSchema = z.object({
+    /** 本地存在过的数量 */
+    local: z.number().int().nonnegative(),
+    /** 全部数量 */
+    total: z.number().int().nonnegative(),
+})
+
+/** Pixiv 总览：作品、作者与标签的本地/全部计数。 */
+export const pixivOverviewSchema = z.object({
+    /** 作品计数 */
+    works: pixivOverviewCountSchema,
+    /** 作者计数，按作者键去重 */
+    authors: pixivOverviewCountSchema,
+    /** 标签计数，按标签原文去重 */
+    tags: pixivOverviewCountSchema,
+})
+
 /** Pixiv 本地数据导出结果。 */
 export const pixivExportResultSchema = z.object({
-    /** 导出 zip 的绝对路径，位于数据目录 exports 下 */
+    /** 导出 .pixdb 的绝对路径；默认在数据目录 exports 下 */
     path: z.string().min(1),
     /** 导出的作品数 */
     works: z.number().int().nonnegative(),
@@ -1838,8 +1860,26 @@ export const pixivExportResultSchema = z.object({
     authors: z.number().int().nonnegative(),
     /** 导出的标签数 */
     tags: z.number().int().nonnegative(),
-    /** zip 文件字节数 */
+    /** 导出文件字节数 */
     bytes: z.number().int().nonnegative(),
+    /** 导出的本地页映射数；旧结果可能没有该字段 */
+    links: z.number().int().nonnegative().optional(),
+    /** 导出的同步标记数 */
+    marks: z.number().int().nonnegative().optional(),
+    /** 导出的自定义标签数 */
+    customTags: z.number().int().nonnegative().optional(),
+})
+
+/** Pixiv 本地数据导入结果。 */
+export const pixivImportResultSchema = z.object({
+    /** 导入文件绝对路径 */
+    path: z.string().min(1),
+    /** 导入前的自动备份路径 */
+    backupPath: z.string().min(1),
+    /** 导入文件字节数 */
+    bytes: z.number().int().nonnegative(),
+    /** 导入后各表行数 */
+    counts: z.record(z.string(), z.number().int().nonnegative()),
 })
 
 /** Pixiv 作品列表查询：支持搜索、作者/标签过滤与三种排序。 */
@@ -1848,6 +1888,8 @@ export const pixivWorksQuerySchema = z.object({
     limit: z.coerce.number().int().min(1).max(200).default(60),
     /** keyset 游标，沿用 排序值:键 约定 */
     cursor: z.string().optional(),
+    /** 绝对偏移：滚动条跳转时直接取目标附近的一页 */
+    offset: z.coerce.number().int().min(0).max(10_000_000).optional(),
     /** 关键词：按标题或作者昵称模糊匹配 */
     search: z.string().trim().max(120).optional(),
     /** 只保留该作者的作品；支持数字作者 ID 或 `name:<昵称>` 键 */
@@ -1860,6 +1902,8 @@ export const pixivWorksQuerySchema = z.object({
     sort: z.enum(['updated', 'title', 'pages']).default('updated'),
     /** 排序方向 */
     direction: z.enum(['asc', 'desc']).default('desc'),
+    /** 只保留本地存在过（含已删除）的作品 */
+    localOnly: z.coerce.boolean().optional(),
 })
 
 /** Pixiv 作者列表查询。 */
@@ -1868,6 +1912,8 @@ export const pixivAuthorsQuerySchema = z.object({
     limit: z.coerce.number().int().min(1).max(200).default(60),
     /** keyset 游标，按作品数倒序翻页 */
     cursor: z.string().optional(),
+    /** 绝对偏移：滚动条跳转时直接取目标附近的一页 */
+    offset: z.coerce.number().int().min(0).max(10_000_000).optional(),
 })
 
 /** Pixiv 标签列表查询。 */
@@ -1878,6 +1924,8 @@ export const pixivTagsQuerySchema = z.object({
     cursor: z.string().optional(),
     /** 标签关键词模糊匹配 */
     search: z.string().trim().max(120).optional(),
+    /** 绝对偏移：滚动条跳转时直接取目标附近的一页 */
+    offset: z.coerce.number().int().min(0).max(10_000_000).optional(),
 })
 
 /** Pixiv 作者资料：来自上游账号页的补充信息，未补全时各字段为空值。 */
@@ -2006,6 +2054,60 @@ export const pixivSpotlightPageSchema = z.object({
     items: z.array(pixivSpotlightSchema),
     /** 下一页游标；无更多时为 null */
     nextCursor: z.string().nullable(),
+})
+
+/** 特辑文章内容块：标题、段落、图片或链接。 */
+export const pixivSpotlightBlockSchema = z.discriminatedUnion('type', [
+    z.object({
+        /** 块类型 */
+        type: z.literal('heading'),
+        /** 标题文本 */
+        text: z.string(),
+        /** 标题层级，1 为大标题 */
+        level: z.number().int().min(1).max(6).default(2),
+    }),
+    z.object({
+        /** 块类型 */
+        type: z.literal('paragraph'),
+        /** 段落文本 */
+        text: z.string(),
+    }),
+    z.object({
+        /** 块类型 */
+        type: z.literal('image'),
+        /** 原始图片地址，前端需经图片代理取图 */
+        url: z.string(),
+        /** 图片替代文本 */
+        alt: z.string().default(''),
+        /** 原始像素宽度；上游未提供时为 null */
+        width: z.number().int().positive().nullable().default(null),
+        /** 原始像素高度；上游未提供时为 null */
+        height: z.number().int().positive().nullable().default(null),
+    }),
+    z.object({
+        /** 块类型 */
+        type: z.literal('link'),
+        /** 链接文本 */
+        text: z.string(),
+        /** 链接地址 */
+        url: z.string(),
+    }),
+])
+
+/** 解析后的特辑文章。 */
+export const pixivSpotlightArticleSchema = z.object({
+    /** 文章原始地址 */
+    url: z.string(),
+    /** 文章标题 */
+    title: z.string(),
+    /** 正文内容块，按原始顺序排列 */
+    blocks: z.array(pixivSpotlightBlockSchema),
+})
+
+/** 特辑文章查询：只接受 pixiv.net 域内文章地址。 */
+export const pixivSpotlightArticleQuerySchema = z.object({
+    /** 文章地址，服务端做严格域校验 */
+    url: z.string().trim().min(1).max(2048),
 })
 
 /** 用户搜索查询。 */
@@ -3152,8 +3254,17 @@ export type PixivTagSummary = z.infer<typeof pixivTagSummarySchema>
 /** Pixiv 标签列表分页类型。 */
 export type PixivTagPage = z.infer<typeof pixivTagPageSchema>
 
+/** Pixiv 总览中单个维度的计数类型。 */
+export type PixivOverviewCount = z.infer<typeof pixivOverviewCountSchema>
+
+/** Pixiv 总览类型。 */
+export type PixivOverview = z.infer<typeof pixivOverviewSchema>
+
 /** Pixiv 本地数据导出结果类型。 */
 export type PixivExportResult = z.infer<typeof pixivExportResultSchema>
+
+/** Pixiv 导入结果类型。 */
+export type PixivImportResult = z.infer<typeof pixivImportResultSchema>
 
 /** Pixiv 作品列表查询类型。 */
 export type PixivWorksQuery = z.infer<typeof pixivWorksQuerySchema>
@@ -3193,6 +3304,12 @@ export type PixivSpotlight = z.infer<typeof pixivSpotlightSchema>
 
 /** Pixiv 特辑分页类型。 */
 export type PixivSpotlightPage = z.infer<typeof pixivSpotlightPageSchema>
+
+/** Pixiv 特辑文章内容块类型。 */
+export type PixivSpotlightBlock = z.infer<typeof pixivSpotlightBlockSchema>
+
+/** Pixiv 特辑文章类型。 */
+export type PixivSpotlightArticle = z.infer<typeof pixivSpotlightArticleSchema>
 
 /** Pixiv 收藏标签类型。 */
 export type PixivBookmarkTag = z.infer<typeof pixivBookmarkTagSchema>

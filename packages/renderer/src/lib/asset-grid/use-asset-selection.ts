@@ -28,6 +28,8 @@ export interface AssetSelectionState {
     toggleSelect: (index: number, id: string, event: { shiftKey: boolean }) => void
     /** 选中给定的全部资产 */
     selectAll: (ids: string[]) => void
+    /** 直接替换选中集合（框选、键盘单选使用） */
+    setSelection: (ids: string[]) => void
 }
 
 /**
@@ -130,5 +132,15 @@ export function useAssetSelection(options: AssetSelectionOptions): AssetSelectio
         commit(new Set(ids))
     }
 
-    return { isSelected, selected, toggleSelect, selectAll }
+    /**
+     * 直接用给定集合替换当前选择。
+     *
+     * @param ids 新的选中资产 ID
+     * @returns 无
+     */
+    function setSelection(ids: string[]): void {
+        commit(new Set(ids))
+    }
+
+    return { isSelected, selected, toggleSelect, selectAll, setSelection }
 }

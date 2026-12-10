@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RequestEnvelope } from '@picturex/contracts'
 import {
     exportPixivData,
+    getPixivOverview,
     getPixivWork,
     listPixivAuthors,
     listPixivTags,
@@ -93,6 +94,8 @@ describe('Pixiv 本地作品接口', () => {
             tag: '风景',
             sort: 'pages',
             direction: 'asc',
+            localOnly: true,
+            offset: 5,
         })
         const envelope = envelopeAt(0)
         expect(envelope.method).toBe('GET')
@@ -104,6 +107,8 @@ describe('Pixiv 本地作品接口', () => {
             tag: '风景',
             sort: 'pages',
             direction: 'asc',
+            localOnly: 'true',
+            offset: '5',
         })
     })
 
@@ -119,13 +124,27 @@ describe('Pixiv 本地作品接口', () => {
         expect(envelopeAt(0).path).toBe('/pixiv/works/123')
     })
 
-    it('作者与标签聚合走各自路由', async () => {
+    it('作者与标签聚合走各自路由并支持 offset 跳转', async () => {
         invoke.mockResolvedValue(okResponse({ items: [], nextCursor: null }))
-        await listPixivAuthors({ cursor: 'a1' })
-        await listPixivTags()
+        await listPixivAuthors({ cursor: 'a1', offset: 120 })
+        await listPixivTags({ offset: 240 })
         expect(envelopeAt(0).path).toBe('/pixiv/authors')
         expect(envelopeAt(0).query['cursor']).toBe('a1')
+        expect(envelopeAt(0).query['offset']).toBe('120')
         expect(envelopeAt(1).path).toBe('/pixiv/tags')
+        expect(envelopeAt(1).query['offset']).toBe('240')
+    })
+
+    it('总览走 GET /pixiv/overview 并解包本地/全部计数', async () => {
+        const result = {
+            works: { local: 2, total: 4 },
+            authors: { local: 1, total: 3 },
+            tags: { local: 1, total: 2 },
+        }
+        invoke.mockResolvedValue(okResponse(result))
+        await expect(getPixivOverview()).resolves.toEqual(result)
+        expect(envelopeAt(0).method).toBe('GET')
+        expect(envelopeAt(0).path).toBe('/pixiv/overview')
     })
 
     it('导出走 POST /pixiv/export 并解包统计', async () => {

@@ -4,7 +4,7 @@ import type { PixivWorkSummary } from '@picturex/contracts'
 import { PxTag } from '@xeonsky/app-ui'
 import PixivCollectionPage from './PixivCollectionPage.vue'
 import { cardFromWork, type PixivCardItem } from './pixiv-card'
-import { orderSeriesWorks } from './pixiv-masonry'
+import { orderSeriesWorks } from './pixiv-series-order'
 import type { PixivWorkOpenRequest } from '../../lib/pixiv-viewer'
 import { t } from '@picturex/renderer/lib/i18n'
 

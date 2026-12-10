@@ -141,6 +141,43 @@ describe('Pixiv 客户端', () => {
         expect(detail.following).toBeNull()
     })
 
+    it('作者详情优先使用 profile.background_image_url 作为封面', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                jsonResponse({
+                    user: {
+                        id: '77',
+                        name: '画师',
+                        profile: {
+                            background_image_url: 'https://bg',
+                            image_urls: { big: 'https://cover' },
+                        },
+                    },
+                })) as typeof fetch,
+        })
+        const detail = await client.userDetail('77')
+        expect(detail.coverUrl).toBe('https://bg')
+    })
+
+    it('作者详情缺少 background_image_url 时回退插画封面', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                jsonResponse({
+                    user: {
+                        id: '77',
+                        name: '画师',
+                        profile: { image_urls: { big: 'https://cover' } },
+                    },
+                })) as typeof fetch,
+        })
+        const detail = await client.userDetail('77')
+        expect(detail.coverUrl).toBe('https://cover')
+    })
+
     it('鉴权失效与作品删除返回明确错误', async () => {
         const unauthorized = new PixivClient({
             accessToken: 'token',

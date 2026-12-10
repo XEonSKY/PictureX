@@ -1,10 +1,18 @@
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import {
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
-import ffmpegStatic from 'ffmpeg-static'
+import { resolveFfmpegPath } from '@picturex/core/media/ffmpeg'
 import { pixivFetch } from './pixiv-connection'
 import type { PixivUgoiraMeta } from './client'
 
@@ -32,11 +40,26 @@ const maxZipEntryBytes = 32 * 1024 * 1024
 /** 全部条目解压后的总字节上限。 */
 const maxZipTotalBytes = 256 * 1024 * 1024
 
-/** ffmpeg 可执行文件路径。 */
-const ffmpegPath = ffmpegStatic ?? 'ffmpeg'
+/** ffmpeg 可执行文件路径：首次转换时解析并校验，避免模块加载就起进程。 */
+let ffmpegPath: string | null = null
+
+/**
+ * 读取可用的 ffmpeg 路径。
+ *
+ * @returns 已验证的可执行文件路径
+ */
+function ffmpegBinary(): string {
+    if (ffmpegPath === null) {
+        ffmpegPath = resolveFfmpegPath()
+    }
+    return ffmpegPath
+}
 
 /** Pixiv 图片防盗链所需的 Referer。 */
 const pixivReferer = 'https://www.pixiv.net/'
+
+/** 动图产物格式。 */
+export type UgoiraFormat = 'webp' | 'gif'
 
 /** 动图转换结果。 */
 export interface ConvertedUgoira {
@@ -46,7 +69,38 @@ export interface ConvertedUgoira {
     readonly frameCount: number
     /** 动画总时长毫秒 */
     readonly durationMs: number
+    /** 实际产物格式：WebP 失败回退时为 gif */
+    readonly format: UgoiraFormat
 }
+
+/** 动图缓存产物路径。 */
+export interface UgoiraCachePaths {
+    /** 缓存目录：`<dataDir>/cache/remote` */
+    readonly outputDir: string
+    /** 缓存键前缀：sha256(illustId) 前 32 位 */
+    readonly keyHash: string
+    /** animated WebP 产物路径 */
+    readonly webpPath: string
+    /** GIF 产物路径 */
+    readonly gifPath: string
+}
+
+/** 缓存侧车元信息：命中缓存时不联网也能回填帧数与时长。 */
+interface UgoiraCacheInfo {
+    /** 帧数量 */
+    readonly frameCount: number
+    /** 动画总时长毫秒 */
+    readonly durationMs: number
+}
+
+/**
+ * 执行 ffmpeg 的注入点；测试可替换为不启动真实进程的实现。
+ *
+ * @param args 参数列表
+ * @param signal 取消信号；命中时应终止进程
+ * @returns 退出码为 0 时完成
+ */
+export type UgoiraFfmpegRunner = (args: readonly string[], signal?: AbortSignal) => Promise<void>
 
 /** 动图元数据来源。 */
 export interface UgoiraMetaSource {
@@ -75,6 +129,10 @@ export interface ConvertUgoiraOptions {
      * 批量下载明确要求 GIF 落盘，因此需要跳过 WebP 分支而不是转换后改扩展名。
      */
     readonly format?: 'auto' | 'gif' | 'webp'
+    /** 取消信号：终止下载、ffmpeg 进程并清理临时文件 */
+    readonly signal?: AbortSignal
+    /** 注入 ffmpeg 执行器，默认启动真实进程；测试用于模拟失败与取消 */
+    readonly runFfmpeg?: UgoiraFfmpegRunner
 }
 
 /** ZIP 条目。 */
@@ -186,33 +244,269 @@ export function getUgoiraMeta(
 }
 
 /**
- * 执行 ffmpeg 并等待退出。
+ * 构造取消异常。
+ *
+ * @returns name 为 AbortError 的异常
+ */
+function ugoiraAbortError(): Error {
+    const error = new Error('Ugoira 转换已取消')
+    error.name = 'AbortError'
+    return error
+}
+
+/**
+ * 判断是否为取消异常。
+ *
+ * @param error 捕获到的异常
+ * @returns 取消导致时为 true
+ */
+function isUgoiraAbortError(error: unknown): boolean {
+    return error instanceof Error && error.name === 'AbortError'
+}
+
+/**
+ * 执行 ffmpeg 并等待退出；取消时终止进程。
  *
  * @param args 参数列表
+ * @param signal 取消信号
  * @returns 退出码为 0 时完成
- * @throws {Error} 进程启动失败或退出码非 0 时抛出
+ * @throws {Error} 进程启动失败、被取消或退出码非 0 时抛出
  */
-function runFfmpeg(args: readonly string[]): Promise<void> {
+function runFfmpeg(args: readonly string[], signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-        const child = spawn(ffmpegPath, args, {
+        if (signal?.aborted === true) {
+            reject(ugoiraAbortError())
+            return
+        }
+        const child = spawn(ffmpegBinary(), args, {
             windowsHide: true,
             stdio: ['ignore', 'ignore', 'pipe'],
         })
         let stderr = ''
+        let cancelled = false
+        let settled = false
+        /**
+         * 只结算一次，并摘掉取消监听。
+         *
+         * @param settle 结算动作
+         * @returns 无
+         */
+        const finish = (settle: () => void): void => {
+            if (settled) {
+                return
+            }
+            settled = true
+            signal?.removeEventListener('abort', onAbort)
+            settle()
+        }
+        /** 取消时立即杀掉子进程，等 close 事件再结算，避免留下孤儿进程。 */
+        const onAbort = (): void => {
+            cancelled = true
+            child.kill('SIGKILL')
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
         child.stderr?.on('data', (chunk: Buffer) => {
             stderr = `${stderr}${chunk.toString()}`.slice(-2000)
         })
         child.on('error', (error: Error) => {
-            reject(error)
+            finish(() => reject(error))
         })
         child.on('close', (code) => {
-            if (code === 0) {
-                resolve()
+            if (cancelled) {
+                finish(() => reject(ugoiraAbortError()))
                 return
             }
-            reject(new Error(stderr.trim() || `ffmpeg 退出码 ${String(code)}`))
+            if (code === 0) {
+                finish(() => resolve())
+                return
+            }
+            finish(() => reject(new Error(stderr.trim() || `ffmpeg 退出码 ${String(code)}`)))
         })
     })
+}
+
+/**
+ * 解析动图缓存产物路径。
+ *
+ * 产物沿用既有图片缓存目录与哈希键，才能被 `signCacheUrl` 的协议层解析；
+ * 因此不能另开 `cache/ugoira` 子目录。
+ *
+ * @param dataDir 数据目录
+ * @param illustId 插画 ID
+ * @returns 缓存目录、键前缀与两种格式的产物路径
+ */
+export function resolveUgoiraCachePaths(dataDir: string, illustId: string): UgoiraCachePaths {
+    const outputDir = join(dataDir, 'cache', 'remote')
+    const keyHash = createHash('sha256').update(illustId).digest('hex').slice(0, 32)
+    return {
+        outputDir,
+        keyHash,
+        webpPath: join(outputDir, `${keyHash}.webp`),
+        gifPath: join(outputDir, `${keyHash}.gif`),
+    }
+}
+
+/**
+ * 判断路径是否为非空文件。
+ *
+ * @param path 文件路径
+ * @returns 存在且字节数大于 0 时为 true
+ */
+function isNonEmptyFile(path: string): boolean {
+    try {
+        const stats = statSync(path)
+        return stats.isFile() && stats.size > 0
+    } catch {
+        return false
+    }
+}
+
+/**
+ * 读取缓存侧车元信息。
+ *
+ * @param path 侧车 JSON 路径
+ * @returns 合法元信息；缺失或损坏时返回 null
+ */
+function readCacheInfo(path: string): UgoiraCacheInfo | null {
+    try {
+        const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+        if (typeof parsed !== 'object' || parsed === null) {
+            return null
+        }
+        const record = parsed as Record<string, unknown>
+        const frameCount = record.frameCount
+        const durationMs = record.durationMs
+        if (
+            typeof frameCount !== 'number' ||
+            typeof durationMs !== 'number' ||
+            !Number.isFinite(frameCount) ||
+            !Number.isFinite(durationMs)
+        ) {
+            return null
+        }
+        return { frameCount, durationMs }
+    } catch {
+        return null
+    }
+}
+
+/**
+ * 原子发布临时文件。
+ *
+ * 同一目录改名是原子的；Windows 上目标已存在时改名会失败，此时若目标已有非空产物
+ * 直接复用它，否则删掉目标后重试。
+ *
+ * @param tempPath 临时文件路径
+ * @param finalPath 最终路径
+ * @returns 无
+ * @throws {Error} 改名失败且目标没有可用产物时抛出
+ */
+function publishFile(tempPath: string, finalPath: string): void {
+    try {
+        renameSync(tempPath, finalPath)
+        return
+    } catch (error) {
+        if (isNonEmptyFile(finalPath)) {
+            rmSync(tempPath, { force: true })
+            return
+        }
+        rmSync(finalPath, { force: true })
+        try {
+            renameSync(tempPath, finalPath)
+        } catch {
+            throw error
+        }
+    }
+}
+
+/**
+ * 尽力写入缓存侧车元信息；失败不影响主产物。
+ *
+ * @param path 侧车 JSON 路径
+ * @param info 帧数与时长
+ * @returns 无
+ */
+function writeCacheInfo(path: string, info: UgoiraCacheInfo): void {
+    const tempPath = `${path}.${randomBytes(4).toString('hex')}.tmp`
+    try {
+        writeFileSync(tempPath, JSON.stringify(info), 'utf8')
+        publishFile(tempPath, path)
+    } catch {
+        // 侧车只用于缓存命中时显示帧数，写失败不应让已经成功的转码失败。
+    } finally {
+        rmSync(tempPath, { force: true })
+    }
+}
+
+/**
+ * 按请求格式读取已有缓存产物。
+ *
+ * @param paths 缓存路径
+ * @param format 请求格式
+ * @returns 命中结果；未命中时返回 null
+ */
+function readCachedUgoira(
+    paths: UgoiraCachePaths,
+    format: 'auto' | 'gif' | 'webp',
+): ConvertedUgoira | null {
+    const candidates: UgoiraFormat[] =
+        format === 'webp' ? ['webp'] : format === 'gif' ? ['gif'] : ['webp', 'gif']
+    for (const candidate of candidates) {
+        const path = candidate === 'webp' ? paths.webpPath : paths.gifPath
+        if (!isNonEmptyFile(path)) {
+            continue
+        }
+        const info = readCacheInfo(`${path}.json`)
+        return {
+            key: `${paths.keyHash}.${candidate}`,
+            frameCount: info?.frameCount ?? 0,
+            durationMs: info?.durationMs ?? 0,
+            format: candidate,
+        }
+    }
+    return null
+}
+
+/**
+ * 构造 ffmpeg 编码参数。
+ *
+ * @param listPath concat 清单路径
+ * @param outputPath 输出文件路径
+ * @param format 产物格式
+ * @returns 参数列表
+ */
+function buildEncodeArgs(
+    listPath: string,
+    outputPath: string,
+    format: UgoiraFormat,
+): readonly string[] {
+    const base = [
+        '-y',
+        '-f',
+        'concat',
+        '-safe',
+        '0',
+        '-i',
+        listPath,
+        '-vf',
+        'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+    ]
+    if (format === 'webp') {
+        return [
+            ...base,
+            '-c:v',
+            'libwebp',
+            '-lossless',
+            '0',
+            '-loop',
+            '0',
+            '-an',
+            '-vsync',
+            '0',
+            outputPath,
+        ]
+    }
+    return [...base, '-loop', '0', '-an', outputPath]
 }
 
 /**
@@ -244,20 +538,32 @@ function buildConcatList(files: readonly string[], frames: PixivUgoiraMeta['fram
 /**
  * 下载并转换 Pixiv 动图为缓存文件。
  *
- * 先尝试 animated WebP，失败后回退 GIF；输出写入 `cache/remote/<sha256(illustId) 前 32 位>`。
+ * 先按 illustId 检查已有产物，命中时不发网络、不启动 ffmpeg；未命中才下载 ZIP 并转码。
+ * 编码先写同目录临时文件，成功后原子改名；WebP 失败自动回退 GIF，取消时终止 ffmpeg。
  *
  * @param options 转换选项
- * @returns 缓存键、帧数与总时长
- * @throws {Error} 下载失败、ZIP 解析失败或 ffmpeg 转换失败时抛出
+ * @returns 缓存键、帧数、总时长与实际格式
+ * @throws {Error} 下载失败、ZIP 解析失败、转换失败或取消时抛出
  */
 export async function convertUgoira(options: ConvertUgoiraOptions): Promise<ConvertedUgoira> {
+    const signal = options.signal
+    signal?.throwIfAborted()
+    const format = options.format ?? 'auto'
+    const paths = resolveUgoiraCachePaths(options.dataDir, options.illustId)
+    const cached = readCachedUgoira(paths, format)
+    if (cached) {
+        return cached
+    }
+
     const meta = await getUgoiraMeta(options.client, options.illustId)
     if (meta.frames.length === 0) {
         throw new Error('Ugoira 元数据缺少帧')
     }
+    signal?.throwIfAborted()
 
     const response = await (options.fetchImpl ?? pixivFetch())(meta.zipUrl, {
         headers: { Referer: pixivReferer },
+        ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
         throw new Error(`Ugoira 下载失败：HTTP ${String(response.status)}`)
@@ -267,6 +573,7 @@ export async function convertUgoira(options: ConvertUgoiraOptions): Promise<Conv
         throw new Error('Ugoira ZIP 体积超过上限')
     }
     const archive = Buffer.from(await response.arrayBuffer())
+    signal?.throwIfAborted()
     if (archive.length > maxZipTotalBytes) {
         throw new Error('Ugoira ZIP 体积超过上限')
     }
@@ -274,9 +581,8 @@ export async function convertUgoira(options: ConvertUgoiraOptions): Promise<Conv
     const contents = new Map(entries.map((entry) => [entry.name, entry.data]))
 
     const tempDir = mkdtempSync(join(tmpdir(), 'picturex-ugoira-'))
-    const outputDir = join(options.dataDir, 'cache', 'remote')
-    const keyHash = createHash('sha256').update(options.illustId).digest('hex').slice(0, 32)
     const durationMs = meta.frames.reduce((total, frame) => total + frame.delay, 0)
+    const run = options.runFfmpeg ?? runFfmpeg
 
     try {
         const files: string[] = []
@@ -291,69 +597,58 @@ export async function convertUgoira(options: ConvertUgoiraOptions): Promise<Conv
             files.push(name)
         })
 
+        signal?.throwIfAborted()
         const listPath = join(tempDir, 'frames.ffconcat')
         writeFileSync(listPath, buildConcatList(files, meta.frames))
-        mkdirSync(outputDir, { recursive: true })
+        mkdirSync(paths.outputDir, { recursive: true })
 
-        const webpPath = join(outputDir, `${keyHash}.webp`)
-        const format = options.format ?? 'auto'
         /**
-         * 编码 animated WebP。
+         * 编码一种格式并原子落盘。
          *
+         * @param targetFormat 目标格式
          * @returns 转换结果
+         * @throws {Error} ffmpeg 失败或取消时抛出
          */
-        const encodeWebp = async (): Promise<ConvertedUgoira> => {
-            await runFfmpeg([
-                '-y',
-                '-f',
-                'concat',
-                '-safe',
-                '0',
-                '-i',
-                listPath,
-                '-vf',
-                'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-                '-c:v',
-                'libwebp',
-                '-lossless',
-                '0',
-                '-loop',
-                '0',
-                '-an',
-                '-vsync',
-                '0',
-                webpPath,
-            ])
-            return { key: `${keyHash}.webp`, frameCount: meta.frames.length, durationMs }
+        const encode = async (targetFormat: UgoiraFormat): Promise<ConvertedUgoira> => {
+            const finalPath = targetFormat === 'webp' ? paths.webpPath : paths.gifPath
+            const tempPath = join(
+                paths.outputDir,
+                `${paths.keyHash}.${randomBytes(6).toString('hex')}.${targetFormat}`,
+            )
+            try {
+                await run(buildEncodeArgs(listPath, tempPath, targetFormat), signal)
+                signal?.throwIfAborted()
+                publishFile(tempPath, finalPath)
+            } finally {
+                rmSync(tempPath, { force: true })
+            }
+            const result: ConvertedUgoira = {
+                key: `${paths.keyHash}.${targetFormat}`,
+                frameCount: meta.frames.length,
+                durationMs,
+                format: targetFormat,
+            }
+            writeCacheInfo(`${finalPath}.json`, {
+                frameCount: result.frameCount,
+                durationMs: result.durationMs,
+            })
+            return result
         }
+
         if (format === 'webp') {
-            return await encodeWebp()
+            return await encode('webp')
         }
         if (format === 'auto') {
             try {
-                return await encodeWebp()
-            } catch {
-                rmSync(webpPath, { force: true })
+                return await encode('webp')
+            } catch (error) {
+                // 取消不是编码失败，不能借机再跑一次 GIF。
+                if (isUgoiraAbortError(error) || signal?.aborted === true) {
+                    throw error
+                }
             }
         }
-
-        const gifPath = join(outputDir, `${keyHash}.gif`)
-        await runFfmpeg([
-            '-y',
-            '-f',
-            'concat',
-            '-safe',
-            '0',
-            '-i',
-            listPath,
-            '-vf',
-            'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-            '-loop',
-            '0',
-            '-an',
-            gifPath,
-        ])
-        return { key: `${keyHash}.gif`, frameCount: meta.frames.length, durationMs }
+        return await encode('gif')
     } finally {
         rmSync(tempDir, { recursive: true, force: true })
     }

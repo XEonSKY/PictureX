@@ -3,7 +3,6 @@ import { computed, ref } from 'vue'
 import { PxIcon } from '@xeonsky/app-ui'
 import PixivThumbRing from './PixivThumbRing.vue'
 import { usePixivThumb } from './use-pixiv-thumb'
-import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 
 /**
  * 作品封面：本地优先，其次走上游代理，最后落到精致占位。
@@ -50,18 +49,13 @@ const props = withDefaults(
 /** 根节点，用于观察是否进入视口。 */
 const rootRef = ref<HTMLElement | null>(null)
 
-/** 本地模式：远程封面一律不加载。 */
-const offline = usePixivOfflineMode()
-
-/** 是否有任何可用封面源；没有时直接显示占位，而不是一直骨架。 */
-const hasSource = computed<boolean>(
-    () => Boolean(props.localUrl) || (!offline.value && Boolean(props.remoteUrl)),
-)
+/** 是否有任何可用封面源；本地缺失时允许远程封面兜底。 */
+const hasSource = computed<boolean>(() => Boolean(props.localUrl) || Boolean(props.remoteUrl))
 
 /** 取图状态：地址、阶段、进度与重试。 */
 const thumb = usePixivThumb({
     localUrl: () => props.localUrl,
-    remoteUrl: () => (offline.value ? null : props.remoteUrl),
+    remoteUrl: () => props.remoteUrl,
     usage: () => props.usage,
     eager: () => props.eager,
     root: () => rootRef.value,
