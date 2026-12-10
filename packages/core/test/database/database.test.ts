@@ -41,7 +41,7 @@ describe('app.db', () => {
             .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             .all() as { name: string }[]
         const names = tables.map((row) => row.name)
-        for (const table of ['albums', 'assets', 'tags', 'asset_tags', 'tasks', 'thumb_cache']) {
+        for (const table of ['albums', 'assets', 'tags', 'asset_tags', 'tasks']) {
             expect(names).toContain(table)
         }
         const indexes = database.handle

@@ -68,17 +68,23 @@ describe('resolveThumbForProtocol 负缓存', () => {
         expect(statCalls.count).toBe(firstCalls)
     })
 
-    it('不同档位各自独立缓存', async () => {
+    it('同进程内复用 pack 健康结果，失效后才重新探测', async () => {
         const dir = setup()
         const { resolveThumbForProtocol } = await import('../../../src/media/thumbs/read.ts')
+        const { invalidateThumbPackHealth } = await import('../../../src/media/thumbs/integrity.ts')
         const db = database as AppDatabase
         const cacheRoot = join(dir, 'cache')
 
         expect(resolveThumbForProtocol(db, cacheRoot, albumId, 1, 256)).toBeNull()
-        const after256 = statCalls.count
+        const afterFirst = statCalls.count
         expect(resolveThumbForProtocol(db, cacheRoot, albumId, 1, 4096)).toBeNull()
 
-        // 换档位是新的缓存键，必须重新探测。
-        expect(statCalls.count).toBeGreaterThan(after256)
+        // pack 健康结果在 TTL 内共享：换档位不会再触发一轮磁盘探测。
+        expect(statCalls.count).toBe(afterFirst)
+
+        invalidateThumbPackHealth(cacheRoot)
+        // 换一个资产序号，绕开「该资产该档位缺失」的负缓存，只验证 pack 健康重新探测。
+        expect(resolveThumbForProtocol(db, cacheRoot, albumId, 2, 4096)).toBeNull()
+        expect(statCalls.count).toBeGreaterThan(afterFirst)
     })
 })

@@ -60,7 +60,13 @@ export interface TaskCenterOptions {
 const MAX_CURRENT_LENGTH = 200
 
 /** 终态集合。 */
-const terminalStatuses = new Set<TaskStatus>(['completed', 'failed', 'cancelled', 'interrupted'])
+const terminalStatuses = new Set<TaskStatus>([
+    'completed',
+    'partial',
+    'failed',
+    'cancelled',
+    'interrupted',
+])
 
 /**
  * 判断任务状态是否为终态。
@@ -604,20 +610,52 @@ export class TaskCenter {
      *
      * @param id 任务 ID
      * @param result 任务结果
+     * @param progress 实际完成量；省略时按 `total` 记满进度（例如提前收尾的部分完成须显式传入）
      * @returns 更新后的任务
      * @throws {RangeError} 任务不存在时抛出
      */
-    complete(id: string, result?: unknown): TaskSummary {
+    complete(id: string, result?: unknown, progress?: number): TaskSummary {
         const task = this.requireExisting(id)
         if (terminalStatuses.has(task.status) || this.closed) {
             return task
         }
+        // 不能无条件写满：提前收尾的任务必须停在真实处理数，否则界面显示「全部完成」。
+        const done =
+            typeof progress === 'number' && Number.isFinite(progress) ? progress : task.total
         this.database
             .prepare(
-                `UPDATE tasks SET status = 'completed', result_json = ?, progress = total,
+                `UPDATE tasks SET status = 'completed', result_json = ?, progress = ?,
                     current = NULL, finished_at = ? WHERE id = ?`,
             )
-            .run(result === undefined ? null : JSON.stringify(result), this.now(), id)
+            .run(result === undefined ? null : JSON.stringify(result), done, this.now(), id)
+        this.finish(id)
+        return this.get(id)!
+    }
+
+    /**
+     * 标记任务部分完成：保留已处理进度与结果，断点由任务自身保存。
+     *
+     * 用于「主动熔断」的场景（限流、连续失败达阈值）：任务不再拥有完整成功语义，
+     * 但也没有失败到无法解释，界面应显示「部分完成，可继续」。
+     *
+     * @param id 任务 ID
+     * @param result 任务结果
+     * @param progress 实际完成量
+     * @returns 更新后的任务
+     * @throws {RangeError} 任务不存在时抛出
+     */
+    partial(id: string, result: unknown, progress: number): TaskSummary {
+        const task = this.requireExisting(id)
+        if (terminalStatuses.has(task.status) || this.closed) {
+            return task
+        }
+        const done = Number.isFinite(progress) ? Math.max(0, progress) : task.progress
+        this.database
+            .prepare(
+                `UPDATE tasks SET status = 'partial', result_json = ?, progress = ?,
+                    current = NULL, finished_at = ? WHERE id = ?`,
+            )
+            .run(result === undefined ? null : JSON.stringify(result), done, this.now(), id)
         this.finish(id)
         return this.get(id)!
     }

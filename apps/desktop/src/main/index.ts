@@ -51,7 +51,12 @@ import { registerWindowIpc } from './ipc/window'
 import { isSameAppUrl } from './lib/app-url'
 import { appConfigPath } from './lib/app-config'
 import { menuText, setMenuLanguage } from './lib/menu-labels'
-import { createConfigStore, createPluginHost, getConfigStore } from '@picturex/runtime'
+import {
+    createConfigStore,
+    createPluginHost,
+    getConfigStore,
+    setRuntimeLogger,
+} from '@picturex/runtime'
 import { resolveEngineDataLocation } from './lib/data-location'
 import { defaultEngineDataDir, legacyEngineDataDirs } from './lib/data-dirs'
 import { resolveIconFile, type IconPathContext, trayIconPlan } from './lib/tray-icon'
@@ -314,6 +319,8 @@ interface StartupSettings {
  * @returns 启动阶段设置
  */
 function readStartupSettings(): StartupSettings {
+    // 启动最早的配置读取就可能告警；先把 runtime 日志接到主进程日志实现。
+    setRuntimeLogger(mainLogger)
     const store = createConfigStore({ filePath: appConfigPath(resolveConfigDir()) })
     const modules = store.get('network.proxyModules')
     return {

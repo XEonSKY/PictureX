@@ -110,6 +110,65 @@ function createFixture(): AppDatabase {
 }
 
 /**
+ * 插入若干带 Pixiv 文件名的合成资产。
+ *
+ * @param db 应用数据库
+ * @param count 资产数量
+ * @returns 插入的资产序号，按插入顺序排列
+ */
+function insertSyntheticAssets(db: AppDatabase, count: number): number[] {
+    const insert = db.prepare(
+        `INSERT INTO assets (
+            album_id, seq, seq_hex, origin_device, global_id, storage_key,
+            filename, ext, mime, kind, added_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    const seqs: number[] = []
+    for (let index = 0; index < count; index += 1) {
+        const seq = 20 + index
+        insert.run(
+            albumId,
+            seq,
+            index.toString(16).padStart(8, '0'),
+            '00000001',
+            `00000001-0123456789ab-${seq.toString(16).padStart(8, '0')}`,
+            `media/9000${String(index)}_p0.jpg`,
+            `9000${String(index)}_p0.jpg`,
+            'jpg',
+            'image/jpeg',
+            'image',
+            10_000 + index,
+        )
+        seqs.push(seq)
+    }
+    return seqs
+}
+
+/**
+ * 清空夹具自带资产，便于用合成资产精确控制处理数量与顺序。
+ *
+ * @param db 应用数据库
+ * @returns 无
+ */
+function clearFixtureAssets(db: AppDatabase): void {
+    db.prepare('DELETE FROM assets WHERE album_id = ?').run(albumId)
+}
+
+/**
+ * 构造每次读取都前进固定步长的虚拟时钟。
+ *
+ * @param stepMs 每次读取前进的毫秒数
+ * @returns 虚拟时钟
+ */
+function steppingClock(stepMs: number): () => number {
+    let current = 1_000_000
+    return () => {
+        current += stepMs
+        return current
+    }
+}
+
+/**
  * 读取本地作品缓存行。
  *
  * @param db 应用数据库
@@ -1251,36 +1310,18 @@ describe('Pixiv 同步', () => {
         expect(result.linked).toBe(2)
     })
 
-    it('连续请求失败达到阈值时带断点收尾，而不是只涨进度', async () => {
+    it('连续失败持续超过时间窗时带断点收尾，而不是只涨进度', async () => {
         const db = createFixture()
-        const insert = db.prepare(
-            `INSERT INTO assets (
-                album_id, seq, seq_hex, origin_device, global_id, storage_key,
-                filename, ext, mime, kind, added_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        for (let index = 0; index < 12; index += 1) {
-            const seq = 20 + index
-            insert.run(
-                albumId,
-                seq,
-                index.toString(16).padStart(8, '0'),
-                '00000001',
-                `00000001-0123456789ab-${seq.toString(16).padStart(8, '0')}`,
-                `media/9000${String(index)}_p0.jpg`,
-                `9000${String(index)}_p0.jpg`,
-                'jpg',
-                'image/jpeg',
-                'image',
-                10_000 + index,
-            )
-        }
+        clearFixtureAssets(db)
+        insertSyntheticAssets(db, 12)
 
         const result = await syncAlbumPixiv({
             database: db,
             dataDir: dataDir as string,
             albumId,
             downloadMissingPages: false,
+            // 每次失败前进 20 秒：第 8 次失败时已持续 140 秒，超过 120 秒时间窗。
+            now: steppingClock(20_000),
             clientFactory: () => ({
                 illustDetail: async () => {
                     throw new AppError('UNAVAILABLE', '上游持续失败')
@@ -1289,14 +1330,120 @@ describe('Pixiv 同步', () => {
         })
 
         expect(result.truncated).toBe(true)
+        expect(result.truncatedReason).toBe('consecutive-failures')
         expect(result.fetched).toBe(0)
-        expect(result.failed).toBeGreaterThanOrEqual(8)
+        expect(result.failed).toBe(8)
         // 断点保留下来，下一次同步还能继续处理剩余条目。
         expect(
             db
                 .prepare('SELECT COUNT(*) AS n FROM pixiv_sync_checkpoints WHERE album_id = ?')
                 .get(albumId),
         ).toEqual({ n: 1 })
+    })
+
+    it('连续失败未超过时间窗时继续处理，不提前截断', async () => {
+        const db = createFixture()
+        clearFixtureAssets(db)
+        insertSyntheticAssets(db, 12)
+
+        const result = await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            // 12 次失败只持续 110 秒，仍在 120 秒窗口内。
+            now: steppingClock(10_000),
+            clientFactory: () => ({
+                illustDetail: async () => {
+                    throw new AppError('UNAVAILABLE', '上游持续失败')
+                },
+            }),
+        })
+
+        expect(result.truncated).toBeUndefined()
+        expect(result.failed).toBe(12)
+    })
+
+    it('失败之间出现一次成功处理会清零连续失败计数', async () => {
+        const db = createFixture()
+        clearFixtureAssets(db)
+        insertSyntheticAssets(db, 15)
+        let calls = 0
+
+        const result = await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            now: steppingClock(15_000),
+            clientFactory: () => ({
+                illustDetail: async (id) => {
+                    calls += 1
+                    // 先失败 5 次、成功 1 次、再失败 7 次：若不清零，累计 12 次
+                    // 且跨度 165 秒会触发截断；正确语义下最长连续段只有 7 次。
+                    if (calls <= 5 || (calls >= 7 && calls <= 13)) {
+                        throw new AppError('UNAVAILABLE', '上游持续失败')
+                    }
+                    return makeDetail(id)
+                },
+            }),
+        })
+
+        expect(result.truncated).toBeUndefined()
+        expect(result.failed).toBe(12)
+        expect(result.fetched).toBe(3)
+    })
+
+    it('认证失效直接失败，不计入连续失败熔断', async () => {
+        const db = createFixture()
+        clearFixtureAssets(db)
+        insertSyntheticAssets(db, 3)
+        let calls = 0
+
+        await expect(
+            syncAlbumPixiv({
+                database: db,
+                dataDir: dataDir as string,
+                albumId,
+                downloadMissingPages: false,
+                clientFactory: () => ({
+                    illustDetail: async () => {
+                        calls += 1
+                        throw new AppError('UNAUTHORIZED', 'Pixiv 登录已失效')
+                    },
+                }),
+            }),
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+        // 第一条就抛出，不按普通失败继续往后跑。
+        expect(calls).toBe(1)
+    })
+
+    it('限流重试成功后不记为普通失败，也不触发截断', async () => {
+        const db = createFixture()
+        clearFixtureAssets(db)
+        insertSyntheticAssets(db, 1)
+        let calls = 0
+
+        const result = await syncAlbumPixiv({
+            database: db,
+            dataDir: dataDir as string,
+            albumId,
+            downloadMissingPages: false,
+            clientFactory: () => ({
+                illustDetail: async (id) => {
+                    calls += 1
+                    if (calls === 1) {
+                        throw new AppError('RATE_LIMITED', '上游限流')
+                    }
+                    return makeDetail(id)
+                },
+            }),
+        })
+
+        expect(calls).toBe(2)
+        expect(result.failed).toBe(0)
+        expect(result.truncated).toBeUndefined()
+        expect(result.fetched).toBe(1)
     })
 
     it('未登录时抛出 UNAVAILABLE', async () => {

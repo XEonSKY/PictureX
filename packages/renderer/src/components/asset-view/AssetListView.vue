@@ -145,7 +145,9 @@ const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
 const available = computed(() => Math.max(0, viewportWidth.value - gutter.value * 2))
 
 /** 列模板与可见性；表头与每一行共用同一份。 */
-const columns = computed(() => resolveListColumns(available.value))
+const columns = computed(() =>
+    resolveListColumns(available.value, undefined, { trash: props.trash }),
+)
 
 /** 画布高度。 */
 const contentHeight = computed(() => listContentHeight(totalCount.value, gutter.value))
@@ -281,7 +283,7 @@ function onContextMenu(event: MouseEvent, asset: AssetSummary): void {
                     {{ t('list.header.dimensions') }}
                 </span>
                 <span v-if="columns.showTaken" class="list__head-cell" role="columnheader">
-                    {{ t('list.header.taken') }}
+                    {{ props.trash ? t('list.header.deleted') : t('list.header.taken') }}
                 </span>
                 <span v-if="columns.showAdded" class="list__head-cell" role="columnheader">
                     {{ t('list.header.added') }}
@@ -385,13 +387,17 @@ function onContextMenu(event: MouseEvent, asset: AssetSummary): void {
                         {{ formatSize(row.item.size) }}
                     </span>
                     <span v-if="columns.showType" class="list__cell">
-                        {{ row.item.kind === 'video' ? 'VIDEO' : 'IMAGE' }}
+                        {{ t(row.item.kind === 'video' ? 'list.type.video' : 'list.type.image') }}
                     </span>
                     <span class="list__cell list__cell--num">
                         {{ row.item.width }} &times; {{ row.item.height }}
                     </span>
                     <span v-if="columns.showTaken" class="list__cell">
-                        {{ formatDate(row.item.takenAt) }}
+                        {{
+                            formatDate(
+                                (props.trash ? row.item.deletedAt : row.item.takenAt) ?? null,
+                            )
+                        }}
                     </span>
                     <span v-if="columns.showAdded" class="list__cell">
                         {{ formatDate(row.item.addedAt) }}
@@ -407,7 +413,11 @@ function onContextMenu(event: MouseEvent, asset: AssetSummary): void {
                             :size="12"
                         />
                     </span>
-                    <span v-if="columns.showActions" class="list__cell list__cell--actions">
+                    <span
+                        v-if="columns.showActions"
+                        class="list__cell list__cell--actions"
+                        :class="{ 'list__cell--actions-always': props.trash }"
+                    >
                         <AssetTileActions
                             :item="row.item"
                             :trash="props.trash"
@@ -568,7 +578,8 @@ function onContextMenu(event: MouseEvent, asset: AssetSummary): void {
 }
 
 .list__row:hover .list__cell--actions,
-.list__row--selected .list__cell--actions {
+.list__row--selected .list__cell--actions,
+.list__cell--actions-always {
     opacity: 1;
 }
 

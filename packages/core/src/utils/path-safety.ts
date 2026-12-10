@@ -1,5 +1,64 @@
 import { realpath } from 'node:fs/promises'
-import { sep } from 'node:path'
+import { resolve, sep } from 'node:path'
+
+/** 路径包含判定的选项。 */
+export interface PathInsideOptions {
+    /** 允许目标等于根目录本身，默认 false（只接受严格子路径） */
+    readonly allowEqual?: boolean
+}
+
+/**
+ * 判断目标路径是否位于根目录内。
+ *
+ * 只做词法归一化，不解析符号链接；需要防符号链接越界时用 {@link resolveInsideRoot}。
+ * Windows 下按不区分大小写比较盘符与目录名。
+ *
+ * @param root 根目录
+ * @param target 目标路径
+ * @param options 是否允许等于根目录
+ * @returns 位于根内返回 true
+ */
+export function isPathInside(
+    root: string,
+    target: string,
+    options: PathInsideOptions = {},
+): boolean {
+    const rootPath = resolve(root)
+    const targetPath = resolve(target)
+    const caseInsensitive = process.platform === 'win32'
+    const rootKey = caseInsensitive ? rootPath.toLowerCase() : rootPath
+    const targetKey = caseInsensitive ? targetPath.toLowerCase() : targetPath
+    if (options.allowEqual === true && targetKey === rootKey) {
+        return true
+    }
+    return targetKey.startsWith(`${rootKey}${sep}`)
+}
+
+/**
+ * 把媒体根与相对存储键拼成绝对路径，并确保没有越出媒体根。
+ *
+ * @param mediaRoot 媒体根绝对路径
+ * @param storageKey 相对存储键
+ * @returns 绝对路径
+ * @throws {RangeError} 存储键越界时抛出
+ */
+export function resolveMediaPath(mediaRoot: string, storageKey: string): string {
+    const target = resolve(mediaRoot, storageKey)
+    if (!isPathInside(mediaRoot, target)) {
+        throw new RangeError('资产存储键越界')
+    }
+    return target
+}
+
+/**
+ * 转义 LIKE 模式中的通配符，使用户输入按字面量匹配。
+ *
+ * @param value 用户输入
+ * @returns 可安全拼进 `%...%` 的字符串
+ */
+export function escapeLike(value: string): string {
+    return value.replace(/[\\%_]/g, (character) => `\\${character}`)
+}
 
 /**
  * 把目标路径解析为位于根目录内的真实路径，拒绝符号链接越界。
@@ -15,10 +74,7 @@ export async function resolveInsideRoot(root: string, target: string): Promise<s
     try {
         const rootReal = await realpath(root)
         const targetReal = await realpath(target)
-        const lowerRoot = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal
-        const lowerTarget = process.platform === 'win32' ? targetReal.toLowerCase() : targetReal
-        const prefix = lowerRoot.endsWith(sep) ? lowerRoot : `${lowerRoot}${sep}`
-        if (lowerTarget !== lowerRoot && !lowerTarget.startsWith(prefix)) {
+        if (!isPathInside(rootReal, targetReal, { allowEqual: true })) {
             return null
         }
         return targetReal

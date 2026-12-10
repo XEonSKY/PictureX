@@ -207,23 +207,74 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         )
     }
 
+    /** 列表来源：媒体页与收藏页共用同一套分页、游标与错误处理。 */
+    type ListKind = 'assets' | 'favorites'
+
     /**
-     * 加载媒体页资产。
+     * 取某一页列表的状态与请求序号。
      *
+     * @param kind 列表来源
+     * @returns 引用集合与序号辅助函数
+     */
+    function listStateOf(kind: ListKind): {
+        items: Ref<AssetSummary[]>
+        cursor: Ref<string | null>
+        start: Ref<number>
+        total: Ref<number | null>
+        bump: () => number
+        isCurrent: (id: number) => boolean
+    } {
+        return kind === 'favorites'
+            ? {
+                  items: favorites,
+                  cursor: favoritesCursor,
+                  start: favoriteStart,
+                  total: favoriteTotal,
+                  bump: () => ++favoriteRequestId,
+                  isCurrent: (id) => id === favoriteRequestId,
+              }
+            : {
+                  items: assets,
+                  cursor: assetCursor,
+                  start: assetStart,
+                  total: assetTotal,
+                  bump: () => ++assetRequestId,
+                  isCurrent: (id) => id === assetRequestId,
+              }
+    }
+
+    /**
+     * 加载一页资产列表。
+     *
+     * 媒体页与收藏页只差一个 `favorite` 参数，分页、游标、静默刷新、错误与合并
+     * 逻辑全部共用；避免两个分支各自演化后行为分叉。
+     *
+     * @param kind 列表来源
      * @param album 相册摘要
      * @param append 是否追加下一页
      * @param quiet 检索时静默刷新，不卸载列表与搜索框
      * @param offset 直接加载的起始下标；省略时从 0 或游标开始
      * @returns 无
      */
-    async function loadAssets(
+    async function loadList(
+        kind: ListKind,
         album: AlbumSummary,
         append = false,
         quiet = false,
         offset?: number,
     ): Promise<void> {
+        if (
+            kind === 'favorites' &&
+            !append &&
+            !quiet &&
+            offset === undefined &&
+            favoritesLoaded.value
+        ) {
+            return
+        }
+        const state = listStateOf(kind)
         if (append) {
-            if (!assetCursor.value || loadingMore.value) {
+            if (!state.cursor.value || loadingMore.value) {
                 return
             }
             loadingMore.value = true
@@ -240,55 +291,83 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
                 loading.value = true
             }
             error.value = null
-            assetCursor.value = null
+            state.cursor.value = null
         }
-        const requestId = ++assetRequestId
+        const requestId = state.bump()
         try {
             const semantic = isSemanticQuery()
             const page = await listAssets(album.id, {
-                ...(!semantic && append && assetCursor.value ? { cursor: assetCursor.value } : {}),
+                ...(!semantic && append && state.cursor.value
+                    ? { cursor: state.cursor.value }
+                    : {}),
                 ...(!semantic && offset !== undefined && !append ? { offset } : {}),
                 search: filters.value.search || undefined,
                 ...(semantic ? { semantic: true } : {}),
                 ...(filters.value.tagIds.length > 0 ? { tagIds: filters.value.tagIds } : {}),
-                favorite: filters.value.favorite || undefined,
+                favorite: kind === 'favorites' || filters.value.favorite || undefined,
                 sort: filters.value.sort,
                 direction: filters.value.direction,
             })
             // 连续输入时只保留最后一次检索结果
-            if (requestId !== assetRequestId) {
+            if (!state.isCurrent(requestId)) {
                 return
             }
             if (!append && offset !== undefined) {
-                assetStart.value = offset
-                assets.value = page.items
+                state.start.value = offset
+                state.items.value = page.items
             } else {
-                assets.value = nextAssetPageItems(assets.value, page.items, append, semantic)
+                state.items.value = nextAssetPageItems(
+                    state.items.value,
+                    page.items,
+                    append,
+                    semantic,
+                )
                 if (!append) {
-                    assetStart.value = 0
+                    state.start.value = 0
                 }
             }
             // 语义检索一次返回完整结果，不再翻页
-            assetCursor.value = semantic ? null : page.nextCursor
-            assetTotal.value = nextAssetTotal(
-                assetTotal.value,
+            state.cursor.value = semantic ? null : page.nextCursor
+            state.total.value = nextAssetTotal(
+                state.total.value,
                 page.total,
                 page.items.length,
                 semantic,
             )
+            if (kind === 'favorites') {
+                favoritesLoaded.value = true
+            }
         } catch (caught) {
-            if (requestId === assetRequestId) {
+            if (state.isCurrent(requestId)) {
                 error.value = describeIpcError(caught, t('common.error'))
             }
         } finally {
             loadingMore.value = false
-            if (requestId === assetRequestId) {
+            if (state.isCurrent(requestId)) {
                 if (!quiet) {
                     loading.value = false
                 }
                 searching.value = false
             }
         }
+    }
+
+    /**
+     * 加载媒体页资产。
+     *
+     * @param album 相册摘要
+     * @param append 是否追加下一页
+     * @param quiet 检索时静默刷新，不卸载列表与搜索框
+     * @param offset 直接加载的起始下标；省略时从 0 或游标开始
+     * @returns 无
+     */
+    function loadAssets(
+        album: AlbumSummary,
+        append = false,
+        quiet = false,
+        offset?: number,
+    ): Promise<void> {
+        return loadList('assets', album, append, quiet, offset)
     }
 
     /**
@@ -311,82 +390,13 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      * @param offset 直接加载的起始下标；省略时从 0 或游标开始
      * @returns 无
      */
-    async function loadFavorites(
+    function loadFavorites(
         album: AlbumSummary,
         append = false,
         quiet = false,
         offset?: number,
     ): Promise<void> {
-        if (!append && !quiet && offset === undefined && favoritesLoaded.value) {
-            return
-        }
-        if (append) {
-            if (!favoritesCursor.value || loadingMore.value) {
-                return
-            }
-            loadingMore.value = true
-        } else if (offset !== undefined) {
-            if (loadingMore.value) {
-                return
-            }
-            loadingMore.value = true
-        } else {
-            if (quiet) {
-                searching.value = true
-            } else {
-                loading.value = true
-            }
-            error.value = null
-            favoritesCursor.value = null
-        }
-        const requestId = ++favoriteRequestId
-        try {
-            const semantic = isSemanticQuery()
-            const page = await listAssets(album.id, {
-                ...(!semantic && append && favoritesCursor.value
-                    ? { cursor: favoritesCursor.value }
-                    : {}),
-                ...(!semantic && offset !== undefined && !append ? { offset } : {}),
-                favorite: true,
-                search: filters.value.search || undefined,
-                ...(semantic ? { semantic: true } : {}),
-                ...(filters.value.tagIds.length > 0 ? { tagIds: filters.value.tagIds } : {}),
-                sort: filters.value.sort,
-                direction: filters.value.direction,
-            })
-            if (requestId !== favoriteRequestId) {
-                return
-            }
-            if (!append && offset !== undefined) {
-                favoriteStart.value = offset
-                favorites.value = page.items
-            } else {
-                favorites.value = nextAssetPageItems(favorites.value, page.items, append, semantic)
-                if (!append) {
-                    favoriteStart.value = 0
-                }
-            }
-            favoritesCursor.value = semantic ? null : page.nextCursor
-            favoriteTotal.value = nextAssetTotal(
-                favoriteTotal.value,
-                page.total,
-                page.items.length,
-                semantic,
-            )
-            favoritesLoaded.value = true
-        } catch (caught) {
-            if (requestId === favoriteRequestId) {
-                error.value = describeIpcError(caught, t('common.error'))
-            }
-        } finally {
-            loadingMore.value = false
-            if (requestId === favoriteRequestId) {
-                if (!quiet) {
-                    loading.value = false
-                }
-                searching.value = false
-            }
-        }
+        return loadList('favorites', album, append, quiet, offset)
     }
 
     /**
@@ -412,25 +422,37 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
     }
 
     /**
-     * 直接加载媒体页某个下标所在的区域。
+     * 直接加载某一页某个下标所在的区域。
      *
      * 目标已经在当前窗口内时不做任何事；否则一次取回目标页并替换窗口，
      * 大相册上拖动滚动条不必逐页补齐。
+     *
+     * @param kind 列表来源
+     * @param index 完整列表中的目标下标
+     * @returns 无
+     */
+    function seekList(kind: ListKind, index: number): void {
+        const album = activeAlbum.value
+        if (!album || isSemanticQuery()) {
+            return
+        }
+        const state = listStateOf(kind)
+        const target = Math.max(0, Math.floor(index))
+        if (target >= state.start.value && target < state.start.value + state.items.value.length) {
+            return
+        }
+        // 按页对齐：拖到列表底部时也能取到完整一页，而不是只剩最后一条。
+        void loadList(kind, album, false, false, Math.floor(target / assetSeekPage) * assetSeekPage)
+    }
+
+    /**
+     * 直接加载媒体页某个下标所在的区域。
      *
      * @param index 完整列表中的目标下标
      * @returns 无
      */
     function seekAssets(index: number): void {
-        const album = activeAlbum.value
-        if (!album || isSemanticQuery()) {
-            return
-        }
-        const target = Math.max(0, Math.floor(index))
-        if (target >= assetStart.value && target < assetStart.value + assets.value.length) {
-            return
-        }
-        // 按页对齐：拖到列表底部时也能取到完整一页，而不是只剩最后一条。
-        void loadAssets(album, false, false, Math.floor(target / assetSeekPage) * assetSeekPage)
+        seekList('assets', index)
     }
 
     /**
@@ -440,18 +462,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      * @returns 无
      */
     function seekFavorites(index: number): void {
-        const album = activeAlbum.value
-        if (!album || isSemanticQuery()) {
-            return
-        }
-        const target = Math.max(0, Math.floor(index))
-        if (
-            target >= favoriteStart.value &&
-            target < favoriteStart.value + favorites.value.length
-        ) {
-            return
-        }
-        void loadFavorites(album, false, false, Math.floor(target / assetSeekPage) * assetSeekPage)
+        seekList('favorites', index)
     }
 
     /**
@@ -525,7 +536,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             void loadFavorites(album, false, true)
             return
         }
-        if (tab.value === 'assets') {
+        if (tab.value === 'assets' || tab.value === 'search') {
             void loadAssets(album, false, true)
         }
     }

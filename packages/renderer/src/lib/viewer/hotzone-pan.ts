@@ -1,3 +1,5 @@
+import { isEditingTarget } from './keyboard-target'
+
 /** 热区方向：-1/0/1 三态，向上为 -1。 */
 export interface HotzoneDirection {
     /** 横向：-1 左，1 右 */
@@ -36,20 +38,6 @@ export function hotzoneDirection(event: KeyboardEvent): HotzoneDirection | null 
         return null
     }
     return KEY_DIRECTIONS[event.key.toLowerCase()] ?? null
-}
-
-/**
- * 判断按键是否发生在可编辑控件里。
- *
- * @param event 键盘事件
- * @returns 输入框、文本域、下拉或可编辑区域内时为 true
- */
-function isEditingTarget(event: KeyboardEvent): boolean {
-    const target = event.target
-    if (!(target instanceof HTMLElement)) {
-        return false
-    }
-    return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
 }
 
 /** 热区平移钩子的参数。 */

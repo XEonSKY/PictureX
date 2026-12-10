@@ -1,4 +1,6 @@
 import { join } from 'node:path'
+import { AppError } from '@picturex/contracts'
+export { escapeLike } from '@picturex/core/utils'
 import type { AppDatabase } from '@picturex/core/db'
 
 /** 示例数据的机器 ID 前缀。 */
@@ -134,16 +136,6 @@ export function readDuplicateMode(value: unknown): DuplicateMode {
 }
 
 /**
- * 转义 LIKE 模式中的通配符，使用户输入按字面量匹配。
- *
- * @param value 用户输入的搜索词
- * @returns 可安全拼进 `%...%` 模式的字符串
- */
-export function escapeLike(value: string): string {
-    return value.replace(/[\\%_]/g, (character) => `\\${character}`)
-}
-
-/**
  * 解析单选与多选标签参数。
  *
  * 单选的 tagId 保留给旧调用方；多选的 tagIds 用逗号分隔，语义是同时命中（AND）。
@@ -167,7 +159,7 @@ export function parseTagIds(tagId: string | undefined, tagIds: string | undefine
  * @param value 待检查文本
  * @returns 是否包含控制字符
  */
-export function containsControlCharacter(value: string): boolean {
+function containsControlCharacter(value: string): boolean {
     for (const char of value) {
         const code = char.codePointAt(0) ?? 0
         if (code < 0x20 || code === 0x7f) {
@@ -175,6 +167,26 @@ export function containsControlCharacter(value: string): boolean {
         }
     }
     return false
+}
+
+/**
+ * 校验用户提交的文件名/文件名前缀。
+ *
+ * 单条重命名与批量重命名必须共用同一套约束：路径分隔符会破坏按存储键拼路径的
+ * 逻辑，控制字符会污染导出、日志与前端布局，空名在列表里无法辨认。
+ *
+ * @param value 待校验的名称或前缀
+ * @param field 出错时的字段说明，用于错误文案
+ * @returns 无
+ * @throws {AppError} 名称为空、含路径分隔符或控制字符时抛出 BAD_REQUEST
+ */
+export function assertValidAssetFilename(value: string, field = '文件名'): void {
+    if (value.trim().length === 0) {
+        throw new AppError('BAD_REQUEST', `${field}不能为空`)
+    }
+    if (value.includes('/') || value.includes('\\') || containsControlCharacter(value)) {
+        throw new AppError('BAD_REQUEST', `${field}不能包含路径分隔符或控制字符`)
+    }
 }
 
 /**

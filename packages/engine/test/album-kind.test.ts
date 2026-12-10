@@ -179,6 +179,30 @@ describe('相册形态转换与文件变化检测', () => {
         const first = assets.items.find((item) => item.filename === 'photo-0.jpg')
         expect(first?.size).toBe(before + 1024)
     })
+    it('重新关联已有 .px 的文件夹时复用清单里的相册 ID 并导入既有资产', async () => {
+        const { mediaRoot, albumId } = await setupLinked(2)
+        // 转成内置后文件夹里带有 `.px`，清单记录着原相册 ID。
+        await call('/albums/' + albumId + '/kind', 'POST', { kind: 'owned' })
+        expect(existsSync(join(mediaRoot, '.px', 'album.json'))).toBe(true)
+        // 删除登记但保留文件夹，模拟「把已有相册文件夹重新关联进来」。
+        await call('/albums/' + albumId, 'DELETE')
+
+        const relinked = (await call('/albums', 'POST', {
+            name: '重新关联',
+            rootPath: mediaRoot,
+            mode: 'linked',
+        })) as { id: string; kind: string; assetCount: number }
+
+        // 必须沿用 album.json 里的 ID：新 ID 会让 index.db 的资产一条都导不进来。
+        expect(relinked.id).toBe(albumId)
+        expect(relinked.kind).toBe('linked')
+        expect(relinked.assetCount).toBe(2)
+        const assets = (await call('/albums/' + albumId + '/assets?limit=10')) as {
+            items: { filename: string }[]
+        }
+        expect(assets.items).toHaveLength(2)
+    })
+
     it('资产列表支持按偏移直接取目标区域，并与总数一致', async () => {
         const { albumId } = await setupLinked(5)
 

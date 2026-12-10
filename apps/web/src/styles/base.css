@@ -1,19 +1,11 @@
-/* 应用内置字体，避免依赖系统是否安装 HarmonyOS Sans。 */
+/* 应用内置字体：只包含界面词条与常用汉字（约 3900 字），
+ * 生僻字与用户内容按系统字体回退，避免首屏加载 12MB 的全量中文字体。 */
 @font-face {
     font-family: 'HarmonyOS Sans SC';
     font-style: normal;
     font-weight: 100 900;
     font-display: swap;
     src: url('../assets/fonts/HarmonyOS_Sans_SC.woff2') format('woff2');
-}
-
-/* HMSymbol 图标字体，仅用于界面符号。 */
-@font-face {
-    font-family: 'HarmonyOS Symbol';
-    font-style: normal;
-    font-weight: 400;
-    font-display: block;
-    src: url('../assets/fonts/HMSymbol.woff2') format('woff2');
 }
 
 *,

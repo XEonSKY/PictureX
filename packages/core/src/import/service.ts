@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { rmdirSync, statSync } from 'node:fs'
 import { copyFile, mkdir, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { AppError } from '@picturex/contracts'
@@ -961,6 +961,13 @@ export async function runImport(
         }
         writeLock?.release()
         releaseAlbumLock(database, albumId, taskId)
+        try {
+            // 导入结束后清掉空的临时目录：`backup/tmp` 是本次导入才创建的，
+            // 残留空目录会让相册包看起来多出一层无意义的 backup。
+            rmdirSync(albumScratchDir(dataDir))
+        } catch {
+            // 目录仍有文件（失败遗留）或不存在时保持原样
+        }
     }
 
     return {

@@ -9,6 +9,8 @@ import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { useInfiniteScroll } from '../../lib/use-infinite-scroll'
 import { mergeIncrementalItems } from '../../lib/pixiv-merge'
 import { usePixivOfflineMode } from '../../lib/pixiv-offline'
+import { pixivTagGridMetrics } from '../../lib/pixiv-virtual/grid-window'
+import { usePixivFixedGrid } from '../../lib/pixiv-virtual/use-pixiv-fixed-grid'
 
 /** 组件属性。 */
 const props = defineProps<{
@@ -61,11 +63,48 @@ function canAutoLoad(): boolean {
 }
 
 /** 滚动到底部自动加载；手动按钮保留为兜底。 */
-const { setScrollElement, onScroll } = useInfiniteScroll({
+const {
+    scrollElement,
+    setScrollElement,
+    onScroll: onBottomScroll,
+} = useInfiniteScroll({
     canLoad: canAutoLoad,
     load: loadMore,
     threshold: 300,
 })
+
+/** 标签网格根节点：虚拟窗口的占位容器，宽度变化时据此重算列数。 */
+const gridRef = ref<HTMLElement | null>(null)
+
+/** 固定行高网格的虚拟窗口：只渲染可见行与上下 overscan 行。 */
+const {
+    range,
+    gridStyle,
+    windowStyle,
+    onScroll: onVirtualScroll,
+} = usePixivFixedGrid({
+    scrollElement,
+    gridElement: gridRef,
+    count: () => tags.value.length,
+    metrics: pixivTagGridMetrics,
+})
+
+/** 当前窗口内需要渲染的标签。 */
+const visibleTags = computed<PixivTagSummary[]>(() =>
+    tags.value.slice(range.value.startIndex, range.value.endIndex),
+)
+
+/**
+ * 滚动事件：虚拟窗口与触底加载共用一个入口。
+ *
+ * 两段逻辑各自按帧/时间片节流，不会在同一滚动事件里重复读取布局。
+ *
+ * @returns 无
+ */
+function handleScroll(): void {
+    onVirtualScroll()
+    onBottomScroll()
+}
 
 /**
  * 读取第一页标签。
@@ -181,10 +220,11 @@ onBeforeUnmount(() => {
 
 <template>
     <section
+        v-px-scrollbar
         :ref="setScrollElement"
         class="pixiv-tags"
         :aria-label="t('pixiv.section.tags')"
-        @scroll.passive="onScroll"
+        @scroll.passive="handleScroll"
     >
         <header class="pixiv-tags__head">
             <div>
@@ -219,35 +259,37 @@ onBeforeUnmount(() => {
         </div>
 
         <template v-else>
-            <div class="pixiv-tags__grid">
-                <button
-                    v-for="entry in tags"
-                    :key="entry.tag"
-                    type="button"
-                    class="pixiv-tag-card"
-                    :title="entry.translatedName || entry.tag"
-                    @click="emit('select', entry.tag)"
-                >
-                    <span class="pixiv-tag-card__cover">
-                        <PixivRemoteThumb
-                            :local-url="offline ? entry.coverLocalUrl : null"
-                            :remote-url="offline ? null : entry.coverRemoteUrl"
-                            usage="cover"
-                            :show-ring="false"
-                        >
-                            <template #fallback>
-                                <PxIcon name="tag" :size="20" />
-                            </template>
-                        </PixivRemoteThumb>
-                    </span>
-                    <span class="pixiv-tag-card__name">{{ entry.tag }}</span>
-                    <span v-if="entry.translatedName" class="pixiv-tag-card__translated">
-                        {{ entry.translatedName }}
-                    </span>
-                    <span class="pixiv-tag-card__count">
-                        {{ t('pixiv.filter.works', { count: entry.works }) }}
-                    </span>
-                </button>
+            <div ref="gridRef" class="pixiv-tags__window" :style="windowStyle">
+                <div class="pixiv-tags__grid" :style="gridStyle">
+                    <button
+                        v-for="entry in visibleTags"
+                        :key="entry.tag"
+                        type="button"
+                        class="pixiv-tag-card"
+                        :title="entry.translatedName || entry.tag"
+                        @click="emit('select', entry.tag)"
+                    >
+                        <span class="pixiv-tag-card__cover">
+                            <PixivRemoteThumb
+                                :local-url="offline ? entry.coverLocalUrl : null"
+                                :remote-url="offline ? null : entry.coverRemoteUrl"
+                                usage="cover"
+                                :show-ring="false"
+                            >
+                                <template #fallback>
+                                    <PxIcon name="tag" :size="20" />
+                                </template>
+                            </PixivRemoteThumb>
+                        </span>
+                        <span class="pixiv-tag-card__name">{{ entry.tag }}</span>
+                        <span v-if="entry.translatedName" class="pixiv-tag-card__translated">
+                            {{ entry.translatedName }}
+                        </span>
+                        <span class="pixiv-tag-card__count">
+                            {{ t('pixiv.filter.works', { count: entry.works }) }}
+                        </span>
+                    </button>
+                </div>
             </div>
             <div v-if="hasMore" class="pixiv-tags__more">
                 <PxButton size="small" :loading="loadingMore" @click="loadMore">
@@ -265,7 +307,8 @@ onBeforeUnmount(() => {
     min-height: 0;
     flex-direction: column;
     gap: var(--px-space-16);
-    padding: var(--px-space-12) 0 var(--px-page-gutter);
+    margin-inline: calc(var(--px-page-gutter) * -1);
+    padding: var(--px-space-12) var(--px-page-gutter) var(--px-page-gutter);
     overflow-y: auto;
 }
 
@@ -302,6 +345,9 @@ onBeforeUnmount(() => {
 }
 
 .pixiv-tag-card {
+    /* 虚拟窗口按固定行高占位：卡片撑满行高，超出部分裁掉，避免压到下一行。 */
+    height: 100%;
+    overflow: hidden;
     display: flex;
     align-items: center;
     flex-direction: column;
@@ -328,6 +374,7 @@ onBeforeUnmount(() => {
     display: flex;
     width: 100%;
     aspect-ratio: 16 / 10;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: center;
     margin-bottom: var(--px-space-4);

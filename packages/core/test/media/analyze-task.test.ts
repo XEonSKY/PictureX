@@ -15,7 +15,6 @@ const emptyResult: AnalyzeAssetResult = {
     thumb: null,
     thumbSmall: null,
     phash: null,
-    lqip: null,
     width: 0,
     height: 0,
     orientation: 1,

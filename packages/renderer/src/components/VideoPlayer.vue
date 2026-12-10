@@ -1,7 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { clamp } from 'es-toolkit'
-import type { VideoPlayback } from '@picturex/contracts'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
     PxButton,
     PxIcon,
@@ -11,11 +9,16 @@ import {
     PxSlider,
     PxTooltip,
 } from '@xeonsky/app-ui'
-import { createRequest, requestData } from '../lib/api/core'
-import { getAssetVideoPlayback } from '../lib/engine'
 import { t } from '../lib/i18n'
 import { matchesBinding } from '../lib/keybindings'
 import { usePreferences } from '../lib/preferences'
+import { formatClock } from '../lib/video/time'
+import { useVideoFramePreview } from '../lib/video/use-video-frame-preview'
+import { useVideoMediaSession } from '../lib/video/use-video-media-session'
+import { useVideoPlayback } from '../lib/video/use-video-playback'
+import { useVideoSession } from '../lib/video/use-video-session'
+import { useVideoStats } from '../lib/video/use-video-stats'
+import { useVideoTimeline } from '../lib/video/use-video-timeline'
 import { useWindowFullscreen } from '../lib/viewer/fullscreen'
 
 /** 组件属性。 */
@@ -59,76 +62,134 @@ const emit = defineEmits<{
     ]
 }>()
 
-/** 播放器状态：加载中、转码中、就绪、失败。 */
-type PlayerStatus = 'loading' | 'preparing' | 'ready' | 'error'
-
 /** 控件条自动淡出的空闲时长。 */
 const idleHideMs = 2500
-/** 逐帧步进的假设帧率：容器里没有可靠帧率信息时按 1/30 秒步进。 */
-const frameStepSeconds = 1 / 30
 /** 方向键快进步长（秒）。 */
 const seekStepSeconds = 5
 /** 音量滑块步长。 */
 const volumeStep = 0.05
-/** 转码轮询间隔。 */
-const preparePollMs = 700
-/** 悬停预览取帧的防抖时长。 */
-const framePreviewDelayMs = 200
-/** 悬停预览取帧的宽度（像素）。 */
-const framePreviewWidth = 320
-/** 按住方向键时每次推进的秒数。 */
-const holdStepSeconds = 0.35
-/** 按住方向键的连发间隔（毫秒）。 */
-const holdIntervalMs = 90
-/** 预览时间桶粒度：同一桶内只请求一次，快速拖动不会连发。 */
-const frameBucketMs = 1000
 
-const status = ref<PlayerStatus>('loading')
-const playback = ref<VideoPlayback | null>(null)
-const sourceUrl = ref('')
-const progress = ref(0)
-const errorText = ref('')
 const videoEl = ref<HTMLVideoElement | null>(null)
 const trackEl = ref<HTMLElement | null>(null)
-
-const playing = ref(false)
+/** 当前播放位置（毫秒）。 */
 const currentMs = ref(0)
-const durationMs = ref(0)
+/** 已缓冲到的位置（毫秒）。 */
 const bufferedMs = ref(0)
+/** 视频总时长（毫秒）。 */
+const durationMs = ref(0)
+/** 首帧是否已经解码：未解码前 video 只有 300×150 的默认尺寸，先隐藏避免画面缩成小黑块。 */
+const frameReady = ref(false)
+
 /** 渲染层共享偏好：视频是否默认静音由设置页控制，只在打开时读取一次。 */
 const { videoMutedByDefault, keybindings } = usePreferences()
 
-const volume = ref(1)
-const muted = ref(videoMutedByDefault.value)
-const rate = ref('1')
-const loop = ref(false)
-const buffering = ref(false)
-/** 首帧是否已经解码：未解码前 video 只有 300×150 的默认尺寸，先隐藏避免画面缩成小黑块。 */
-const frameReady = ref(false)
-const scrubbing = ref(false)
-const hoverRatio = ref<number | null>(null)
+const albumId = computed(() => props.albumId)
+const seq = computed(() => props.seq)
+const originalUrl = computed(() => props.originalUrl)
+const directUrl = computed(() => props.directUrl)
+const title = computed(() => props.title)
 
-/** 控件条可见性：指针静止 2.5 秒后淡出。 */
-const controlsVisible = ref(true)
+/** 来源就绪后的自动播放钩子；播放控制初始化后接管。 */
+let autoPlay: () => void = () => undefined
 
-/** 悬停预览的画面地址；为空时只显示时间文字。 */
-const frameUrl = ref<string | null>(null)
-/** 当前悬停位置所在的时间桶，用于判断响应是否过期。 */
-const hoverBucket = ref<number | null>(null)
-/** 已请求过的桶 → 地址；失败也记 null，同一桶不再重复请求。 */
-const frameCache = new Map<number, string | null>()
-/** 在途请求的桶，避免同一桶并发两次。 */
-const framePending = new Set<number>()
-/** 取帧请求令牌：换到新的时间桶后，旧响应直接丢弃。 */
-let frameToken = 0
-/** 悬停防抖定时器。 */
-let frameTimer: ReturnType<typeof setTimeout> | null = null
+const { status, sourceUrl, progress, errorText, ready, prepare, retry } = useVideoSession({
+    albumId,
+    seq,
+    directUrl,
+    originalUrl,
+    durationMs,
+    frameReady,
+    onReady: () => {
+        autoPlay()
+    },
+})
 
-/** 播放请求序号：切换资产或重试后，旧的轮询结果直接丢弃。 */
-let requestToken = 0
-let idleTimer: ReturnType<typeof setTimeout> | null = null
-let rafId: number | null = null
-let disposed = false
+const {
+    playing,
+    volume,
+    muted,
+    rate,
+    loop,
+    buffering,
+    attemptAutoplay,
+    togglePlay,
+    seekBy,
+    seekToRatio,
+    stepFrame,
+    adjustVolume,
+    setVolumePercent,
+    toggleMute,
+    toggleLoop,
+    applyRate,
+    applyElementState,
+    startHold,
+    stopHold,
+    onHoldKeyup,
+} = useVideoPlayback({
+    videoEl,
+    ready,
+    currentMs,
+    defaultMuted: videoMutedByDefault.value,
+})
+
+autoPlay = () => {
+    void attemptAutoplay()
+}
+
+const { coverFrame, sampleStats, resetStats, handleLoadedData, handleLoadedMetadata } =
+    useVideoStats({
+        videoEl,
+        durationMs,
+        frameReady,
+        onStats: (value) => {
+            emit('stats', value)
+        },
+        onMetadata: (info) => {
+            emit('metadata', info)
+        },
+    })
+
+const { syncMetadata, syncPlaybackState, syncPosition } = useVideoMediaSession({
+    videoEl,
+    title,
+    coverFrame,
+    currentMs,
+    durationMs,
+    rate,
+    seekBy,
+})
+
+const { frameUrl, schedule: scheduleFrame } = useVideoFramePreview({
+    albumId,
+    seq,
+    directUrl,
+    durationMs,
+})
+
+const {
+    hoverRatio,
+    playedWidth,
+    bufferedWidth,
+    hoverWidth,
+    start: startTimeline,
+    onTrackPointerDown,
+    onTrackPointerMove,
+    onTrackPointerLeave,
+    onTrackPointerUp,
+} = useVideoTimeline({
+    videoEl,
+    trackEl,
+    ready,
+    currentMs,
+    bufferedMs,
+    durationMs,
+    seekToRatio,
+    onHoverChange: scheduleFrame,
+    onTick: (now) => {
+        syncPosition(now)
+        sampleStats(now)
+    },
+})
 
 /** 速度选项。 */
 const speedOptions = ['0.5', '1', '1.25', '1.5', '2'].map((value) => ({
@@ -136,546 +197,31 @@ const speedOptions = ['0.5', '1', '1.25', '1.5', '2'].map((value) => ({
     value,
 }))
 
-const ready = computed(() => status.value === 'ready' && sourceUrl.value !== '')
 const durationForUi = computed(() => (durationMs.value > 0 ? durationMs.value : 0))
-
-/**
- * 把毫秒格式化成 `m:ss` 或 `h:mm:ss`。
- *
- * @param milliseconds 毫秒
- * @returns 时间文本
- */
-function formatClock(milliseconds: number): string {
-    if (!Number.isFinite(milliseconds) || milliseconds <= 0) {
-        return '0:00'
-    }
-    const total = Math.floor(milliseconds / 1000)
-    const seconds = total % 60
-    const minutes = Math.floor(total / 60) % 60
-    const hours = Math.floor(total / 3600)
-    const padded = String(seconds).padStart(2, '0')
-    if (hours > 0) {
-        return hours + ':' + String(minutes).padStart(2, '0') + ':' + padded
-    }
-    return String(minutes) + ':' + padded
-}
-
-const playedPercent = computed(() => {
-    if (durationForUi.value <= 0) {
-        return 0
-    }
-    return Math.min(100, Math.max(0, (currentMs.value / durationForUi.value) * 100))
-})
-
-const bufferedPercent = computed(() => {
-    if (durationForUi.value <= 0) {
-        return 0
-    }
-    return Math.min(100, Math.max(0, (bufferedMs.value / durationForUi.value) * 100))
-})
-
-const playedWidth = computed(() => String(playedPercent.value) + '%')
-const bufferedWidth = computed(() => String(bufferedPercent.value) + '%')
-const hoverWidth = computed(() => String((hoverRatio.value ?? 0) * 100) + '%')
-
-/**
- * 等待指定时长。
- *
- * @param milliseconds 毫秒
- * @returns 定时到达后完成
- */
-function delay(milliseconds: number): Promise<void> {
-    return new Promise<void>((resolve) => {
-        setTimeout(resolve, milliseconds)
-    })
-}
-
-/**
- * 尝试自动播放；浏览器策略拒绝时保持暂停，不做静默降级。
- *
- * @returns 无
- */
-async function attemptAutoplay(): Promise<void> {
-    const element = videoEl.value
-    if (!element) {
-        return
-    }
-    try {
-        await element.play()
-    } catch {
-        // 自动播放被拒绝时停在首帧，由用户点击播放。
-        playing.value = false
-    }
-}
-
-/**
- * 读取播放准备结果；转码期间轮询进度，直到就绪或失败。
- *
- * @returns 无
- */
-async function prepare(): Promise<void> {
-    const token = (requestToken += 1)
-    status.value = 'loading'
-    errorText.value = ''
-    progress.value = 0
-    frameReady.value = false
-    sourceUrl.value = ''
-    // 直出模式：地址由调用方给出（外部文件），不必再问引擎要播放准备结果。
-    if (props.directUrl) {
-        sourceUrl.value = props.directUrl
-        status.value = 'ready'
-        await nextTick()
-        void attemptAutoplay()
-        return
-    }
-    for (;;) {
-        let result: VideoPlayback
-        try {
-            result = await getAssetVideoPlayback(props.albumId, props.seq)
-        } catch (error) {
-            if (token !== requestToken || disposed) {
-                return
-            }
-            status.value = 'error'
-            errorText.value = error instanceof Error ? error.message : ''
-            return
-        }
-        if (token !== requestToken || disposed) {
-            return
-        }
-        playback.value = result
-        progress.value = result.progress
-        durationMs.value = result.durationMs
-        if (result.prepared && (result.url !== '' || result.mode === 'direct')) {
-            sourceUrl.value = result.url !== '' ? result.url : (props.originalUrl ?? '')
-            status.value = 'ready'
-            await nextTick()
-            void attemptAutoplay()
-            return
-        }
-        status.value = 'preparing'
-        await delay(preparePollMs)
-        if (token !== requestToken || disposed) {
-            return
-        }
-    }
-}
-
-/**
- * 重新准备播放（失败后重试）。
- *
- * @returns 无
- */
-function retry(): void {
-    playback.value = null
-    void prepare()
-}
-
-/**
- * 播放或暂停。
- *
- * @returns 无
- */
-function togglePlay(): void {
-    const element = videoEl.value
-    if (!element) {
-        return
-    }
-    if (element.paused) {
-        void element.play().catch(() => undefined)
-    } else {
-        element.pause()
-    }
-}
-
-/**
- * 相对当前位置跳转。
- *
- * @param seconds 秒数，负值后退
- * @returns 无
- */
-function seekBy(seconds: number): void {
-    const element = videoEl.value
-    if (!element || !ready.value) {
-        return
-    }
-    const next = element.currentTime + seconds
-    const limit = Number.isFinite(element.duration) ? element.duration : next
-    element.currentTime = clamp(next, 0, limit)
-    currentMs.value = element.currentTime * 1000
-}
-
-/**
- * 跳转到指定比例位置。
- *
- * @param ratio 0~1 的比例
- * @returns 无
- */
-function seekToRatio(ratio: number): void {
-    const element = videoEl.value
-    if (!element || !ready.value) {
-        return
-    }
-    const duration = element.duration
-    if (!Number.isFinite(duration) || duration <= 0) {
-        return
-    }
-    const clamped = Math.min(1, Math.max(0, ratio))
-    element.currentTime = clamped * duration
-    currentMs.value = clamped * duration * 1000
-}
-
-/**
- * 逐帧步进。
- *
- * @param direction 方向：-1 上一帧、1 下一帧
- * @returns 无
- */
-function stepFrame(direction: number): void {
-    const element = videoEl.value
-    if (!element || !ready.value) {
-        return
-    }
-    element.pause()
-    element.currentTime = Math.max(0, element.currentTime + direction * frameStepSeconds)
-    currentMs.value = element.currentTime * 1000
-}
-
-/**
- * 调整音量。
- *
- * @param delta 音量增量
- * @returns 无
- */
-function adjustVolume(delta: number): void {
-    setVolume(Math.min(1, Math.max(0, volume.value + delta)))
-}
-
-/**
- * 设置音量并在非零时解除静音。
- *
- * @param value 0~1 的音量
- * @returns 无
- */
-function setVolume(value: number): void {
-    volume.value = Math.round(value * 100) / 100
-    muted.value = volume.value === 0
-    const element = videoEl.value
-    if (element) {
-        element.volume = volume.value
-        element.muted = muted.value
-    }
-}
-
-/**
- * 按百分比设置音量（界面用 0–100）。
- *
- * @param value 0–100 的音量
- * @returns 无
- */
-function setVolumePercent(value: number): void {
-    setVolume(Math.min(100, Math.max(0, value)) / 100)
-}
-
-/** 按住方向键的连发定时器。 */
-let holdTimer: ReturnType<typeof setInterval> | null = null
-/** 当前按住的方向：1 快进、-1 快退、0 空闲。 */
-let holdDirection = 0
-
-/**
- * 停止按住快进/快退。
- *
- * @returns 无
- */
-function stopHold(): void {
-    if (holdTimer !== null) {
-        clearInterval(holdTimer)
-        holdTimer = null
-    }
-    holdDirection = 0
-}
-
-/**
- * 开始按住快进/快退：每 90ms 推进一小段，形成连续扫动。
- *
- * @param direction 1 快进、-1 快退
- * @returns 无
- */
-function startHold(direction: number): void {
-    if (holdDirection === direction) {
-        return
-    }
-    stopHold()
-    holdDirection = direction
-    holdTimer = setInterval(() => {
-        seekBy(direction * holdStepSeconds)
-    }, holdIntervalMs)
-}
-
-/**
- * 松开方向键时结束按住模式。
- *
- * @param event 键盘事件
- * @returns 无
- */
-function onHoldKeyup(event: KeyboardEvent): void {
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        stopHold()
-    }
-}
-
-/** 系统媒体控制是否可用（SMTC / 媒体键）。 */
-const mediaSessionAvailable = typeof navigator !== 'undefined' && 'mediaSession' in navigator
-
-/** 最近一次抓到的封面帧。 */
-const coverFrame = ref<string | null>(null)
-
-/** 实时播放统计。 */
-const stats = ref({ decodedFrames: 0, droppedFrames: 0, bufferedAheadMs: 0, fps: 0 })
-/** 上一次采样时间与解码帧数，用于算实时帧率。 */
-let lastStatsAt = 0
-let lastDecodedFrames = 0
-
-/**
- * 采样播放统计：每秒不到一次，解码帧率按两次采样的差值计算。
- *
- * @param now 当前时间戳
- * @returns 无
- */
-function sampleStats(now: number): void {
-    const element = videoEl.value
-    if (!element) {
-        return
-    }
-    if (lastStatsAt === 0) {
-        lastStatsAt = now
-        return
-    }
-    if (now - lastStatsAt < 900) {
-        return
-    }
-    const elapsed = (now - lastStatsAt) / 1000
-    lastStatsAt = now
-    const quality = element.getVideoPlaybackQuality()
-    const dropped = quality.droppedVideoFrames
-    const decoded = Math.max(0, quality.totalVideoFrames - dropped)
-    const delta = decoded - lastDecodedFrames
-    const fps = elapsed > 0 && delta >= 0 ? Math.round((delta / elapsed) * 10) / 10 : 0
-    lastDecodedFrames = decoded
-    const buffered = element.buffered
-    const ahead =
-        buffered.length > 0
-            ? Math.max(0, buffered.end(buffered.length - 1) - element.currentTime) * 1000
-            : 0
-    stats.value = {
-        decodedFrames: decoded,
-        droppedFrames: dropped,
-        bufferedAheadMs: ahead,
-        fps,
-    }
-    emit('stats', stats.value)
-}
-
-/**
- * 把当前画面抓成封面帧：用于详情预览与系统媒体控制的缩略图。
- *
- * 跨源视频若污染画布会抛错，此时返回 null，由调用方回落占位。
- *
- * @returns 封面帧 data URL；失败时为 null
- */
-function captureFrame(): string | null {
-    const element = videoEl.value
-    if (!element || element.videoWidth <= 0 || element.videoHeight <= 0) {
-        return null
-    }
-    try {
-        const scale = Math.min(1, 640 / Math.max(element.videoWidth, element.videoHeight))
-        const canvas = document.createElement('canvas')
-        canvas.width = Math.max(1, Math.round(element.videoWidth * scale))
-        canvas.height = Math.max(1, Math.round(element.videoHeight * scale))
-        const context = canvas.getContext('2d')
-        if (!context) {
-            return null
-        }
-        context.drawImage(element, 0, 0, canvas.width, canvas.height)
-        return canvas.toDataURL('image/jpeg', 0.86)
-    } catch {
-        return null
-    }
-}
-
-/**
- * 首帧可读后抓一张封面，并同步给详情面板与系统媒体控制。
- *
- * @returns 无
- */
-function onLoadedData(): void {
-    frameReady.value = true
-    const frame = captureFrame()
-    coverFrame.value = frame
-    emit('frame', frame)
-    syncMediaMetadata()
-}
-
-/**
- * 同步系统媒体控制的元数据（含缩略图封面）。
- *
- * @returns 无
- */
-function syncMediaMetadata(): void {
-    if (!mediaSessionAvailable) {
-        return
-    }
-    try {
-        navigator.mediaSession.metadata = new MediaMetadata({
-            title: props.title || t('viewer.info.kindVideo'),
-            album: 'PictureX',
-            artwork: coverFrame.value
-                ? [{ src: coverFrame.value, sizes: '640x360', type: 'image/jpeg' }]
-                : [],
-        })
-    } catch {
-        // 平台不支持元数据时保持静默。
-    }
-}
-
-/**
- * 注册系统媒体控制的动作：播放、暂停、前后跳转与定位。
- *
- * @returns 无
- */
-function bindMediaSession(): void {
-    if (!mediaSessionAvailable) {
-        return
-    }
-    const action = (
-        name: MediaSessionAction,
-        handler: MediaSessionActionHandler,
-    ): [MediaSessionAction, MediaSessionActionHandler] => [name, handler]
-    const actions = [
-        action('play', () => {
-            void videoEl.value?.play().catch(() => undefined)
-        }),
-        action('pause', () => {
-            videoEl.value?.pause()
-        }),
-        action('stop', () => {
-            videoEl.value?.pause()
-        }),
-        action('seekbackward', (details) => {
-            seekBy(-(details.seekOffset ?? 10))
-        }),
-        action('seekforward', (details) => {
-            seekBy(details.seekOffset ?? 10)
-        }),
-        action('seekto', (details) => {
-            const element = videoEl.value
-            if (!element || typeof details.seekTime !== 'number') {
-                return
-            }
-            const duration = Number.isFinite(element.duration) ? element.duration : details.seekTime
-            element.currentTime = clamp(details.seekTime, 0, duration)
-        }),
-    ] as const
-    for (const [name, handler] of actions) {
-        try {
-            navigator.mediaSession.setActionHandler(name, handler)
-        } catch {
-            // 单个动作不受支持时跳过。
-        }
-    }
-}
-
-/**
- * 同步系统媒体控制的播放状态。
- *
- * @param state 播放状态
- * @returns 无
- */
-function syncPlaybackState(state: 'playing' | 'paused' | 'none'): void {
-    if (!mediaSessionAvailable) {
-        return
-    }
-    try {
-        navigator.mediaSession.playbackState = state
-    } catch {
-        // 忽略不支持的状态写入。
-    }
-}
-
-/** 上一次写入系统媒体控制进度的时间戳。 */
-let lastPositionSyncAt = 0
-
-/**
- * 同步系统媒体控制的进度（最多每秒一次，避免高频 IPC）。
- *
- * @param now 当前时间戳
- * @returns 无
- */
-function syncPositionState(now: number): void {
-    if (!mediaSessionAvailable || now - lastPositionSyncAt < 1000) {
-        return
-    }
-    lastPositionSyncAt = now
-    const duration = durationMs.value / 1000
-    if (!(duration > 0)) {
-        return
-    }
-    const position = clamp(currentMs.value / 1000, 0, duration)
-    try {
-        navigator.mediaSession.setPositionState({
-            duration,
-            position,
-            playbackRate: Number(rate.value) > 0 ? Number(rate.value) : 1,
-        })
-    } catch {
-        // 位置超出范围等边界情况直接跳过。
-    }
-}
-
-/**
- * 切换静音。
- *
- * @returns 无
- */
-function toggleMute(): void {
-    muted.value = !muted.value
-    const element = videoEl.value
-    if (element) {
-        element.muted = muted.value
-    }
-}
-
-/**
- * 切换循环播放。
- *
- * @returns 无
- */
-function toggleLoop(): void {
-    loop.value = !loop.value
-    const element = videoEl.value
-    if (element) {
-        element.loop = loop.value
-    }
-}
-
-/**
- * 应用播放速度。
- *
- * @param value 速度字符串
- * @returns 无
- */
-function applyRate(value: string): void {
-    rate.value = value
-    const element = videoEl.value
-    const parsed = Number(value)
-    if (element && Number.isFinite(parsed) && parsed > 0) {
-        element.playbackRate = parsed
-    }
-}
 
 /** 窗口全屏：查看器与独立窗口共用同一条路径。 */
 const { toggle: toggleFullscreen } = useWindowFullscreen()
+
+/** 控件条可见性：指针静止 2.5 秒后淡出。 */
+const controlsVisible = ref(true)
+/** 空闲淡出定时器。 */
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * 指针或焦点活动时恢复控件条并重置空闲计时。
+ *
+ * @returns 无
+ */
+function wakeControls(): void {
+    controlsVisible.value = true
+    if (idleTimer !== null) {
+        clearTimeout(idleTimer)
+    }
+    idleTimer = setTimeout(() => {
+        controlsVisible.value = false
+        idleTimer = null
+    }, idleHideMs)
+}
 
 /**
  * 键盘操作；返回 true 表示事件已被播放器消费。
@@ -753,200 +299,22 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 /**
- * 指针或焦点活动时恢复控件条并重置空闲计时。
+ * 切换缓冲提示。
  *
+ * @param active 是否正在缓冲
  * @returns 无
  */
-function wakeControls(): void {
-    controlsVisible.value = true
-    if (idleTimer !== null) {
-        clearTimeout(idleTimer)
-    }
-    idleTimer = setTimeout(() => {
-        controlsVisible.value = false
-        idleTimer = null
-    }, idleHideMs)
+function onBuffering(active: boolean): void {
+    buffering.value = active
 }
 
 /**
- * 读取某一时间点的画面帧。
- *
- * 直出模式（外部文件）没有资产身份，不发起请求；任何失败都静默降级为时间文字。
- *
- * @param bucket 时间桶序号
- * @param timeMs 该桶对应的毫秒时间
- * @returns 无
- */
-async function loadFrame(bucket: number, timeMs: number): Promise<void> {
-    if (props.directUrl || framePending.has(bucket) || frameCache.has(bucket)) {
-        return
-    }
-    framePending.add(bucket)
-    const token = frameToken
-    try {
-        const result = await requestData<{ url: string }>(
-            createRequest('GET', `/albums/${props.albumId}/assets/${String(props.seq)}/frame`, {
-                query: { t: String(timeMs), w: String(framePreviewWidth) },
-            }),
-        )
-        frameCache.set(bucket, result.url)
-        if (token === frameToken && hoverBucket.value === bucket) {
-            frameUrl.value = result.url
-        }
-    } catch {
-        // 失败静默降级：同一桶不再重试，悬停时只显示时间文字。
-        frameCache.set(bucket, null)
-    } finally {
-        framePending.delete(bucket)
-    }
-}
-
-/**
- * 安排悬停预览：防抖 200ms 后按时间桶取帧。
- *
- * @param ratio 悬停位置比例（0~1）；离开进度条时传 null
- * @returns 无
- */
-function scheduleFrame(ratio: number | null): void {
-    if (frameTimer !== null) {
-        clearTimeout(frameTimer)
-        frameTimer = null
-    }
-    if (ratio === null) {
-        hoverBucket.value = null
-        frameUrl.value = null
-        return
-    }
-    // 直出模式没有资产身份，或时长未知时，只保留时间文字。
-    if (props.directUrl || durationForUi.value <= 0) {
-        return
-    }
-    const bucket = Math.floor((ratio * durationForUi.value) / frameBucketMs)
-    if (hoverBucket.value !== bucket) {
-        hoverBucket.value = bucket
-        frameUrl.value = null
-        frameToken += 1
-    }
-    const cached = frameCache.get(bucket)
-    if (cached !== undefined) {
-        frameUrl.value = cached
-        return
-    }
-    frameTimer = setTimeout(() => {
-        frameTimer = null
-        void loadFrame(bucket, bucket * frameBucketMs)
-    }, framePreviewDelayMs)
-}
-
-/**
- * 按指针在进度条上的位置换算比例。
- *
- * @param event 指针事件
- * @returns 0~1 的比例
- */
-function ratioFromEvent(event: PointerEvent): number {
-    const element = trackEl.value
-    if (!element) {
-        return 0
-    }
-    const rect = element.getBoundingClientRect()
-    if (rect.width <= 0) {
-        return 0
-    }
-    return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-}
-
-/**
- * 在进度条上按下指针：捕获指针并立即定位。
- *
- * @param event 指针事件
- * @returns 无
- */
-function onTrackPointerDown(event: PointerEvent): void {
-    if (!ready.value) {
-        return
-    }
-    event.preventDefault()
-    scrubbing.value = true
-    // 拖动定位时收起悬停预览，避免画面停在按下前的时间点。
-    scheduleFrame(null)
-    const element = event.currentTarget
-    if (element instanceof HTMLElement) {
-        element.setPointerCapture(event.pointerId)
-    }
-    seekToRatio(ratioFromEvent(event))
-}
-
-/**
- * 拖动定位或悬浮预览时间。
- *
- * @param event 指针事件
- * @returns 无
- */
-function onTrackPointerMove(event: PointerEvent): void {
-    const ratio = ratioFromEvent(event)
-    hoverRatio.value = ratio
-    if (scrubbing.value) {
-        seekToRatio(ratio)
-        return
-    }
-    scheduleFrame(ratio)
-}
-
-/**
- * 指针离开进度条：收起时间与画面预览。
+ * 播放结束：回到暂停外观。
  *
  * @returns 无
  */
-function onTrackPointerLeave(): void {
-    hoverRatio.value = null
-    scheduleFrame(null)
-}
-
-/**
- * 结束拖动定位。
- *
- * @param event 指针事件
- * @returns 无
- */
-function onTrackPointerUp(event: PointerEvent): void {
-    if (!scrubbing.value) {
-        return
-    }
-    scrubbing.value = false
-    const element = event.currentTarget
-    if (element instanceof HTMLElement && element.hasPointerCapture(event.pointerId)) {
-        element.releasePointerCapture(event.pointerId)
-    }
-}
-
-/**
- * 每帧读取播放进度，避免 timeupdate 每次触发 Vue 重渲染。
- *
- * @returns 无
- */
-function tick(): void {
-    const element = videoEl.value
-    if (element) {
-        const nextMs = element.currentTime * 1000
-        if (Math.abs(nextMs - currentMs.value) > 16) {
-            currentMs.value = nextMs
-        }
-        const buffered = element.buffered
-        const end = buffered.length > 0 ? buffered.end(buffered.length - 1) * 1000 : 0
-        if (Math.abs(end - bufferedMs.value) > 200) {
-            bufferedMs.value = end
-        }
-        if (
-            Number.isFinite(element.duration) &&
-            Math.abs(element.duration * 1000 - durationMs.value) > 60
-        ) {
-            durationMs.value = element.duration * 1000
-        }
-        syncPositionState(performance.now())
-        sampleStats(performance.now())
-    }
-    rafId = requestAnimationFrame(tick)
+function onEnded(): void {
+    playing.value = false
 }
 
 /**
@@ -970,14 +338,13 @@ function onPause(): void {
 }
 
 /**
- * 换源时清空统计基线，避免把上一条视频的帧数算进来。
+ * 首帧可读后抓一张封面，并同步给详情面板与系统媒体控制。
  *
  * @returns 无
  */
-function resetStats(): void {
-    lastStatsAt = 0
-    lastDecodedFrames = 0
-    stats.value = { decodedFrames: 0, droppedFrames: 0, bufferedAheadMs: 0, fps: 0 }
+function onLoadedData(): void {
+    emit('frame', handleLoadedData())
+    syncMetadata()
 }
 
 /**
@@ -986,24 +353,8 @@ function resetStats(): void {
  * @returns 无
  */
 function onLoadedMetadata(): void {
-    const element = videoEl.value
-    if (!element) {
-        return
-    }
-    // 有了视频尺寸就能按真实比例撑开，不必等首帧解码。
-    frameReady.value = true
-    element.volume = volume.value
-    element.muted = muted.value
-    element.playbackRate = Number(rate.value)
-    element.loop = loop.value
-    if (Number.isFinite(element.duration) && element.duration > 0) {
-        durationMs.value = element.duration * 1000
-    }
-    emit('metadata', {
-        width: element.videoWidth,
-        height: element.videoHeight,
-        durationMs: durationMs.value,
-    })
+    applyElementState()
+    handleLoadedMetadata()
 }
 
 /**
@@ -1016,6 +367,15 @@ function onMediaError(): void {
     const code = element?.error?.code ?? 0
     status.value = 'error'
     errorText.value = t('video.failed') + ' (code ' + String(code) + ')'
+}
+
+/**
+ * 预览画面加载失败：撤掉预览图，只留时间文字。
+ *
+ * @returns 无
+ */
+function clearFrame(): void {
+    frameUrl.value = null
 }
 
 watch(
@@ -1033,42 +393,19 @@ watch(
 
 onMounted(() => {
     wakeControls()
-    syncMediaMetadata()
-    bindMediaSession()
     window.addEventListener('keyup', onHoldKeyup)
     window.addEventListener('blur', stopHold)
     void prepare()
-    rafId = requestAnimationFrame(tick)
+    startTimeline()
 })
 
-watch(
-    () => props.title,
-    () => {
-        syncMediaMetadata()
-    },
-)
-
 onBeforeUnmount(() => {
-    disposed = true
-    requestToken += 1
-    frameToken += 1
     stopHold()
     window.removeEventListener('keyup', onHoldKeyup)
     window.removeEventListener('blur', stopHold)
-    syncPlaybackState('none')
-    if (frameTimer !== null) {
-        clearTimeout(frameTimer)
-        frameTimer = null
-    }
-    // 轮询定时器不在这里取消：让它在下一拍自然结束后由 disposed 检查退出循环，
-    // 否则等待中的 prepare() 会永远挂起。
     if (idleTimer !== null) {
         clearTimeout(idleTimer)
         idleTimer = null
-    }
-    if (rafId !== null) {
-        cancelAnimationFrame(rafId)
-        rafId = null
     }
     const element = videoEl.value
     if (element) {
@@ -1112,10 +449,10 @@ defineExpose({ handleKey })
                 @loadeddata="onLoadedData"
                 @play="onPlay"
                 @pause="onPause"
-                @waiting="buffering = true"
-                @playing="buffering = false"
-                @canplay="buffering = false"
-                @ended="playing = false"
+                @waiting="onBuffering(true)"
+                @playing="onBuffering(false)"
+                @canplay="onBuffering(false)"
+                @ended="onEnded"
                 @error="onMediaError"
             />
         </div>
@@ -1184,7 +521,7 @@ defineExpose({ handleKey })
                             class="video-player__preview-frame"
                             :src="frameUrl"
                             alt=""
-                            @error="frameUrl = null"
+                            @error="clearFrame"
                         />
                         <span class="video-player__preview-time">
                             {{ formatClock(hoverRatio * durationForUi) }}

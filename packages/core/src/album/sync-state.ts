@@ -1,27 +1,14 @@
-import { existsSync, mkdirSync } from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
-import { albumIndexDatabasePath, indexDatabaseSchema } from './album-db'
+import type { DatabaseSync } from 'node:sqlite'
+import { openAlbumDatabase } from './album-db'
 
 /**
- * 在索引库上执行一段操作，用完立即关闭。
+ * 在索引库上执行一段操作。
  *
- * 序号/状态是低频读写；短连接避免测试删除临时目录时被缓存句柄占住，
- * 也让状态写入不必与索引查询共享同一个长连接。
+ * 复用 `openAlbumDatabase` 的缓存连接：序号/状态是高频小写入，每次新建连接并执行
+ * 整套建表语句在机械盘/网络盘上会被放大成可感知的延迟，还会与索引查询抢锁。
  */
 function withIndex<T>(dataDir: string, task: (db: DatabaseSync) => T): T {
-    if (!existsSync(dataDir)) {
-        mkdirSync(dataDir, { recursive: true })
-    }
-    const db = new DatabaseSync(albumIndexDatabasePath(dataDir))
-    try {
-        db.exec('PRAGMA busy_timeout = 5000')
-        db.exec('PRAGMA journal_mode = DELETE')
-        db.exec('PRAGMA synchronous = NORMAL')
-        db.exec(indexDatabaseSchema)
-        return task(db)
-    } finally {
-        db.close()
-    }
+    return task(openAlbumDatabase(dataDir))
 }
 
 /**
@@ -78,9 +65,15 @@ export interface SequenceState {
  * @returns 序号状态；未分配过时为默认值
  */
 export function readSequenceState(dataDir: string): SequenceState {
-    const next = Number(readMeta(dataDir, 'sequence_next') ?? '1')
-    const blockSize = Number(readMeta(dataDir, 'sequence_block_size') ?? '256')
-    const updatedAt = Number(readMeta(dataDir, 'sequence_updated_at') ?? '0')
+    // 三个键一次连接读完：逐个 readMeta 会重复打开数据库并执行整套建表语句。
+    const meta = readMetaMap(dataDir, [
+        'sequence_next',
+        'sequence_block_size',
+        'sequence_updated_at',
+    ])
+    const next = Number(meta.get('sequence_next') ?? '1')
+    const blockSize = Number(meta.get('sequence_block_size') ?? '256')
+    const updatedAt = Number(meta.get('sequence_updated_at') ?? '0')
     return {
         next: Number.isInteger(next) && next > 0 ? next : 1,
         blockSize: Number.isInteger(blockSize) && blockSize > 0 ? blockSize : 256,

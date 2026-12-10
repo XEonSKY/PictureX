@@ -13,24 +13,13 @@ import { parseJsonStringArray } from './json-array'
 import { adoptUnlinkedAssetByHash } from './local-cache'
 import { resolveDeviceId } from './store'
 import { pixivTempDir } from './paths'
+import { sleep } from '@picturex/core/utils'
 
 /** 单页原图体积上限：32MB。 */
 const PAGE_MAX_BYTES = 32 * 1024 * 1024
 
 /** Pixiv 图床要求的 Referer，只有 UA 没有 Referer 会被拒绝。 */
 const PIXIV_REFERER = 'https://app-api.pixiv.net/'
-
-/**
- * 等待指定毫秒。
- *
- * @param ms 等待时长
- * @returns 等待完成后兑现
- */
-function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-        globalThis.setTimeout(resolve, ms)
-    })
-}
 
 /** 分P 下载参数。 */
 export interface DownloadMissingPagesOptions {

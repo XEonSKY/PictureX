@@ -9,6 +9,8 @@ import {
     writeFileSync,
     writeSync,
 } from 'node:fs'
+import { crc32 as zlibCrc32 } from 'node:zlib'
+import { LruMap } from '../../utils/lru'
 import { inspectLocalFile } from '../local-file'
 
 /** 缩略图 pack 魔数。 */
@@ -30,26 +32,10 @@ export interface ThumbEntry {
  * 回收与诊断会反复扫同一个 pack；条目只在文件被重写时变化，按「大小 + mtime」
  * 失效即可，避免每次都把整包读一遍重算 CRC。缓存只存偏移与校验值，不存图片数据。
  */
-const entryCache = new Map<
+const entryCache = new LruMap<
     string,
     { size: number; mtimeMs: number; ino: number; entries: ThumbEntry[] }
->()
-
-/** 扫描结果缓存上限；相册多、档位多时避免无限增长。 */
-const entryCacheLimit = 256
-
-/** CRC32 查表。 */
-const crcTable = ((): Uint32Array => {
-    const table = new Uint32Array(256)
-    for (let index = 0; index < 256; index += 1) {
-        let value = index
-        for (let bit = 0; bit < 8; bit += 1) {
-            value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
-        }
-        table[index] = value >>> 0
-    }
-    return table
-})()
+>({ maxEntries: 256 })
 
 /**
  * 计算 CRC32。
@@ -58,11 +44,8 @@ const crcTable = ((): Uint32Array => {
  * @returns CRC32 值
  */
 export function crc32(data: Buffer): number {
-    let crc = 0xffffffff
-    for (let index = 0; index < data.length; index += 1) {
-        crc = (crcTable[(crc ^ (data[index] as number)) & 0xff] as number) ^ (crc >>> 8)
-    }
-    return (crc ^ 0xffffffff) >>> 0
+    // Node 26 内置原生 CRC32：4MB pack 的校验从 JS 循环换成 C 实现。
+    return zlibCrc32(data) >>> 0
 }
 
 /**
@@ -187,7 +170,7 @@ export function listThumbEntries(path: string): ThumbEntry[] {
             if (length <= 0 || dataOffset + length > size) {
                 break
             }
-            let crc = 0xffffffff
+            let crc = 0
             let remaining = length
             let position = dataOffset
             while (remaining > 0) {
@@ -196,25 +179,17 @@ export function listThumbEntries(path: string): ThumbEntry[] {
                 if (read <= 0) {
                     break
                 }
-                const view = scratch.subarray(0, read)
-                for (let index = 0; index < view.length; index += 1) {
-                    crc = (crcTable[(crc ^ (view[index] as number)) & 0xff] as number) ^ (crc >>> 8)
-                }
+                // 分块读取时把上一块的 CRC 作为初值继续累积，仍是原生实现。
+                crc = zlibCrc32(scratch.subarray(0, read), crc)
                 position += read
                 remaining -= read
             }
             entries.push({
                 offset: dataOffset,
                 length,
-                crc32: (crc ^ 0xffffffff) >>> 0,
+                crc32: crc >>> 0,
             })
             offset = dataOffset + length
-        }
-        if (entryCache.size >= entryCacheLimit) {
-            const oldest = entryCache.keys().next().value
-            if (oldest !== undefined) {
-                entryCache.delete(oldest)
-            }
         }
         entryCache.set(path, { size, mtimeMs: stat.mtimeMs, ino: stat.ino, entries })
         return entries
@@ -248,7 +223,7 @@ export function rewriteThumbPack(
             if (entry.offset < thumbPackMagic.length || entry.offset + entry.length > sourceSize) {
                 throw new RangeError('缩略图索引越界')
             }
-            let crc = 0xffffffff
+            let crc = 0
             let remaining = entry.length
             let position = entry.offset
             while (remaining > 0) {
@@ -258,15 +233,13 @@ export function rewriteThumbPack(
                     throw new Error('缩略图读取意外结束')
                 }
                 const view = chunk.subarray(0, read)
-                for (let index = 0; index < view.length; index += 1) {
-                    crc = (crcTable[(crc ^ (view[index] as number)) & 0xff] as number) ^ (crc >>> 8)
-                }
+                crc = zlibCrc32(view, crc)
                 writeSync(targetFd, view)
                 position += read
                 remaining -= read
                 outputOffset += read
             }
-            const computed = (crc ^ 0xffffffff) >>> 0
+            const computed = crc >>> 0
             if (computed !== entry.crc32) {
                 throw new Error('缩略图 CRC32 校验失败')
             }

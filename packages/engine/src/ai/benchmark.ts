@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import sharp from 'sharp'
 import { AppError } from '@picturex/contracts'
+import { loadSharp } from '@picturex/core/media/image'
 import { loadSettings } from '@picturex/core/settings'
 import { probeInference, resolveInferenceTarget, toRuntimeDevice } from './device'
 import { findInstalledModelDir } from './models/installed'
@@ -64,6 +64,7 @@ export async function benchmarkInference(input: BenchmarkInput): Promise<Benchma
     const workDir = join(input.dataDir, 'tmp')
     mkdirSync(workDir, { recursive: true })
     const imagePath = join(workDir, `bench-${randomUUID()}.png`)
+    const sharp = await loadSharp()
     const buffer = await sharp({
         create: { width: 224, height: 224, channels: 3, background: { r: 120, g: 140, b: 160 } },
     })

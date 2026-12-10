@@ -132,6 +132,8 @@ export const assetSummarySchema = z.object({
     takenAt: z.number().int().nullable(),
     /** 入库时间戳（毫秒）；历史记录缺失时为 null */
     addedAt: z.number().int().nullable().default(null),
+    /** 移入回收站的时间戳（毫秒）；未删除或历史记录缺失时省略 */
+    deletedAt: z.number().int().nullable().optional(),
     favorite: z.boolean(),
     thumbUrl: z.string().nullable(),
     /** 多档缩略图地址 */
@@ -619,18 +621,25 @@ export const taskStatusSchema = z.enum([
     'running',
     'paused',
     'completed',
+    'partial',
     'failed',
     'cancelled',
     'interrupted',
 ])
 
 /** 任务终态：不再接受进度写入，可由清理操作移除。 */
-export const taskTerminalStatusSchema = z.enum(['completed', 'failed', 'cancelled', 'interrupted'])
+export const taskTerminalStatusSchema = z.enum([
+    'completed',
+    'partial',
+    'failed',
+    'cancelled',
+    'interrupted',
+])
 
 /** 批量清理任务请求：按 ID 精确删除，或按状态清理终态任务。 */
 export const clearTasksBodySchema = z.object({
     ids: z.array(z.string().min(1)).min(1).max(500).optional(),
-    statuses: z.array(taskTerminalStatusSchema).min(1).max(4).optional(),
+    statuses: z.array(taskTerminalStatusSchema).min(1).max(5).optional(),
 })
 
 /** 批量清理任务结果。 */
@@ -2607,6 +2616,7 @@ export const systemDiagnosticsSchema = z.object({
         running: z.number().int().nonnegative(),
         paused: z.number().int().nonnegative(),
         completed: z.number().int().nonnegative(),
+        partial: z.number().int().nonnegative(),
         failed: z.number().int().nonnegative(),
         cancelled: z.number().int().nonnegative(),
         interrupted: z.number().int().nonnegative(),

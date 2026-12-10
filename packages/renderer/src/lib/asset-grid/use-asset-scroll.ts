@@ -139,6 +139,11 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
      * @returns 无
      */
     function checkLoad(element: HTMLElement): void {
+        // 滚动条拖动期间暂停 seek/补页：内容高度反复变化会让滑块与指针脱节。
+        // 拖动结束后滚动条会补发一次 scroll 事件，届时再按最终位置取数。
+        if (element.classList.contains('px-scrollbar-dragging')) {
+            return
+        }
         const bottom = element.scrollTop + options.viewportHeight.value
         const loaded = options.loadedHeight()
         beyondLoaded.value = options.hasMore() && bottom > loaded + 1

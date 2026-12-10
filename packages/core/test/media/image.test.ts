@@ -3,12 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import {
-    computeAverageHash,
-    createSharpLqip,
-    probeImageMetadata,
-    renderThumbnail,
-} from '../../src/media/image.ts'
+import { computeAverageHash, probeImageMetadata, renderThumbnail } from '../../src/media/image.ts'
 
 let workDir: string | undefined
 let imagePath: string
@@ -70,13 +65,5 @@ describe('图像管线', () => {
         const hash = await computeAverageHash(imagePath)
         expect(hash).toMatch(/^[0-9a-f]{16}$/)
         expect(await computeAverageHash(imagePath)).toBe(hash)
-    })
-
-    it('生成带主色的 LQIP', async () => {
-        const record = await createSharpLqip(imagePath, 64, 48)
-        expect(record.color).toMatch(/^#[0-9a-f]{6}$/)
-        expect(record.hash.length).toBeGreaterThan(0)
-        expect(record.width).toBe(64)
-        expect(record.height).toBe(48)
     })
 })

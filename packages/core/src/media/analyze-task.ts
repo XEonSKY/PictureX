@@ -4,7 +4,6 @@ import type { AppDatabase } from '../database'
 import type { ComputePool } from '../jobs/compute-pool'
 import { isTerminalTaskStatus, type TaskCenter } from '../jobs/tasks'
 import type { AnalyzeAssetResult } from './analyze'
-import { saveLqip } from './lqip'
 import { putThumb } from './thumbs/cache'
 import { ensureThumbPackIndex } from './thumbs/integrity'
 
@@ -204,9 +203,6 @@ export async function persistAssetAnalysis(options: PersistAssetAnalysisOptions)
         database
             .prepare('UPDATE assets SET width = ?, height = ? WHERE album_id = ? AND seq = ?')
             .run(result.width, result.height, albumId, seq)
-    }
-    if (result.lqip) {
-        saveLqip(database, albumId, seq, result.lqip)
     }
 }
 

@@ -8,7 +8,7 @@ import { probeImageSize } from '../import/probe'
 import { scanMediaFiles } from '../import/scanner'
 import { detectMedia } from '@picturex/core/media/mime'
 import { probeVideoFile } from '@picturex/core/media/video/probe'
-import { resolveFfmpegPath } from '@picturex/core/media/image'
+import { resolveFfmpegPath } from '@picturex/core/media/ffmpeg'
 
 /**
  * 关联相册（linked album）。
@@ -128,13 +128,10 @@ export async function linkFolder(options: {
             filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
     )
-    // 文件被外部编辑后，旧缩略图、LQIP 与向量都失效，必须一并清掉重新生成。
+    // 文件被外部编辑后，旧缩略图与向量都失效，必须一并清掉重新生成。
     const clearThumbs = thumbsPrepare(
         options.database,
         'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
-    )
-    const clearLqip = options.database.prepare(
-        'DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?',
     )
     const clearVectors = options.database.prepare(
         'DELETE FROM asset_vectors WHERE album_id = ? AND asset_seq = ?',
@@ -172,7 +169,6 @@ export async function linkFolder(options: {
                 current.seq,
             )
             clearThumbs.run(options.albumId, current.seq)
-            clearLqip.run(options.albumId, current.seq)
             clearVectors.run(options.albumId, current.seq)
             current.size = entry.size
             modified += 1
@@ -481,7 +477,7 @@ export async function unlinkMissingAssetsAsync(
  *
  * 插件自有表（如 Pixiv 关联）由插件订阅 `album.unlinked` / `album.deleted` 自行清理。
  */
-const assetLinkTables = ['asset_tags', 'asset_lqip', 'asset_vectors'] as const
+const assetLinkTables = ['asset_tags', 'asset_vectors'] as const
 
 /**
  * 硬删除一条资产记录并清空它的全部关联行。

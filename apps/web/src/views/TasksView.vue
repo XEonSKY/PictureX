@@ -30,6 +30,7 @@ import TaskList from '@picturex/renderer/components/tasks/TaskList.vue'
 import {
     abnormalStatuses,
     activeStatuses,
+    completedGroupStatuses,
     groupOf,
     taskTypeLabel,
     type TaskGroupKey,
@@ -113,6 +114,7 @@ const statusValues: TaskStatus[] = [
     'running',
     'paused',
     'completed',
+    'partial',
     'failed',
     'cancelled',
     'interrupted',
@@ -155,7 +157,7 @@ const activeTasks = computed(() =>
 
 /** 当前可见列表中已完成任务数量，用于清理按钮的禁用与计数提示。 */
 const completedCount = computed(
-    () => visibleTasks.value.filter((task) => task.status === 'completed').length,
+    () => visibleTasks.value.filter((task) => groupOf(task.status) === 'completed').length,
 )
 
 /** 当前可见列表中异常结束任务数量（失败 / 取消 / 中断）。 */
@@ -463,7 +465,8 @@ async function confirmClear(): Promise<void> {
             selected.value = new Set()
             batchMode.value = false
         } else if (kind === 'completed') {
-            deleted = (await clearTasks({ statuses: ['completed'] })).deleted
+            // 部分完成与已完成同属「已完成」分组，清理时一并移除。
+            deleted = (await clearTasks({ statuses: [...completedGroupStatuses] })).deleted
         } else {
             deleted = (await clearTasks({ statuses: [...abnormalStatuses] })).deleted
         }

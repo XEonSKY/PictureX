@@ -18,6 +18,7 @@ import {
     verifyLinkedAlbumRoute,
 } from '@picturex/contracts'
 import { buildMediaUrl, buildThumbUrls } from '../asset-rows'
+import { albumCountColumns, albumCoverColumns, type AlbumSummaryView } from '../engine-read'
 import { type AlbumRow, type AlbumStatusValue } from '../asset-rows'
 import { linkFolder, unlinkMissingAssets } from '@picturex/core/album/linked'
 import {
@@ -26,7 +27,7 @@ import {
     looseRootPath,
     unbindLooseAssets,
 } from '@picturex/core/album/loose'
-import { thumbsPrepare, type AppDatabase } from '@picturex/core/db'
+import { deleteAlbumData, type AppDatabase } from '@picturex/core/db'
 import { emit } from '@picturex/core/hooks'
 import { importVectorCache } from '../vector-cache'
 import { EMBEDDING_DIM, EMBEDDING_MODEL_ID, EMBEDDING_QUANT } from '../ai/embedding'
@@ -47,25 +48,8 @@ import { generateAlbumId, getOrCreateMachineId } from '@picturex/core/id'
 import { deleteAlbumTag, renameAlbumTag } from '@picturex/core/tags/asset-tags'
 import { queryTags } from '@picturex/core/tags/query'
 import { getSettingsStore } from '@picturex/core/settings'
+import { withAlbumWriteLock } from '@picturex/core/locks'
 import { type Router } from '@picturex/contracts'
-
-/** 相册摘要：列表、创建与更新共用同一结构。 */
-interface AlbumSummary {
-    id: string
-    name: string
-    assetCount: number
-    imageCount: number
-    videoCount: number
-    coverAssetId: string | null
-    coverSeq: number | null
-    coverUrl: string | null
-    coverUrls: Partial<Record<number, string>> | null
-    updatedAt: number
-    status: AlbumStatusValue
-    pixivMode: boolean
-    kind: 'owned' | 'linked'
-    rootPath: string | null
-}
 
 /** 相册列表排序键。 */
 type AlbumSortKey = 'updated' | 'name' | 'created' | 'assets'
@@ -90,7 +74,7 @@ export interface AlbumRouteDeps {
         warn: (message: string, meta?: unknown) => void
         error: (message: string, meta?: unknown) => void
     }
-    readAlbumSummary: (albumId: string) => AlbumSummary
+    readAlbumSummary: (albumId: string) => AlbumSummaryView
     readAlbumCounts: () => Map<string, { assets: number; images: number; videos: number }>
     linkedStatusOf: (
         albumId: string,
@@ -98,7 +82,7 @@ export interface AlbumRouteDeps {
         rootPath: string,
         stored: string,
     ) => AlbumStatusValue
-    createLinkedAlbum: (body: { name: string; rootPath?: string }) => Promise<AlbumSummary>
+    createLinkedAlbum: (body: { name: string; rootPath?: string }) => Promise<AlbumSummaryView>
     backfillLooseThumbs: (albumId: string) => void
     unreadableLinkedAlbums: Set<string>
     decodeAlbumCursor: (
@@ -145,10 +129,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         const useCountJoin = sort === 'assets'
         const countsJoin = useCountJoin
             ? `LEFT JOIN (
-                SELECT album_id,
-                    COUNT(*) AS asset_count,
-                    SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END) AS image_count,
-                    SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END) AS video_count
+                SELECT album_id, ${albumCountColumns}
                 FROM assets INDEXED BY assets_album_kind_idx
                 WHERE deleted_at IS NULL GROUP BY album_id
             ) c ON c.album_id = a.id`
@@ -160,20 +141,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             ${useCountJoin ? 'COALESCE(c.asset_count, 0)' : '0'} AS asset_count,
             ${useCountJoin ? 'COALESCE(c.image_count, 0)' : '0'} AS image_count,
             ${useCountJoin ? 'COALESCE(c.video_count, 0)' : '0'} AS video_count,
-            (SELECT x.global_id FROM assets x WHERE x.album_id = a.id AND x.deleted_at IS NULL
-             AND x.seq = COALESCE(
-                 (SELECT z.seq FROM assets z
-                  WHERE z.album_id = a.id AND z.seq = a.cover_seq AND z.deleted_at IS NULL),
-                 (SELECT y.seq FROM assets y
-                  WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                  ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1))
-             LIMIT 1) AS cover_asset_id,
-            COALESCE(
-                (SELECT z.seq FROM assets z
-                 WHERE z.album_id = a.id AND z.seq = a.cover_seq AND z.deleted_at IS NULL),
-                (SELECT y.seq FROM assets y
-                 WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                 ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1)) AS cover_seq`
+            ${albumCoverColumns}`
         /** 各排序键的 SQL 表达式；与游标值一一对应。 */
         const sortExpressions: Record<AlbumSortKey, string> = {
             updated: 'COALESCE(a.last_synced_at, a.last_opened_at, 0)',
@@ -236,7 +204,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         }
         const page = rows.slice(0, limit)
         const last = page[page.length - 1]
-        const items: AlbumSummary[] = page.map((row) => {
+        const items: AlbumSummaryView[] = page.map((row) => {
             const extra = counts?.get(row.id)
             return {
                 id: row.id,
@@ -411,18 +379,18 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
 
     router.delete(deleteAlbumRoute, (ctx) => {
         const row = database
-            .prepare('SELECT id, kind, data_dir FROM albums WHERE id = ?')
-            .get(ctx.params.albumId) as { id: string; kind: string; data_dir: string } | undefined
+            .prepare('SELECT id, kind, root_path, data_dir FROM albums WHERE id = ?')
+            .get(ctx.params.albumId) as
+            { id: string; kind: string; root_path: string; data_dir: string } | undefined
         if (!row) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }
-        thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ?').run(row.id)
-        database.transaction(() => {
-            for (const table of ['assets', 'tags', 'asset_tags', 'asset_lqip', 'album_locks']) {
-                database.prepare(`DELETE FROM ${table} WHERE album_id = ?`).run(row.id)
-            }
-            database.prepare('DELETE FROM albums WHERE id = ?').run(row.id)
-        })
+        // 全局相册是所有外部文件的收容所：删除记录会让下次打开外部文件时新建空相册，
+        // 历史索引也随之丢失，因此接口层直接拒绝。
+        if (isLooseAlbum(row.kind, row.root_path)) {
+            throw new AppError('BAD_REQUEST', '全局相册不能删除')
+        }
+        deleteAlbumData(database, row.id)
         // 关联相册的数据存放在数据根 link 下，移除记录时一并清理；用户文件夹保持原样。
         const linkRoot = join(options.dataDir, 'link')
         // 必须按路径段比较：字符串前缀会把 link-evil 当成 link 目录。
@@ -466,7 +434,24 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         }
     })
 
-    router.post(verifyLinkedAlbumRoute, (ctx) => {
+    /**
+     * 在相册写入锁内执行关联相册的扫描类操作。
+     *
+     * 与导入/回收站共用同一把锁，避免「重新扫描」与标签、收藏、删除等写操作
+     * 同时改索引库导致 SQLITE_BUSY 或最后写入覆盖。
+     *
+     * @param albumId 相册 ID
+     * @param task 扫描任务
+     * @returns 任务结果
+     */
+    async function withLinkedAlbumLock<T>(albumId: string, task: () => T | Promise<T>): Promise<T> {
+        const row = database.prepare('SELECT data_dir FROM albums WHERE id = ?').get(albumId) as
+            { data_dir: string } | undefined
+        const dataDir = row?.data_dir ?? ''
+        return dataDir.length > 0 ? withAlbumWriteLock(dataDir, async () => task()) : task()
+    }
+
+    router.post(verifyLinkedAlbumRoute, async (ctx) => {
         const row = database
             .prepare('SELECT root_path, kind FROM albums WHERE id = ?')
             .get(ctx.params.albumId) as { root_path: string; kind: string } | undefined
@@ -477,14 +462,17 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             return { removed: 0 }
         }
         if (isLooseAlbum(row.kind, row.root_path)) {
-            const removed = unbindLooseAssets(database, ctx.params.albumId).removed
-            backfillLooseThumbs(ctx.params.albumId)
+            const removed = await withLinkedAlbumLock(ctx.params.albumId, () => {
+                const count = unbindLooseAssets(database, ctx.params.albumId).removed
+                backfillLooseThumbs(ctx.params.albumId)
+                return count
+            })
             return { removed }
         }
         // 用户显式确认过才允许越过删除比例熔断：本接口就是「我已确认这些文件不在了」。
-        const result = unlinkMissingAssets(database, ctx.params.albumId, row.root_path, {
-            force: true,
-        })
+        const result = await withLinkedAlbumLock(ctx.params.albumId, () =>
+            unlinkMissingAssets(database, ctx.params.albumId, row.root_path, { force: true }),
+        )
         if (result.removed > 0) {
             logger.info('Unlinked stale files from linked album', {
                 albumId: ctx.params.albumId,
@@ -506,19 +494,27 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             throw new AppError('BAD_REQUEST', '只有关联相册需要重新扫描')
         }
         if (isLooseAlbum(row.kind, row.root_path)) {
-            const removed = unbindLooseAssets(database, ctx.params.albumId).removed
+            const removed = await withLinkedAlbumLock(ctx.params.albumId, () => {
+                const count = unbindLooseAssets(database, ctx.params.albumId).removed
+                backfillLooseThumbs(ctx.params.albumId)
+                return count
+            })
             return { added: 0, removed, modified: 0 }
         }
         if (!existsSync(row.root_path)) {
             throw new AppError('NOT_FOUND', '源文件夹不存在')
         }
-        const linked = await linkFolder({
-            database,
-            albumId: ctx.params.albumId,
-            root: row.root_path,
-            deviceId: getOrCreateMachineId(options.dataDir),
-        })
-        const result = unlinkMissingAssets(database, ctx.params.albumId, row.root_path)
+        const linked = await withLinkedAlbumLock(ctx.params.albumId, () =>
+            linkFolder({
+                database,
+                albumId: ctx.params.albumId,
+                root: row.root_path,
+                deviceId: getOrCreateMachineId(options.dataDir),
+            }),
+        )
+        const result = await withLinkedAlbumLock(ctx.params.albumId, () =>
+            unlinkMissingAssets(database, ctx.params.albumId, row.root_path),
+        )
         if (result.skipped) {
             // 自动清理被熔断：记录保留，相册标成异常，由用户在相册设置里显式确认。
             unreadableLinkedAlbums.add(ctx.params.albumId)

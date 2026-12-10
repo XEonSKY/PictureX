@@ -53,7 +53,7 @@ describe('相册库连接', () => {
             ).map((row) => row.name)
 
         expect(tablesOf(index)).toEqual(
-            expect.arrayContaining(['assets', 'asset_tags', 'lqip', 'meta', 'tags']),
+            expect.arrayContaining(['assets', 'asset_tags', 'meta', 'tags']),
         )
         expect(tablesOf(vectors)).toEqual(expect.arrayContaining(['vector_meta', 'vectors']))
         expect(albumDatabaseConnectionCount()).toBe(2)

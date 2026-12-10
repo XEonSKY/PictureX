@@ -81,16 +81,27 @@ function fits(keys: readonly DroppableKey[], width: number): boolean {
  *
  * @param width 列表容器可用宽度（像素）
  * @param gap 列间距；缺省使用内置值
+ * @param options 场景选项；回收站隐藏「收藏」并把操作列放到最后才放弃
  * @returns 列模板与各列可见性
  */
-export function resolveListColumns(width: number, gap: number = columnGap): ListColumnLayout {
+export function resolveListColumns(
+    width: number,
+    gap: number = columnGap,
+    options: { readonly trash?: boolean } = {},
+): ListColumnLayout {
     const available = Math.max(0, width)
-    let kept: DroppableKey[] = droppable.map((entry) => entry.key)
+    const candidates = options.trash
+        ? droppable
+              .filter((entry) => entry.key !== 'favorite')
+              // 回收站的恢复/删除是核心操作，最后才允许被宽度挤掉。
+              .map((entry) => (entry.key === 'actions' ? { ...entry, order: 8 } : entry))
+        : [...droppable]
+    let kept: DroppableKey[] = candidates.map((entry) => entry.key)
     const drop = (key: DroppableKey): void => {
         kept = kept.filter((entry) => entry !== key)
     }
     while (!fits(kept, available)) {
-        const next = droppable
+        const next = candidates
             .filter((entry) => kept.includes(entry.key))
             .sort((left, right) => left.order - right.order)[0]
         if (!next) {

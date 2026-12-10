@@ -6,13 +6,19 @@
  */
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { messages } from '../packages/renderer/src/lib/locale-messages.ts'
+import { enUS } from '../packages/renderer/src/lib/locale-messages.en-US.ts'
+import { zhCN } from '../packages/renderer/src/lib/locale-messages.zh-CN.ts'
 
 const repoRoot = resolve(import.meta.dirname, '..')
-const sourcePath = join(repoRoot, 'packages', 'renderer', 'src', 'lib', 'locale-messages.ts')
+const localeDir = join(repoRoot, 'packages', 'renderer', 'src', 'lib')
+/** 词条按语言拆文件；重复键逐文件检查。 */
+const localeSources = [
+    { label: 'zh-CN', path: join(localeDir, 'locale-messages.zh-CN.ts') },
+    { label: 'en-US', path: join(localeDir, 'locale-messages.en-US.ts') },
+]
 
-const zh = messages['zh-CN']
-const en = messages['en-US']
+const zh = zhCN
+const en = enUS
 
 /**
  * 提取文案中的占位参数名。
@@ -55,20 +61,13 @@ for (const key of Object.keys(zh)) {
 }
 
 // 同一语言块内重复键会被后一个静默覆盖，必须静态检查。
-const source = readFileSync(sourcePath, 'utf8')
-for (const locale of ["'zh-CN': {", "'en-US': {"]) {
-    const start = source.indexOf(locale)
-    if (start < 0) {
-        problems.push(`文案表缺少语言块：${locale}`)
-        continue
-    }
-    const nextBlock = locale.startsWith("'zh") ? source.indexOf("'en-US': {", start) : source.length
-    const block = source.slice(start, nextBlock)
+for (const { label, path } of localeSources) {
+    const source = readFileSync(path, 'utf8')
     const seen = new Set<string>()
-    for (const match of block.matchAll(/^\s{8}'([^']+)':/gm)) {
+    for (const match of source.matchAll(/^\s{4}'([^']+)':/gm)) {
         const key = match[1] ?? ''
         if (seen.has(key)) {
-            problems.push(`重复文案键：${key}（${locale}）`)
+            problems.push(`重复文案键：${key}（${label}）`)
         }
         seen.add(key)
     }

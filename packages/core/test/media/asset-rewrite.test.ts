@@ -112,10 +112,6 @@ async function addAsset(
         `INSERT INTO thumbs.thumb_index (album_id, asset_seq, size, state, updated_at)
          VALUES (?, ?, 256, 'ready', 1)`,
     ).run(albumId, seq)
-    db.prepare(
-        `INSERT INTO asset_lqip (album_id, asset_seq, hash, color, width, height, updated_at)
-         VALUES (?, ?, 'old', '#000000', 1, 1, 1)`,
-    ).run(albumId, seq)
     return key
 }
 
@@ -193,7 +189,7 @@ describe('覆盖保存图片', () => {
         expect(existsSync(join(album.mediaRootPath, String(row.storage_key)))).toBe(true)
     })
 
-    it('覆盖后重建缩略图索引并丢弃旧 LQIP', async () => {
+    it('覆盖后重建缩略图索引', async () => {
         const { album, db } = setupAlbum()
         const albumId = album.manifest.id
         await addAsset(album, db, 2, 'png', await pngBytes(50, 50, '#123456'))
@@ -212,10 +208,6 @@ describe('覆盖保存图片', () => {
             )
             .get(albumId) as { total: number }
         expect(thumb.total).toBe(1)
-        const lqip = db
-            .prepare('SELECT hash FROM asset_lqip WHERE album_id = ? AND asset_seq = 2')
-            .get(albumId) as { hash: string } | undefined
-        expect(lqip?.hash).not.toBe('old')
     })
 
     it('非法 dataUrl 报 BAD_REQUEST', async () => {

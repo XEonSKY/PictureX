@@ -1,13 +1,8 @@
 import { computeThumbnailAverageHash, renderSmallThumbnail } from './analyze-decode'
 import { isLocalFileReady, logLocalFileIssueOnce } from './local-file'
-import {
-    createSharpLqip,
-    probeImageMetadata,
-    renderThumbnail,
-    renderVideoFrame,
-    resolveFfmpegPath,
-    type SharpLqipRecord,
-} from './image'
+import { probeImageMetadata, renderThumbnail, renderVideoFrame } from './image'
+import { resolveFfmpegPath } from './ffmpeg'
+import { coreLogger } from '../utils/logger'
 
 /** 资产分析输入。 */
 export interface AnalyzeAssetInput {
@@ -29,8 +24,6 @@ export interface AnalyzeAssetResult {
     readonly thumbSmall: Uint8Array | null
     /** 平均值哈希；视频或失败为 null */
     readonly phash: string | null
-    /** LQIP 记录；失败为 null */
-    readonly lqip: SharpLqipRecord | null
     /** 修正后的原始宽 */
     readonly width: number
     /** 修正后的原始高 */
@@ -53,7 +46,7 @@ const analyzeQuality = 84
  */
 function reportStepFailure(step: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error)
-    console.warn(`[media] ${step}失败：${message}`)
+    coreLogger.warn('Media analysis step failed', { step, message })
 }
 
 /**
@@ -76,7 +69,6 @@ export async function analyzeAssetFile(input: AnalyzeAssetInput): Promise<Analyz
             thumb: null,
             thumbSmall: null,
             phash: null,
-            lqip: null,
             width: input.width ?? 0,
             height: input.height ?? 0,
             orientation: 1,
@@ -88,7 +80,6 @@ export async function analyzeAssetFile(input: AnalyzeAssetInput): Promise<Analyz
     let thumb: Uint8Array | null = null
     let thumbSmall: Uint8Array | null = null
     let phash: string | null = null
-    let lqip: SharpLqipRecord | null = null
 
     if (input.kind === 'image') {
         try {
@@ -111,7 +102,6 @@ export async function analyzeAssetFile(input: AnalyzeAssetInput): Promise<Analyz
                 thumb: null,
                 thumbSmall: null,
                 phash: null,
-                lqip: null,
                 width,
                 height,
                 orientation,
@@ -142,13 +132,7 @@ export async function analyzeAssetFile(input: AnalyzeAssetInput): Promise<Analyz
                 reportStepFailure('平均值哈希', error)
             }
         }
-
-        try {
-            lqip = await createSharpLqip(baseThumbnail, width, height)
-        } catch (error) {
-            reportStepFailure(input.kind === 'video' ? '视频 LQIP' : 'LQIP', error)
-        }
     }
 
-    return { thumb, thumbSmall, phash, lqip, width, height, orientation }
+    return { thumb, thumbSmall, phash, width, height, orientation }
 }

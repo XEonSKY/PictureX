@@ -22,6 +22,8 @@ export const APP_EVENTS = {
     openAlbum: 'px:open-album',
     /** 相册详情打开/关闭：外壳据此隐藏移动端底栏 */
     albumOpen: 'px:album-open',
+    /** 图库数据变更：主列表据此静默刷新 */
+    libraryChanged: 'px:library-changed',
 } as const
 
 /** 标签筛选载荷。 */
@@ -43,6 +45,18 @@ export interface AppEventDetails {
     'px:nav-home': ShellView
     'px:open-album': AlbumSummary | undefined
     'px:album-open': boolean
+    'px:library-changed': {
+        /** 变更类型 */
+        kind:
+            | 'asset.written'
+            | 'asset.deleted'
+            | 'asset.restored'
+            | 'asset.purged'
+            | 'asset.field'
+            | 'album.deleted'
+        /** 相册 ID */
+        albumId: string
+    }
 }
 
 /**

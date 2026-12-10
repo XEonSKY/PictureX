@@ -116,27 +116,18 @@ export {
     listThumbEntries,
     markThumbState,
     putThumb,
-    readJpegThumbnail,
-    readPreviewFrame,
     readThumb,
     rewriteThumbPack,
-    saveLqip,
-    signMediaUrl,
     thumbPackPath,
-    verifyMediaUrl,
 } from '@picturex/core/media'
 export type {
     AnalyzeAssetInput,
     AnalyzeAssetResult,
-    LqipRecord,
-    MediaUrlKind,
     PutThumbOptions,
-    SignMediaUrlInput,
     ThumbEntry,
     ThumbRow,
     ThumbSize,
     ThumbState,
-    VerifiedMediaUrl,
 } from '@picturex/core/media'
 export {
     createTaggerChain,

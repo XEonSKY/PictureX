@@ -103,8 +103,23 @@ async function confirmPurge(): Promise<void> {
 </script>
 
 <template>
-    <div class="panel-toolbar">
-        <TrashToolbar :album-id="albumId" :selected-seqs="selectedSeqs" @purged="emit('purged')" />
+    <div class="trash-head">
+        <div class="trash-head__text">
+            <h2 class="trash-head__title">{{ t('trash.title') }}</h2>
+            <p class="trash-head__meta">
+                <span v-if="total !== undefined">{{ t('trash.count', { count: total }) }}</span>
+                <span v-if="purgeError" class="trash-head__error" role="alert">{{
+                    purgeError
+                }}</span>
+                <span class="trash-head__hint">{{ t('trash.hint') }}</span>
+            </p>
+        </div>
+        <TrashToolbar
+            :album-id="albumId"
+            :selected-seqs="selectedSeqs"
+            :item-count="items.length"
+            @purged="emit('purged')"
+        />
     </div>
     <AssetBrowser
         v-if="items.length > 0"
@@ -126,7 +141,7 @@ async function confirmPurge(): Promise<void> {
         @thumbs-warmed="emit('thumbs-warmed')"
     />
     <div v-else class="px-empty-fill">
-        <PxEmpty :description="t('trash.empty')" />
+        <PxEmpty :description="t('trash.empty')" :hint="t('trash.emptyHint')" />
     </div>
     <PxDialog
         :open="pendingPurge !== null"
@@ -153,12 +168,43 @@ async function confirmPurge(): Promise<void> {
     color: var(--px-color-danger-fg);
 }
 
-.panel-toolbar {
+.trash-head {
     display: flex;
-    height: var(--px-control-h-sm);
-    align-items: center;
-    justify-content: flex-end;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
     gap: var(--px-space-12);
-    padding: var(--px-space-12) var(--px-page-gutter) 0;
+    padding: var(--px-space-12) var(--px-page-gutter) var(--px-space-8);
+}
+
+.trash-head__text {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.trash-head__title {
+    margin: 0;
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-16);
+    font-weight: var(--px-font-weight-medium);
+}
+
+.trash-head__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--px-space-8);
+    margin: 0;
+    color: var(--px-color-text-3);
+    font-size: var(--px-font-size-12);
+}
+
+.trash-head__hint {
+    color: var(--px-color-text-2);
+}
+
+.trash-head__error {
+    color: var(--px-color-danger-fg);
 }
 </style>

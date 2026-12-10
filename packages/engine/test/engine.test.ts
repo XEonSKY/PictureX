@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 import { openAppDatabase } from '@picturex/core/db'
 import { createEngine, type Engine } from '../src/index.ts'
+import { createEngineReader } from '../src/engine-read.ts'
 
 let engine: Engine | undefined
 let dataDir: string | undefined
@@ -203,28 +204,67 @@ describe('engine 骨架', () => {
         expect(ok.ok).toBe(true)
     })
 
-    it('相册计数在非资产排序下复用短 TTL 缓存', async () => {
+    it('相册列表与单册摘要的计数一致', async () => {
         const created = await createTempEngine()
-
-        const first = await created.handle(request('/albums'))
-        const second = await created.handle(request('/albums'))
-        expect(first.ok && second.ok).toBe(true)
-        if (first.ok && second.ok) {
-            const a = first.data as { items: { assetCount: number }[] }
-            const b = second.data as { items: { assetCount: number }[] }
-            // 两次翻页结果一致，说明缓存与 SQL 聚合口径相同。
-            expect(b.items.map((item) => item.assetCount)).toEqual(
-                a.items.map((item) => item.assetCount),
-            )
-            expect(a.items.some((item) => item.assetCount > 0)).toBe(true)
+        type Counts = {
+            id: string
+            assetCount: number
+            imageCount: number
+            videoCount: number
         }
+        // 单册摘要没有独立 GET 路由；用同一份数据库建读取器，直接验证列表与摘要口径一致。
+        const summaryDb = openAppDatabase(created.dbPath)
+        const reader = createEngineReader({
+            database: summaryDb,
+            mediaSecret: 'test-secret',
+            logger: { info: () => {}, warn: () => {} },
+        })
+        /**
+         * 逐册对比列表行与单册摘要的三个计数。
+         *
+         * @param items 列表返回的相册行
+         * @returns 无
+         */
+        function expectSameCounts(items: Counts[]): void {
+            expect(items.length).toBeGreaterThan(0)
+            for (const item of items) {
+                const summary = reader.readAlbumSummary(item.id)
+                expect({
+                    assetCount: summary.assetCount,
+                    imageCount: summary.imageCount,
+                    videoCount: summary.videoCount,
+                }).toEqual({
+                    assetCount: item.assetCount,
+                    imageCount: item.imageCount,
+                    videoCount: item.videoCount,
+                })
+            }
+        }
+        try {
+            const first = await created.handle(request('/albums'))
+            const second = await created.handle(request('/albums'))
+            expect(first.ok && second.ok).toBe(true)
+            if (first.ok && second.ok) {
+                const a = first.data as { items: Counts[] }
+                const b = second.data as { items: Counts[] }
+                // 两次翻页结果一致，说明短 TTL 缓存与 SQL 聚合口径相同。
+                expect(b.items.map((item) => item.assetCount)).toEqual(
+                    a.items.map((item) => item.assetCount),
+                )
+                expect(a.items.some((item) => item.assetCount > 0)).toBe(true)
+                expectSameCounts(a.items)
+            }
 
-        // 按资产数排序走 SQL 聚合分支，计数仍需正确。
-        const sorted = await created.handle(request('/albums?sort=assets'))
-        expect(sorted.ok).toBe(true)
-        if (sorted.ok) {
-            const page = sorted.data as { items: { assetCount: number }[] }
-            expect(page.items.some((item) => item.assetCount > 0)).toBe(true)
+            // 按资产数排序走 SQL 聚合分支，计数仍需与单册摘要一致。
+            const sorted = await created.handle(request('/albums?sort=assets'))
+            expect(sorted.ok).toBe(true)
+            if (sorted.ok) {
+                const page = sorted.data as { items: Counts[] }
+                expect(page.items.some((item) => item.assetCount > 0)).toBe(true)
+                expectSameCounts(page.items)
+            }
+        } finally {
+            summaryDb.close()
         }
     })
 

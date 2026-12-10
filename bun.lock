@@ -33,7 +33,7 @@
     },
     "apps/desktop": {
       "name": "@picturex/desktop",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@huggingface/transformers": "^4.3.2",
         "@picturex/contracts": "workspace:*",
@@ -64,7 +64,7 @@
     },
     "apps/web": {
       "name": "@picturex/web",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/core": "workspace:*",
@@ -87,7 +87,7 @@
     },
     "packages/app-shell": {
       "name": "@xeonsky/app-shell",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@vueuse/core": "^15.1.0",
         "@xeonsky/app-ui": "workspace:*",
@@ -101,7 +101,7 @@
     },
     "packages/app-ui": {
       "name": "@xeonsky/app-ui",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@antdv-next/icons": "^1.1.2",
         "antdv-next": "^1.8.5",
@@ -118,7 +118,7 @@
     },
     "packages/contracts": {
       "name": "@picturex/contracts",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "zod": "^4.6.7",
       },
@@ -128,7 +128,7 @@
     },
     "packages/core": {
       "name": "@picturex/core",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/runtime": "workspace:*",
@@ -149,7 +149,7 @@
     },
     "packages/engine": {
       "name": "@picturex/engine",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@huggingface/transformers": "^4.3.2",
         "@picturex/contracts": "workspace:*",
@@ -172,7 +172,7 @@
     },
     "packages/plugin-api": {
       "name": "@picturex/plugin-api",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/core": "workspace:*",
@@ -185,7 +185,7 @@
     },
     "packages/plugin-pixiv": {
       "name": "@picturex/plugin-pixiv",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/core": "workspace:*",
@@ -203,7 +203,7 @@
     },
     "packages/plugin-sdk": {
       "name": "@picturex/plugin-sdk",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/plugin-api": "workspace:*",
@@ -216,7 +216,7 @@
     },
     "packages/plugin-viewer": {
       "name": "@picturex/plugin-viewer",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/renderer": "workspace:*",
@@ -230,7 +230,7 @@
     },
     "packages/renderer": {
       "name": "@picturex/renderer",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "@picturex/plugin-api": "workspace:*",
@@ -248,7 +248,7 @@
     },
     "packages/runtime": {
       "name": "@picturex/runtime",
-      "version": "0.2.0-beta.6",
+      "version": "0.2.0-beta.7",
       "dependencies": {
         "@picturex/contracts": "workspace:*",
         "cordis": "^4.0.0-rc.15",

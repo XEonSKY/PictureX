@@ -39,17 +39,6 @@ CREATE TABLE IF NOT EXISTS albums (
     data_dir TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS asset_lqip (
-    album_id TEXT NOT NULL,
-    asset_seq INTEGER NOT NULL,
-    hash TEXT NOT NULL,
-    color TEXT NOT NULL,
-    width INTEGER NOT NULL,
-    height INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (album_id, asset_seq)
-);
-
 CREATE TABLE IF NOT EXISTS asset_tags (
     album_id TEXT NOT NULL,
     asset_seq INTEGER NOT NULL,
@@ -93,34 +82,6 @@ CREATE TABLE IF NOT EXISTS assets (
     meta_json TEXT NOT NULL DEFAULT '{}',
     legacy_id TEXT,
     PRIMARY KEY (album_id, seq)
-);
-
-CREATE TABLE IF NOT EXISTS conflicts (
-    id TEXT PRIMARY KEY,
-    album_id TEXT NOT NULL,
-    entity TEXT NOT NULL,
-    key TEXT NOT NULL,
-    local_json TEXT,
-    remote_json TEXT,
-    created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS devices (
-    id TEXT PRIMARY KEY,
-    fingerprint TEXT,
-    name TEXT,
-    last_seen_at INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS field_clocks (
-    album_id TEXT NOT NULL,
-    entity TEXT NOT NULL,
-    entity_key TEXT NOT NULL,
-    field TEXT NOT NULL,
-    wall INTEGER NOT NULL,
-    counter INTEGER NOT NULL,
-    device TEXT NOT NULL,
-    PRIMARY KEY (album_id, entity, entity_key, field)
 );
 
 CREATE TABLE IF NOT EXISTS global_tags (
@@ -168,15 +129,6 @@ CREATE TABLE IF NOT EXISTS import_tasks (
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT
-);
-
-CREATE TABLE IF NOT EXISTS sync_outbox (
-    id TEXT PRIMARY KEY,
-    album_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    record_json TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    delivered_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS system_messages (
@@ -235,33 +187,6 @@ CREATE TABLE IF NOT EXISTS tasks (
     current TEXT
 );
 
-CREATE TABLE IF NOT EXISTS thumb_cache (
-    album_id TEXT NOT NULL,
-    asset_seq INTEGER NOT NULL,
-    size INTEGER NOT NULL,
-    pack_id TEXT,
-    offset INTEGER,
-    length INTEGER,
-    crc32 INTEGER,
-    fingerprint TEXT,
-    state TEXT NOT NULL,
-    bytes INTEGER NOT NULL DEFAULT 0,
-    last_access INTEGER NOT NULL DEFAULT 0,
-    updated_at INTEGER NOT NULL,
-    error TEXT,
-    PRIMARY KEY (album_id, asset_seq, size)
-);
-
-CREATE TABLE IF NOT EXISTS tombstones (
-    album_id TEXT NOT NULL,
-    entity TEXT NOT NULL,
-    entity_key TEXT NOT NULL,
-    wall INTEGER NOT NULL,
-    counter INTEGER NOT NULL,
-    device TEXT NOT NULL,
-    PRIMARY KEY (album_id, entity, entity_key)
-);
-
 CREATE INDEX IF NOT EXISTS asset_tags_global_tag_idx ON asset_tags (tag_id);
 
 CREATE INDEX IF NOT EXISTS asset_tags_tag_idx ON asset_tags (album_id, tag_id, asset_seq);
@@ -284,8 +209,6 @@ CREATE INDEX IF NOT EXISTS assets_sort_added_idx ON assets (album_id, deleted_at
 
 CREATE INDEX IF NOT EXISTS assets_sort_taken_idx ON assets (album_id, deleted_at, taken_at DESC, seq DESC);
 
-CREATE INDEX IF NOT EXISTS field_clocks_entity_idx ON field_clocks (album_id, entity);
-
 CREATE INDEX IF NOT EXISTS system_messages_created_idx
     ON system_messages (created_at DESC, id DESC);
 
@@ -300,12 +223,6 @@ CREATE INDEX IF NOT EXISTS tasks_album_idx ON tasks (album_id, created_at);
 
 CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks (status, created_at);
 
-CREATE INDEX IF NOT EXISTS thumb_album_state_idx ON thumb_cache (album_id, state);
-
-CREATE INDEX IF NOT EXISTS thumb_lru_idx ON thumb_cache (last_access);
-
-CREATE INDEX IF NOT EXISTS tombstones_entity_idx ON tombstones (album_id, entity);
-
 CREATE TRIGGER IF NOT EXISTS asset_tags_count_delete AFTER DELETE ON asset_tags
 WHEN EXISTS (
     SELECT 1 FROM assets
@@ -318,6 +235,10 @@ BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS asset_tags_count_insert AFTER INSERT ON asset_tags
+WHEN EXISTS (
+    SELECT 1 FROM assets
+    WHERE album_id = NEW.album_id AND seq = NEW.asset_seq AND deleted_at IS NULL
+)
 BEGIN
     INSERT INTO tag_counts (tag_id, assets, updated_at) VALUES (NEW.tag_id, 1, 0)
     ON CONFLICT(tag_id) DO UPDATE SET assets = assets + 1;
@@ -326,6 +247,10 @@ BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS asset_tags_count_update AFTER UPDATE OF tag_id ON asset_tags
+WHEN EXISTS (
+    SELECT 1 FROM assets
+    WHERE album_id = NEW.album_id AND seq = NEW.asset_seq AND deleted_at IS NULL
+)
 BEGIN
     UPDATE tag_counts SET assets = MAX(0, assets - 1) WHERE tag_id = OLD.tag_id;
     INSERT INTO tag_counts (tag_id, assets, updated_at) VALUES (NEW.tag_id, 1, 0)

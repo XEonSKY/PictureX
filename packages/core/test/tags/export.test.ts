@@ -68,6 +68,25 @@ function errorCode(fn: () => unknown): string {
 }
 
 /**
+ * 写入活动资产行：标签计数只统计库内活动资产，绑定前必须先有资产。
+ *
+ * @param db 数据库
+ * @param seqs 资产序号
+ * @returns 无
+ */
+function insertAssets(db: AppDatabase, seqs: readonly number[]): void {
+    const insert = db.prepare(
+        `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
+            filename, ext, mime, kind, size, width, height, added_at)
+         VALUES (?, ?, ?, '00000001', ?, ?, ?, 'jpg', 'image/jpeg', 'image', 1024, 1600, 1200, 1)`,
+    )
+    for (const seq of seqs) {
+        const hex = seq.toString(16).padStart(8, '0')
+        insert.run(albumId, seq, hex, `00000001-${albumId}-${hex}`, `${hex}.jpg`, `${hex}.jpg`)
+    }
+}
+
+/**
  * 统计资产标签绑定数。
  *
  * @param db 数据库
@@ -98,6 +117,7 @@ describe('标签导出', () => {
             now: 1000,
         })
         createOrGetTag(db, { name: 'city', displayName: '城市', now: 2000 })
+        insertAssets(db, [1, 2])
         for (const seq of [1, 2]) {
             db.prepare(
                 'INSERT INTO asset_tags (album_id, asset_seq, tag_id, created_at) VALUES (?, ?, ?, ?)',

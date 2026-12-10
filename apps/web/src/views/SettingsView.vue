@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
     computed,
+    defineAsyncComponent,
     onActivated,
     onBeforeUnmount,
     onDeactivated,
@@ -12,23 +13,55 @@ import {
 import type { Settings } from '@picturex/contracts'
 import { defaultSettings } from '@picturex/contracts'
 import { PxIcon, PxIconButton, PxPageHeader, PxStatePanel } from '@xeonsky/app-ui'
-import InferenceEnginePanel from '@picturex/renderer/components/InferenceEnginePanel.vue'
-import ModelManager from '@picturex/renderer/components/ModelManager.vue'
-import SystemPanel from '@picturex/renderer/components/SystemPanel.vue'
-import UpdatePanel from '@picturex/renderer/components/UpdatePanel.vue'
-import SettingsAboutPanel from '@picturex/renderer/components/settings/SettingsAboutPanel.vue'
-import SettingsAppearancePanel from '@picturex/renderer/components/settings/SettingsAppearancePanel.vue'
-import SettingsBrowsingPanel from '@picturex/renderer/components/settings/SettingsBrowsingPanel.vue'
+const InferenceEnginePanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/InferenceEnginePanel.vue'),
+)
+const ModelManager = defineAsyncComponent(
+    () => import('@picturex/renderer/components/ModelManager.vue'),
+)
+const SystemPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/SystemPanel.vue'),
+)
+const UpdatePanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/UpdatePanel.vue'),
+)
+const SettingsAboutPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsAboutPanel.vue'),
+)
+const SettingsAppearancePanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsAppearancePanel.vue'),
+)
+const SettingsBrowsingPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsBrowsingPanel.vue'),
+)
 import SettingsCategoryNav from '@picturex/renderer/components/settings/SettingsCategoryNav.vue'
-import SettingsDeveloperPanel from '@picturex/renderer/components/settings/SettingsDeveloperPanel.vue'
-import SettingsDiagnosticsPanel from '@picturex/renderer/components/settings/SettingsDiagnosticsPanel.vue'
-import SettingsIndexPanel from '@picturex/renderer/components/settings/SettingsIndexPanel.vue'
-import SettingsKeybindingsPanel from '@picturex/renderer/components/settings/SettingsKeybindingsPanel.vue'
-import SettingsNetworkPanel from '@picturex/renderer/components/settings/SettingsNetworkPanel.vue'
-import SettingsPluginsPanel from '@picturex/renderer/components/settings/SettingsPluginsPanel.vue'
-import SettingsStoragePanel from '@picturex/renderer/components/settings/SettingsStoragePanel.vue'
-import SettingsViewerPanel from '@picturex/renderer/components/settings/SettingsViewerPanel.vue'
-import SettingsWindowPanel from '@picturex/renderer/components/settings/SettingsWindowPanel.vue'
+const SettingsDeveloperPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsDeveloperPanel.vue'),
+)
+const SettingsDiagnosticsPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsDiagnosticsPanel.vue'),
+)
+const SettingsIndexPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsIndexPanel.vue'),
+)
+const SettingsKeybindingsPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsKeybindingsPanel.vue'),
+)
+const SettingsNetworkPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsNetworkPanel.vue'),
+)
+const SettingsPluginsPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsPluginsPanel.vue'),
+)
+const SettingsStoragePanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsStoragePanel.vue'),
+)
+const SettingsViewerPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsViewerPanel.vue'),
+)
+const SettingsWindowPanel = defineAsyncComponent(
+    () => import('@picturex/renderer/components/settings/SettingsWindowPanel.vue'),
+)
 import { getSettings, getSystemInfo, saveSettings } from '@picturex/renderer/lib/engine'
 import { setLocale, t } from '@picturex/renderer/lib/i18n'
 import { consumePendingSettingsCategory } from '@picturex/renderer/lib/navigation'

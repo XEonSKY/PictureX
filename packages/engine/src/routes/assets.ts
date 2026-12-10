@@ -29,6 +29,7 @@ import { unbindAsset } from '@picturex/core/album/linked'
 import { resolveInsideRoot } from '@picturex/core/utils'
 import { emit } from '@picturex/core/hooks'
 import { type AppDatabase } from '@picturex/core/db'
+import { assertValidAssetFilename } from '../helpers'
 import { searchAlbumSemantics } from '../vector'
 import { findSimilarAssets, resolveSimilarReason } from '../vector/similar'
 import { readThumbForProtocol, resolveThumbForProtocol } from '@picturex/core/media/thumbs/read'
@@ -79,6 +80,8 @@ export interface AssetRouteDeps {
         storageKey: string,
     ) => { base: string; path: string }
     readCachedTotal: (key: string, compute: () => number) => number
+    /** 写操作后清空列表总数缓存，避免 3 秒内仍显示旧总数 */
+    invalidateTotalCache: () => void
     sweepLinkedAlbumsThrottled: () => Promise<void>
     refreshAlbumCounts: (albumId: string, albumRoot: string) => void
     tagAssetsInBatch: (
@@ -147,6 +150,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         videoTranscodeQueue,
         resolveAssetFile,
         readCachedTotal,
+        invalidateTotalCache,
         sweepLinkedAlbumsThrottled,
         refreshAlbumCounts,
         tagAssetsInBatch,
@@ -160,7 +164,8 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     } = deps
 
     router.get(listAssetsRoute, async (ctx) => {
-        if (ctx.query.semantic === 'true' && ctx.query.search) {
+        // 回收站不参与语义检索：向量只覆盖库内活动资产，混在一起会召回已删除的图。
+        if (ctx.query.semantic === 'true' && ctx.query.search && ctx.query.trash !== 'true') {
             const limit = ctx.query.limit
             const semantic = await searchAlbumSemantics({
                 database,
@@ -181,17 +186,34 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                 }
             }
             const placeholders = semantic.hits.map(() => '?').join(', ')
+            // 语义命中只决定候选集合，收藏与标签筛选仍要叠加，否则搜索页会显示不匹配的图。
+            const semanticFilters = [
+                'album_id = ?',
+                'deleted_at IS NULL',
+                `seq IN (${placeholders})`,
+            ]
+            const semanticArgs: (string | number)[] = [
+                ctx.params.albumId,
+                ...semantic.hits.map((hit) => hit.seq),
+            ]
+            if (ctx.query.favorite === 'true') {
+                semanticFilters.push('favorite = 1')
+            }
+            for (const tagId of parseTagIds(ctx.query.tagId, ctx.query.tagIds)) {
+                semanticFilters.push(
+                    `EXISTS (SELECT 1 FROM asset_tags t WHERE t.album_id = assets.album_id
+                        AND t.asset_seq = assets.seq AND t.tag_id = ?)`,
+                )
+                semanticArgs.push(tagId)
+            }
             const rows = database
                 .prepare(
                     `SELECT global_id, album_id, seq, filename, kind, width, height, size,
-                             taken_at, added_at, favorite, 0 AS sort_value
+                             taken_at, added_at, deleted_at, favorite, 0 AS sort_value
                       FROM assets
-                      WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})`,
+                      WHERE ${semanticFilters.join(' AND ')}`,
                 )
-                .all(
-                    ctx.params.albumId,
-                    ...semantic.hits.map((hit) => hit.seq),
-                ) as unknown as AssetRow[]
+                .all(...semanticArgs) as unknown as AssetRow[]
             const bySeq = new Map(rows.map((row) => [row.seq, row]))
             const items = semantic.hits
                 .map((hit) => bySeq.get(hit.seq))
@@ -335,7 +357,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         const where = filters.join(' AND ')
         const sortExpression = 'COALESCE(taken_at, added_at)'
         const columns = `global_id, album_id, seq, filename, kind, width, height, size,
-            taken_at, added_at, favorite, ${sortExpression} AS sort_value`
+            taken_at, added_at, deleted_at, favorite, ${sortExpression} AS sort_value`
         // 排序键必须全库唯一：seq 只在相册内自增，因此用「排序值 → 相册 ID → 序号」三级比较。
         const order = `ORDER BY ${sortExpression} DESC, album_id DESC, seq DESC`
         const sql = cursor
@@ -394,6 +416,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             throw new AppError('NOT_FOUND', '资产不存在')
         }
         syncAlbumAsset(database, ctx.params.albumId, ctx.params.seq)
+        invalidateTotalCache()
         emit('asset.field', {
             albumId: ctx.params.albumId,
             seq: ctx.params.seq,
@@ -419,6 +442,13 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             }
             unbindAsset(database, ctx.params.albumId, ctx.params.seq)
             syncAlbumAsset(database, ctx.params.albumId, ctx.params.seq)
+            invalidateTotalCache()
+            const root = albumRootPathOf(database, ctx.params.albumId)
+            if (root) {
+                refreshAlbumCounts(ctx.params.albumId, root)
+            }
+            // 关联相册同样要广播：其他视图靠事件移除卡片，不能等下一次轮询。
+            emit('asset.deleted', { albumId: ctx.params.albumId, seq: ctx.params.seq })
             return { albumId: ctx.params.albumId, seq: ctx.params.seq }
         }
         const result = await deleteAssets({
@@ -429,6 +459,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         if (result.deleted === 0) {
             throw new AppError('NOT_FOUND', '资产不存在或已在回收站')
         }
+        invalidateTotalCache()
         emit('asset.deleted', { albumId: ctx.params.albumId, seq: ctx.params.seq })
         return { albumId: ctx.params.albumId, seq: ctx.params.seq }
     })
@@ -442,6 +473,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         if (result.restored === 0) {
             throw new AppError('NOT_FOUND', '回收站中没有该资产')
         }
+        invalidateTotalCache()
         const row = getAssetRow(database, ctx.params.albumId, ctx.params.seq)
         if (!row) {
             throw new AppError('NOT_FOUND', '资产不存在')
@@ -451,12 +483,17 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     })
 
     router.delete(purgeTrashRoute, async (ctx) => {
-        return purgeAlbumTrash({
+        const result = await purgeAlbumTrash({
             database,
             albumId: ctx.params.albumId,
             seqs: ctx.body.seqs,
             dataDir: options.dataDir,
         })
+        if (result.removed > 0) {
+            invalidateTotalCache()
+            emit('asset.purged', { albumId: ctx.params.albumId, seqs: result.seqs })
+        }
+        return result
     })
 
     router.get(getAssetInfoRoute, async (ctx) => {
@@ -767,8 +804,8 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         const row = database
             .prepare(
                 `SELECT assets.storage_key AS storage_key, assets.kind AS kind,
-                        assets.sha256 AS sha256, albums.root_path AS root_path,
-                        albums.kind AS album_kind
+                        assets.sha256 AS sha256, assets.size AS size,
+                        albums.root_path AS root_path, albums.kind AS album_kind
                  FROM assets JOIN albums ON albums.id = assets.album_id
                  WHERE assets.album_id = ? AND assets.seq = ? AND assets.deleted_at IS NULL`,
             )
@@ -777,6 +814,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                   storage_key: string
                   kind: string
                   sha256: string | null
+                  size: number
                   root_path: string
                   album_kind: string
               }
@@ -795,7 +833,9 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                 assetSeq: seq,
                 size,
                 data,
-                fingerprint: row.sha256 ?? `${String(size)}-${String(Date.now())}`,
+                // 指纹只表达内容版本：没有 sha256 时用「存储键 + 大小」，
+                // 不能用生成时刻，否则同一张图每次生成都会写入不同版本。
+                fingerprint: row.sha256 ?? `${row.storage_key}:${String(row.size)}`,
             })
             return readThumbForProtocol(database, cacheRoot, albumId, seq, size)
         } catch {
@@ -851,10 +891,8 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
 
     router.patch(renameAssetRoute, (ctx) => {
         const filename = ctx.body.filename
-        // 只改库中文件名，不允许携带路径分隔符或 NUL，避免渲染层拼路径时越界。
-        if (filename.includes('/') || filename.includes('\\') || filename.includes('\u0000')) {
-            throw new AppError('BAD_REQUEST', '文件名不能包含路径分隔符')
-        }
+        // 单条与批量重命名共用同一套字符约束，避免两条入口对控制字符的判定不一致。
+        assertValidAssetFilename(filename)
         const updated = database
             .prepare(
                 `UPDATE assets SET filename = ?
@@ -912,6 +950,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         if (root) {
             refreshAlbumCounts(targetAlbumId, root)
         }
+        invalidateTotalCache()
         return toAssetSummary(mediaSecret, row)
     })
 
@@ -943,6 +982,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     })
 
     router.post(batchAssetsRoute, async (ctx) => {
+        invalidateTotalCache()
         if (ctx.body.action === 'tag') {
             if (!ctx.body.mode) {
                 throw new AppError('BAD_REQUEST', '批量标签需要指定写入方式')
@@ -967,13 +1007,15 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             return { affected }
         }
         if (ctx.body.action === 'delete') {
-            // 批量删除同样把媒体移入回收站，整批只取一次写入锁。
+            // 批量删除同样把媒体移入回收站，整批只取一次写入锁；
+            // 关联相册在底层按解绑处理，源文件不会被移动或删除。
             const deleted = await deleteAssets({
                 database,
                 albumId: ctx.params.albumId,
                 seqs: ctx.body.seqs,
             })
-            for (const seq of ctx.body.seqs) {
+            // 只广播实际命中的序号：请求里可能夹带已删除或不存在的资产。
+            for (const seq of deleted.seqs) {
                 emit('asset.deleted', { albumId: ctx.params.albumId, seq })
             }
             return { affected: deleted.deleted }
@@ -984,22 +1026,33 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                 albumId: ctx.params.albumId,
                 seqs: ctx.body.seqs,
             })
-            for (const seq of ctx.body.seqs) {
+            for (const seq of restored.seqs) {
                 emit('asset.restored', { albumId: ctx.params.albumId, seq })
             }
             return { affected: restored.restored }
         }
         const placeholders = ctx.body.seqs.map(() => '?').join(', ')
+        const aliveRows = database
+            .prepare(
+                `SELECT seq FROM assets
+                 WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})`,
+            )
+            .all(ctx.params.albumId, ...ctx.body.seqs) as { seq: number }[]
+        const aliveSeqs = aliveRows.map((row) => row.seq)
+        if (aliveSeqs.length === 0) {
+            return { affected: 0 }
+        }
+        const alivePlaceholders = aliveSeqs.map(() => '?').join(', ')
         const favorite = ctx.body.action === 'favorite' ? 1 : 0
         const result = database
             .prepare(
                 `UPDATE assets SET favorite = ?
-                 WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})`,
+                 WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${alivePlaceholders})`,
             )
-            .run(favorite, ctx.params.albumId, ...ctx.body.seqs)
-        syncAlbumAssets(database, ctx.params.albumId, ctx.body.seqs)
+            .run(favorite, ctx.params.albumId, ...aliveSeqs)
+        syncAlbumAssets(database, ctx.params.albumId, aliveSeqs)
         if (ctx.body.action === 'favorite' || ctx.body.action === 'unfavorite') {
-            for (const seq of ctx.body.seqs) {
+            for (const seq of aliveSeqs) {
                 emit('asset.field', {
                     albumId: ctx.params.albumId,
                     seq,
@@ -1018,6 +1071,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     router.put(setAssetTagsRoute, (ctx) => {
         const items = applyAssetTags(database, ctx.params.albumId, ctx.params.seq, ctx.body.names)
         syncAlbumTags(database, ctx.params.albumId)
+        invalidateTotalCache()
         return { items }
     })
 }

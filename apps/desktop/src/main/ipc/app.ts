@@ -204,7 +204,7 @@ export function registerAppIpc(context: MainIpcContext): void {
         if (!parsed.success) {
             throw new Error('扩展设置非法')
         }
-        applyStandaloneViewerAssociation(parsed.data.standaloneViewer)
+        applyStandaloneViewerAssociation(parsed.data.standaloneViewer, context.log)
     })
 
     ipcMain.handle(windowIpcChannels.appOpenDataDir, async (event) => {

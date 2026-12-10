@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AppError } from '@picturex/contracts'
 import sharp from 'sharp'
-import { createAlbumPackage } from '@picturex/core/album'
+import { closeAllAlbumDatabases, createAlbumPackage } from '@picturex/core/album'
 import { openPixivDatabase as openAppDatabase, type AppDatabase } from '../test-db.ts'
 import type { PixivIllustDetail } from '../../src/backend/client.ts'
 import { downloadPixivWorks } from '../../src/backend/download.ts'
@@ -16,6 +16,8 @@ let workDir: string | undefined
 let database: AppDatabase | undefined
 
 afterEach(() => {
+    // 相册索引库使用缓存连接：测试目录删除前必须关闭，否则 Windows 上报 EBUSY。
+    closeAllAlbumDatabases()
     database?.close()
     database = undefined
     if (workDir) {

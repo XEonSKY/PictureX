@@ -160,6 +160,7 @@ export const pixivMessages: Record<AppLocale, Record<string, string>> = {
         'pixiv.syncResult': '已关联 {linked}，未找到 {missing}，失败 {failed}',
         'pixiv.syncResultCache': '{cache} 个用本地缓存，{fetched} 个新拉取',
         'pixiv.syncPartial': '因上游限流或连续失败提前结束，再次同步会从断点继续',
+        'pixiv.syncProcessed': '本轮已处理 {done} / {total}',
         'pixiv.syncNeedLogin': '请先登录 Pixiv',
         'pixiv.author.assets': '资产 {count}',
         'pixiv.author.back': '返回作品库',
@@ -556,6 +557,7 @@ export const pixivMessages: Record<AppLocale, Record<string, string>> = {
         'pixiv.syncing': 'Syncing',
         'pixiv.syncResult': 'Linked {linked}, missing {missing}, failed {failed}',
         'pixiv.syncResultCache': '{cache} from local cache, {fetched} newly fetched',
+        'pixiv.syncProcessed': 'Processed {done} / {total} this run',
         'pixiv.syncPartial':
             'Stopped early due to rate limiting or repeated failures; run sync again to continue',
         'pixiv.syncNeedLogin': 'Sign in to Pixiv first',

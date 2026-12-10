@@ -143,6 +143,7 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
                 running: countOf('running'),
                 paused: countOf('paused'),
                 completed: countOf('completed'),
+                partial: countOf('partial'),
                 failed: countOf('failed'),
                 cancelled: countOf('cancelled'),
                 interrupted: countOf('interrupted'),

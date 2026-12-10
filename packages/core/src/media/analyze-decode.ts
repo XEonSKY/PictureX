@@ -1,5 +1,4 @@
-import sharp from 'sharp'
-import { averageHashFromRaw } from './image'
+import { averageHashFromRaw, loadSharp } from './image'
 
 /** 小尺寸缩略图档位的长边。 */
 const smallThumbnailSize = 64
@@ -18,7 +17,8 @@ const averageHashSampleSize = 8
  * @returns 64 档 WebP 字节
  * @throws {Error} sharp 解码或编码失败时抛出
  */
-export function renderSmallThumbnail(thumbnail: Buffer, quality: number): Promise<Buffer> {
+export async function renderSmallThumbnail(thumbnail: Buffer, quality: number): Promise<Buffer> {
+    const sharp = await loadSharp()
     return sharp(thumbnail)
         .resize(smallThumbnailSize, smallThumbnailSize, {
             fit: 'inside',
@@ -39,6 +39,7 @@ export function renderSmallThumbnail(thumbnail: Buffer, quality: number): Promis
  * @throws {Error} sharp 解码失败时抛出
  */
 export async function computeThumbnailAverageHash(thumbnail: Buffer): Promise<string> {
+    const sharp = await loadSharp()
     const raw = await sharp(thumbnail)
         .greyscale()
         .resize(averageHashSampleSize, averageHashSampleSize, { fit: 'fill' })

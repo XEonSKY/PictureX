@@ -1327,9 +1327,6 @@ export const updateSettingsRoute = defineRoute({
     response: settingsSchema,
 })
 
-/** 首批路由表。 */
-export const routes = [healthRoute, listAlbumsRoute, listAssetsRoute, getSettingsRoute] as const
-
 /** 任务列表路由。 */
 export const listTasksRoute = defineRoute({
     method: 'GET',

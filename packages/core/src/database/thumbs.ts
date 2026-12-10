@@ -1,17 +1,8 @@
-import {
-    existsSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    renameSync,
-    rmSync,
-    unlinkSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import type { AppDatabase } from './app-db'
-import { thumbPackPath, thumbSizes } from '../media/thumbs/paths'
 
 /** 全局缩略图库文件名。 */
 const THUMBS_DB_NAME = 'thumbs.db'
@@ -61,107 +52,6 @@ export function thumbsDbPath(cacheRootOrDataDir: string): string {
     const dataDir =
         basename(cacheRootOrDataDir) === 'cache' ? dirname(cacheRootOrDataDir) : cacheRootOrDataDir
     return join(dataDir, THUMBS_DB_NAME)
-}
-
-/**
- * 把旧 `app.db.thumb_cache` 与旧 pack 文件收进全局缩略图库。
- *
- * pack 只是换目录，内容不变，索引里的 offset/length/crc32 继续有效。
- *
- * @param database 应用数据库
- * @param target 新库连接
- * @param dataDir 数据根
- * @returns 无
- */
-function migrateLegacyThumbCache(
-    database: AppDatabase,
-    target: DatabaseSync,
-    dataDir: string,
-): void {
-    const marker = target
-        .prepare("SELECT value FROM meta WHERE key = 'thumb_cache_migrated'")
-        .get() as { value: string } | undefined
-    if (marker !== undefined) {
-        return
-    }
-    const exists = database
-        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'thumb_cache'")
-        .get()
-    if (exists === undefined) {
-        target
-            .prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)')
-            .run('thumb_cache_migrated', '1')
-        return
-    }
-    const rows = database
-        .prepare(
-            `SELECT album_id, asset_seq, size, pack_id, offset, length, crc32, fingerprint,
-                    state, bytes, last_access, updated_at, error
-             FROM thumb_cache`,
-        )
-        .all() as unknown as {
-        album_id: string
-        asset_seq: number
-        size: number
-        pack_id: string | null
-        offset: number | null
-        length: number | null
-        crc32: number | null
-        fingerprint: string | null
-        state: string
-        bytes: number
-        last_access: number
-        updated_at: number
-        error: string | null
-    }[]
-    const insert = target.prepare(
-        `INSERT OR IGNORE INTO thumb_index (album_id, asset_seq, size, pack_id, offset, length,
-            crc32, fingerprint, state, bytes, last_access, updated_at, error)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    target.exec('BEGIN IMMEDIATE')
-    try {
-        for (const row of rows) {
-            insert.run(
-                row.album_id,
-                row.asset_seq,
-                row.size,
-                row.pack_id,
-                row.offset,
-                row.length,
-                row.crc32,
-                row.fingerprint,
-                row.state,
-                row.bytes,
-                row.last_access,
-                row.updated_at,
-                row.error,
-            )
-        }
-        // 先搬 pack，再写迁移标记：标记一旦落库，索引就会指向新路径，
-        // 搬包失败时回滚整个事务，下次启动重试，不会留下指向空文件的索引。
-        for (const size of thumbSizes) {
-            const source = join(dataDir, 'cache', 'thumbs', `pack-${String(size)}.pack`)
-            if (!existsSync(source)) {
-                continue
-            }
-            const destination = thumbPackPath(dataDir, size)
-            mkdirSync(dirname(destination), { recursive: true })
-            if (existsSync(destination)) {
-                unlinkSync(destination)
-            }
-            renameSync(source, destination)
-        }
-        target
-            .prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)')
-            .run('thumb_cache_migrated', '1')
-        target.exec('COMMIT')
-    } catch (error) {
-        target.exec('ROLLBACK')
-        throw error
-    }
-    // 旧表保留但不再读写：删除它会改变基线结构指纹，留在库里只是空壳。
-    database.prepare('DELETE FROM thumb_cache').run()
 }
 
 /** 缩略图编码版本键。 */
@@ -233,7 +123,6 @@ export function ensureThumbsAttached(database: AppDatabase): void {
         bootstrap.exec('PRAGMA journal_mode = DELETE')
         bootstrap.exec('PRAGMA synchronous = NORMAL')
         bootstrap.exec(thumbSchemaSql)
-        migrateLegacyThumbCache(database, bootstrap, dataDir)
         purgeStaleThumbFormat(bootstrap, dataDir)
     } finally {
         bootstrap.close()

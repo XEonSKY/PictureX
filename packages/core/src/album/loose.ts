@@ -7,6 +7,7 @@ import type { AppDatabase } from '@picturex/core/db'
 import { generateAlbumId } from '@picturex/core/id'
 import { createAlbumData } from './manifest'
 import { linkSingleFile, linkedStorageKey, unbindAsset } from './linked'
+import { coreLogger } from '../utils/logger'
 
 /**
  * 散装媒体逻辑相册。
@@ -277,9 +278,9 @@ export function populateLooseThumb(options: {
                 result: analysis,
             })
         } catch (error) {
-            console.warn(
-                `[loose] 缩略图补全失败：${error instanceof Error ? error.message : String(error)}`,
-            )
+            coreLogger.warn('Loose asset thumbnail backfill failed', {
+                message: error instanceof Error ? error.message : String(error),
+            })
         }
     })()
 }

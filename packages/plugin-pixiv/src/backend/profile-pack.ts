@@ -8,7 +8,7 @@ import {
     thumbPackMagic,
     type ThumbEntry,
 } from '@picturex/core/media/thumbs/pack'
-import sharp from 'sharp'
+import { loadSharp } from '@picturex/core/media/image'
 import { pixivDataDir, pixivProfileDir } from './paths'
 
 /** Pixiv 资料图片种类：作者头像与标签/作者封面。 */
@@ -781,6 +781,7 @@ export async function encodeProfileImage(
     kind: ProfileImageKind,
     input: Buffer,
 ): Promise<EncodedProfileImage> {
+    const sharp = await loadSharp()
     const pipeline = sharp(input, { animated: false }).rotate()
     const resized =
         kind === 'thumb'

@@ -34,7 +34,7 @@ function createDatabase(): AppDatabase {
  * @param seqs 资产序号
  * @returns 无
  */
-function insertAssets(db: AppDatabase, seqs: readonly number[]): void {
+function insertAssets(db: AppDatabase, seqs: readonly number[], album = albumId): void {
     const insert = db.prepare(
         `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
             filename, ext, mime, kind, size, width, height, added_at)
@@ -42,7 +42,7 @@ function insertAssets(db: AppDatabase, seqs: readonly number[]): void {
     )
     for (const seq of seqs) {
         const hex = seq.toString(16).padStart(8, '0')
-        insert.run(albumId, seq, hex, `00000001-${albumId}-${hex}`, `${hex}.jpg`, `${hex}.jpg`)
+        insert.run(album, seq, hex, `00000001-${album}-${hex}`, `${hex}.jpg`, `${hex}.jpg`)
     }
 }
 
@@ -93,6 +93,7 @@ describe('统一标签', () => {
 
     it('合并标签迁移关联并删除源标签', () => {
         const db = createDatabase()
+        insertAssets(db, [1, 2])
         const source = createOrGetTag(db, { albumId, name: 'scenery' })
         const target = createOrGetTag(db, { albumId, name: 'landscape' })
         attachTag(db, albumId, 1, source.id)
@@ -116,6 +117,8 @@ describe('统一标签', () => {
     it('跨相册同名标签共用一个全局标签', () => {
         const db = createDatabase()
         const other = 'ffeeddccbbaa'
+        insertAssets(db, [1])
+        insertAssets(db, [7], other)
         const first = createOrGetTag(db, { albumId, name: 'travel' })
         const second = createOrGetTag(db, { albumId: other, name: 'Travel' })
 

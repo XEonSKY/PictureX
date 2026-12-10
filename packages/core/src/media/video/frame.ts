@@ -4,7 +4,7 @@ import { existsSync, statSync } from 'node:fs'
 import { mkdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AppError } from '@picturex/contracts'
-import { resolveFfmpegPath } from '../image'
+import { resolveFfmpegPath } from '../ffmpeg'
 
 /** 抽帧缓存目录（位于数据目录 cache 下，可被 pxfile 签名协议读取）。 */
 const FRAME_CACHE_DIR = 'video-frame'

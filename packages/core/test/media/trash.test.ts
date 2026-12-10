@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AppError } from '@picturex/contracts'
-import { createAlbumPackage, type AlbumPackage } from '../../src/album/index.ts'
+import { closeAlbumDatabase, createAlbumPackage, type AlbumPackage } from '../../src/album/index.ts'
 import { openAppDatabase, type AppDatabase } from '../../src/database/index.ts'
 import { formatSeq } from '../../src/id/index.ts'
 import {
@@ -94,10 +94,6 @@ function addAsset(
         `INSERT INTO thumbs.thumb_index (album_id, asset_seq, size, state, updated_at)
          VALUES (?, ?, 256, 'ready', 1)`,
     ).run(albumId, seq)
-    db.prepare(
-        `INSERT INTO asset_lqip (album_id, asset_seq, hash, color, width, height, updated_at)
-         VALUES (?, ?, 'h', '#fff', 1, 1, 1)`,
-    ).run(albumId, seq)
     return key
 }
 
@@ -125,7 +121,7 @@ describe('回收站移动', () => {
         const trashPath = join(albumTrashDir(album.dataDir), albumTrashFileName(1, key))
 
         const deleted = await deleteAssets({ database: db, albumId: album.manifest.id, seqs: [1] })
-        expect(deleted).toEqual({ deleted: 1, moved: 1 })
+        expect(deleted).toEqual({ deleted: 1, moved: 1, seqs: [1] })
         expect(existsSync(mediaPath)).toBe(false)
         expect(existsSync(trashPath)).toBe(true)
         const row = db
@@ -138,7 +134,7 @@ describe('回收站移动', () => {
             albumId: album.manifest.id,
             seqs: [1],
         })
-        expect(restored).toEqual({ restored: 1, moved: 1 })
+        expect(restored).toEqual({ restored: 1, moved: 1, seqs: [1] })
         expect(existsSync(mediaPath)).toBe(true)
         expect(existsSync(trashPath)).toBe(false)
         expect(
@@ -162,9 +158,15 @@ describe('回收站移动', () => {
             albumId: album.manifest.id,
             seqs: [1],
         })
-        expect(restored).toEqual({ restored: 1, moved: 1 })
+        expect(restored).toEqual({ restored: 1, moved: 1, seqs: [1] })
         expect(existsSync(mediaPath)).toBe(true)
         expect(existsSync(join(album.mediaRootPath, key.replace('.jpg', '_1.jpg')))).toBe(true)
+        // 文件改到了带后缀的位置，记录里的存储键必须跟着走，否则缩略图与导出全部指错文件。
+        const row = db
+            .prepare('SELECT storage_key, filename FROM assets WHERE album_id = ? AND seq = 1')
+            .get(album.manifest.id) as { storage_key: string; filename: string }
+        expect(row.storage_key).toBe(key.replace('.jpg', '_1.jpg'))
+        expect(row.filename).toBe(key.replace('.jpg', '_1.jpg').split('/').pop())
     })
 
     it('彻底删除单个回收站条目时清理文件与关联行', async () => {
@@ -183,7 +185,56 @@ describe('回收站移动', () => {
         expect(existsSync(trashPath)).toBe(false)
         expect(countRows(db, 'asset_tags', album.manifest.id, 1)).toBe(0)
         expect(countRows(db, 'thumbs.thumb_index', album.manifest.id, 1)).toBe(0)
-        expect(countRows(db, 'asset_lqip', album.manifest.id, 1)).toBe(0)
+    })
+})
+
+describe('关联相册回收站', () => {
+    it('批量删除只解绑登记，清空回收站不动用户源文件', async () => {
+        workDir = mkdtempSync(join(tmpdir(), 'picturex-trash-linked-'))
+        const mediaRoot = join(workDir, 'media')
+        mkdirSync(mediaRoot, { recursive: true })
+        const db = openAppDatabase(join(workDir, 'app.db'))
+        database = db
+        const albumId = 'a1b2c3d4e5f6'
+        const dataDir = join(workDir, 'data', 'link', albumId)
+        mkdirSync(dataDir, { recursive: true })
+        db.prepare(
+            `INSERT INTO albums (id, root_path, name, format_version, kind, data_dir)
+             VALUES (?, ?, '关联', 0, 'linked', ?)`,
+        ).run(albumId, mediaRoot, dataDir)
+        const keys = ['aaaa1111.jpg', 'bbbb2222.jpg']
+        keys.forEach((key, index) => {
+            writeFileSync(join(mediaRoot, key), `linked-${String(index)}`)
+            const seq = index + 1
+            const hex = formatSeq(seq)
+            db.prepare(
+                `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
+                    filename, ext, mime, kind, size, added_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'jpg', 'image/jpeg', 'image', 6, 1)`,
+            ).run(albumId, seq, hex, deviceId, `${deviceId}-${albumId}-${hex}`, key, key)
+        })
+
+        const deleted = await deleteAssets({ database: db, albumId, seqs: [1, 2] })
+        expect(deleted.deleted).toBe(2)
+        // 关联相册不做软删除：记录直接解绑，源文件一个字节都不能动。
+        expect(
+            (
+                db
+                    .prepare('SELECT COUNT(*) AS total FROM assets WHERE album_id = ?')
+                    .get(albumId) as { total: number }
+            ).total,
+        ).toBe(0)
+        for (const key of keys) {
+            expect(existsSync(join(mediaRoot, key))).toBe(true)
+        }
+
+        const purged = await purgeAlbumTrash({ database: db, albumId })
+        expect(purged).toEqual({ removed: 0, reclaimedBytes: 0, seqs: [] })
+        for (const key of keys) {
+            expect(existsSync(join(mediaRoot, key))).toBe(true)
+        }
+        // 同步相册库时会缓存长连接；测试目录要在用例结束前显式关闭，否则 Windows 上删不掉文件。
+        closeAlbumDatabase(dataDir)
     })
 })
 
@@ -197,7 +248,7 @@ describe('回收站物理清理', () => {
 
         const result = await purgeAlbumTrash({ database: db, albumId: album.manifest.id })
 
-        expect(result).toEqual({ removed: 1, reclaimedBytes: 0 })
+        expect(result).toEqual({ removed: 1, reclaimedBytes: 0, seqs: [2] })
         expect(existsSync(keptPath)).toBe(true)
         expect(existsSync(purgedPath)).toBe(false)
         const albums = album.manifest.id
@@ -211,7 +262,7 @@ describe('回收站物理清理', () => {
                 .prepare('SELECT COUNT(*) AS total FROM assets WHERE album_id = ? AND seq = 1')
                 .get(albums),
         ).toEqual({ total: 1 })
-        for (const table of ['asset_tags', 'thumbs.thumb_index', 'asset_lqip']) {
+        for (const table of ['asset_tags', 'thumbs.thumb_index']) {
             expect(countRows(db, table, albums, 2)).toBe(0)
             expect(countRows(db, table, albums, 1)).toBe(1)
         }
@@ -252,7 +303,7 @@ describe('回收站物理清理', () => {
             seqs: [2],
         })
 
-        expect(result).toEqual({ removed: 1, reclaimedBytes: 0 })
+        expect(result).toEqual({ removed: 1, reclaimedBytes: 0, seqs: [2] })
         expect(existsSync(join(album.mediaRootPath, otherKey))).toBe(true)
         expect(
             db
@@ -269,7 +320,7 @@ describe('回收站物理清理', () => {
 
         const result = await purgeAlbumTrash({ database: db, albumId: album.manifest.id })
 
-        expect(result).toEqual({ removed: 1, reclaimedBytes: 0 })
+        expect(result).toEqual({ removed: 1, reclaimedBytes: 0, seqs: [4] })
         expect(existsSync(escaped)).toBe(true)
         expect(
             db

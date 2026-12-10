@@ -18,7 +18,8 @@ class RetryableError extends AppError {
      * @param rateLimited 是否由限流触发
      */
     constructor(message: string, retryAfterMs = 0, rateLimited = false) {
-        super('UNAVAILABLE', message)
+        // 限流单独成码：路由层可映射成 429，界面能显示「稍后重试」而不是「引擎不可用」。
+        super(rateLimited ? 'RATE_LIMITED' : 'UNAVAILABLE', message)
         this.retryAfterMs = retryAfterMs
         this.rateLimited = rateLimited
     }
@@ -31,7 +32,10 @@ class RetryableError extends AppError {
  * @returns 限流错误时为 true
  */
 export function isPixivRateLimitError(error: unknown): boolean {
-    return error instanceof RetryableError && error.rateLimited
+    if (error instanceof RetryableError) {
+        return error.rateLimited
+    }
+    return error instanceof AppError && error.code === 'RATE_LIMITED'
 }
 
 /**
@@ -63,6 +67,15 @@ const MAX_ADAPTIVE_INTERVAL_MS = 8_000
 
 /** 单次限流冷却上限：上游给再长也不把任务卡死。 */
 const MAX_RATE_LIMIT_WAIT_MS = 10 * 60_000
+
+/**
+ * 单次请求内允许等待的冷却时间。
+ *
+ * 联网路由由前端在 30 秒级超时；在请求里睡满 10 分钟只会让调用方先超时、
+ * 引擎却还挂着，用户重试还会叠加请求。超过这个上限就立刻按「限流」失败，
+ * 由任务中心预约下一次同步。
+ */
+const MAX_INLINE_COOLDOWN_WAIT_MS = 10_000
 
 /**
  * 读取当前限流冷却剩余时间。
@@ -625,6 +638,34 @@ export class PixivClient {
     }
 
     /**
+     * 可被 AbortSignal 中断的等待。
+     *
+     * @param ms 等待毫秒
+     * @param signal 取消信号
+     * @returns 无
+     * @throws {Error} 信号中断时抛出 AbortError
+     */
+    private waitAbortable(ms: number, signal?: AbortSignal | null): Promise<void> {
+        if (!signal) {
+            return this.sleep(ms)
+        }
+        if (signal.aborted) {
+            return Promise.reject(new DOMException('已取消', 'AbortError'))
+        }
+        return new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => {
+                signal.removeEventListener('abort', onAbort)
+                resolve()
+            }, ms)
+            const onAbort = (): void => {
+                clearTimeout(timer)
+                reject(new DOMException('已取消', 'AbortError'))
+            }
+            signal.addEventListener('abort', onAbort, { once: true })
+        })
+    }
+
+    /**
      * 构造请求头，包含官方客户端标识与 Bearer 令牌。
      *
      * @returns 请求头
@@ -649,12 +690,22 @@ export class PixivClient {
         const intervalWait = this.minIntervalMs - (now - this.lastRequestAt)
         const cooldownWait = Math.max(0, rateLimitUntil - Date.now())
         const adaptiveWait = adaptiveIntervalMs - (now - this.lastRequestAt)
+        if (cooldownWait > MAX_INLINE_COOLDOWN_WAIT_MS) {
+            // 冷却还没结束就快速失败：等待留给任务中心，别把当前请求拖到调用方超时。
+            const seconds = Math.ceil(cooldownWait / 1000)
+            throw new RetryableError(
+                `Pixiv 接口限流冷却中，请 ${String(seconds)} 秒后重试`,
+                0,
+                true,
+            )
+        }
         const wait = Math.min(
             MAX_RATE_LIMIT_WAIT_MS,
             Math.max(intervalWait, cooldownWait, adaptiveWait),
         )
         if (wait > 0) {
-            await this.sleep(wait)
+            // 等待也要能被取消：否则前端超时/用户取消后，请求仍占着连接睡觉。
+            await this.waitAbortable(wait, init.signal)
         }
         this.lastRequestAt = this.now()
         const fetchImpl = this.fetchImpl ?? this.fetchFactory()
@@ -740,7 +791,8 @@ export class PixivClient {
                 }
             }
             if (response.status === 401 || response.status === 403) {
-                throw new AppError('UNAVAILABLE', 'Pixiv 登录已失效')
+                // 认证失效是终态：必须让上层直接失败并提示重新登录，不能计入熔断计数。
+                throw new AppError('UNAUTHORIZED', 'Pixiv 登录已失效，请重新登录')
             }
             if (response.status === 404) {
                 // 这条 404 覆盖作品、作者与图片等多类端点，文案不能只写作品。

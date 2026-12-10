@@ -3,6 +3,7 @@ import { dirname } from 'node:path'
 import type { AppDatabase } from '../../database'
 import { thumbsPrepare } from '../../database/thumbs'
 import { clearThumbNegativeCache } from './negative-cache'
+import { invalidateThumbPackHealth } from './integrity'
 import { appendThumb, readThumb, type ThumbEntry } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
 
@@ -49,6 +50,8 @@ export interface ThumbRow {
 export function putThumb(options: PutThumbOptions): ThumbRow {
     // 新缩略图落盘后必须让此前的「确认缺失」结论失效，否则同一屏会继续 404。
     clearThumbNegativeCache()
+    // pack 大小已变化，健康缓存里的 revision 立刻过期。
+    invalidateThumbPackHealth(options.cacheRoot, options.size)
     const path = thumbPackPath(options.cacheRoot, options.size)
     mkdirSync(dirname(path), { recursive: true })
     const packId = `pack-${String(options.size)}.pack`

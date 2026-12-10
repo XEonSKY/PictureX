@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { APP_EVENTS, appEventDetail, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+    computed,
+    defineAsyncComponent,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    ref,
+    shallowRef,
+    watch,
+} from 'vue'
 import type { Component } from 'vue'
 import type { EngineConnectionState, OpenFileRequest, Settings } from '@picturex/contracts'
 import { defaultSettings } from '@picturex/contracts'
@@ -11,10 +20,12 @@ import DebugLockOverlay from '@picturex/renderer/components/DebugLockOverlay.vue
 import PxTitleBar from '@picturex/renderer/components/PxTitleBar.vue'
 import DashboardView from './views/DashboardView.vue'
 import HomeView from './views/HomeView.vue'
-import LicenseView from './views/LicenseView.vue'
-import MessagesView from './views/MessagesView.vue'
-import SettingsView from './views/SettingsView.vue'
-import TasksView from './views/TasksView.vue'
+// 非首屏页面按需加载：任务、消息、许可证与设置都不是打开应用的第一站，
+// 静态导入会让它们的代码与词条进入首屏包。
+const LicenseView = defineAsyncComponent(() => import('./views/LicenseView.vue'))
+const MessagesView = defineAsyncComponent(() => import('./views/MessagesView.vue'))
+const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
+const TasksView = defineAsyncComponent(() => import('./views/TasksView.vue'))
 import { getSettings } from '@picturex/renderer/lib/engine'
 import { ensureGlobalTags } from '@picturex/renderer/lib/global-tags'
 import {
@@ -200,7 +211,28 @@ function scheduleIndicatorRefresh(): void {
     indicatorDebounce = window.setTimeout(() => {
         indicatorDebounce = undefined
         refreshIndicators()
+        // 任务状态变化后重新评估轮询间隔：开始跑任务就切到短间隔，跑完自动退避。
+        scheduleIndicatorTick()
     }, 400)
+}
+
+/**
+ * 安排下一次指标轮询。
+ *
+ * 有进行中的任务时短间隔刷新，空闲时退避到两分钟：事件驱动之外再兜一层，
+ * 但不再让空闲窗口每 30 秒拉一次任务列表。
+ *
+ * @returns 无
+ */
+function scheduleIndicatorTick(): void {
+    if (indicatorTimer !== undefined) {
+        window.clearTimeout(indicatorTimer)
+    }
+    const delay = activeTasks.value.length > 0 ? 10_000 : 120_000
+    indicatorTimer = window.setTimeout(() => {
+        refreshIndicators()
+        scheduleIndicatorTick()
+    }, delay)
 }
 
 /** Compact breakpoint query; updates only when crossing the breakpoint. */
@@ -795,6 +827,16 @@ onMounted(() => {
     window.addEventListener(APP_EVENTS.debugLock, onDebugLock)
     window.addEventListener(APP_EVENTS.albumOpen, onAlbumOpen)
     unsubscribeEngineEvents = window.picturex.engine.onEvent((event) => {
+        if (event.type === 'library.changed') {
+            // 图库写操作来自任意窗口/查看器：这里统一失效跨页汇总，并通知当前视图重读。
+            invalidateResource('dashboard.summary')
+            invalidateResource('home.albums.firstPage')
+            dispatchAppEvent(APP_EVENTS.libraryChanged, {
+                kind: event.kind,
+                albumId: event.albumId,
+            })
+            return
+        }
         if (event.type !== 'task.status' && event.type !== 'task.progress') {
             return
         }
@@ -820,7 +862,7 @@ onMounted(() => {
         scheduleIndicatorRefresh()
     })
     refreshIndicators()
-    indicatorTimer = window.setInterval(refreshIndicators, 30_000)
+    scheduleIndicatorTick()
 })
 
 /**
@@ -875,7 +917,7 @@ onBeforeUnmount(() => {
     visualsToken += 1
     hideVisualsCurtain()
     if (indicatorTimer !== undefined) {
-        window.clearInterval(indicatorTimer)
+        window.clearTimeout(indicatorTimer)
         indicatorTimer = undefined
     }
     if (indicatorDebounce !== undefined) {

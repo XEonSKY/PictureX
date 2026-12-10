@@ -81,15 +81,6 @@ CREATE TABLE IF NOT EXISTS asset_tags (
     PRIMARY KEY (asset_seq, tag_id)
 );
 
-CREATE TABLE IF NOT EXISTS lqip (
-    asset_seq INTEGER PRIMARY KEY,
-    hash TEXT NOT NULL,
-    color TEXT NOT NULL,
-    width INTEGER NOT NULL,
-    height INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
 CREATE INDEX IF NOT EXISTS assets_added_idx ON assets (added_at DESC);
 CREATE INDEX IF NOT EXISTS asset_tags_tag_idx ON asset_tags (tag_id);
 `
@@ -360,12 +351,34 @@ export function syncAlbumMeta(database: AppDatabase, albumId: string): void {
         .prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM assets WHERE album_id = ?')
         .get(albumId) as { seq: number }
     const db = openAlbumDatabase(dataDir)
-    putMeta(db, 'album_id', albumId)
-    putMeta(db, 'name', row.name)
-    putMeta(db, 'revision', String(row.revision))
-    putMeta(db, 'max_asset_seq', String(max.seq))
-    putMeta(db, 'counts', JSON.stringify(counts))
-    putMeta(db, 'updated_at', String(Date.now()))
+    // 只有内容真的变化才写：启动期为几十个相册重写相同的 meta 是纯 IO 浪费。
+    const desired = new Map<string, string>([
+        ['album_id', albumId],
+        ['name', row.name],
+        ['revision', String(row.revision)],
+        ['max_asset_seq', String(max.seq)],
+        ['counts', JSON.stringify(counts)],
+    ])
+    const existing = new Map(
+        (
+            db
+                .prepare(
+                    `SELECT key, value FROM meta
+                     WHERE key IN ('album_id', 'name', 'revision', 'max_asset_seq', 'counts')`,
+                )
+                .all() as { key: string; value: string }[]
+        ).map((item) => [item.key, item.value]),
+    )
+    let changed = false
+    for (const [key, value] of desired) {
+        if (existing.get(key) !== value) {
+            putMeta(db, key, value)
+            changed = true
+        }
+    }
+    if (changed) {
+        putMeta(db, 'updated_at', String(Date.now()))
+    }
 }
 
 /**
@@ -395,7 +408,6 @@ function writeAlbumAsset(
         .get(albumId, seq) as AssetRow | undefined
     if (!asset) {
         db.prepare('DELETE FROM assets WHERE seq = ?').run(seq)
-        db.prepare('DELETE FROM lqip WHERE asset_seq = ?').run(seq)
         return
     }
     db.prepare(
@@ -425,24 +437,10 @@ function writeAlbumAsset(
         asset.favorite,
         asset.meta_json,
     )
-    const lqip = database
-        .prepare(
-            'SELECT hash, color, width, height, updated_at FROM asset_lqip WHERE album_id = ? AND asset_seq = ?',
-        )
-        .get(albumId, seq) as
-        | { hash: string; color: string; width: number; height: number; updated_at: number }
-        | undefined
-    if (lqip) {
-        db.prepare(
-            'INSERT OR REPLACE INTO lqip (asset_seq, hash, color, width, height, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-        ).run(seq, lqip.hash, lqip.color, lqip.width, lqip.height, lqip.updated_at)
-    } else {
-        db.prepare('DELETE FROM lqip WHERE asset_seq = ?').run(seq)
-    }
 }
 
 /**
- * 同步单条资产（含 LQIP）；资产不存在时从相册库删除。
+ * 同步单条资产；资产不存在时从相册库删除。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
@@ -596,16 +594,6 @@ export function importAlbumDatabase(database: AppDatabase, albumId: string): num
         tag_id: string
         created_at: number
     }[]
-    const lqips = db
-        .prepare('SELECT asset_seq, hash, color, width, height, updated_at FROM lqip')
-        .all() as {
-        asset_seq: number
-        hash: string
-        color: string
-        width: number
-        height: number
-        updated_at: number
-    }[]
     database.transaction((): void => {
         const insertAsset = database.prepare(
             `INSERT OR REPLACE INTO assets (album_id, seq, seq_hex, origin_device, global_id,
@@ -663,21 +651,6 @@ export function importAlbumDatabase(database: AppDatabase, albumId: string): num
         )
         for (const link of links) {
             insertLink.run(albumId, link.asset_seq, link.tag_id, link.created_at)
-        }
-        const insertLqip = database.prepare(
-            `INSERT OR REPLACE INTO asset_lqip (album_id, asset_seq, hash, color, width, height, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        for (const row of lqips) {
-            insertLqip.run(
-                albumId,
-                row.asset_seq,
-                row.hash,
-                row.color,
-                row.width,
-                row.height,
-                row.updated_at,
-            )
         }
     })
     return assets.length

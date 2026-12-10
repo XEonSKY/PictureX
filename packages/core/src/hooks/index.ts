@@ -1,4 +1,5 @@
 import type { AppDatabase } from '../database/app-db'
+import { coreLogger } from '../utils/logger'
 
 /** 资产写入完成事件。 */
 export interface AssetWrittenEvent {
@@ -60,6 +61,14 @@ export interface AssetRestoredEvent {
     readonly seq: number
 }
 
+/** 资产被彻底清理事件。 */
+export interface AssetPurgedEvent {
+    /** 相册 ID */
+    readonly albumId: string
+    /** 已物理删除的资产序号 */
+    readonly seqs: readonly number[]
+}
+
 /** 资产标签关联变更事件。 */
 export interface AssetTagEvent {
     /** 相册 ID */
@@ -82,6 +91,8 @@ export interface CoreHookMap {
     'asset.deleted': AssetDeletedEvent
     /** 资产从回收站恢复 */
     'asset.restored': AssetRestoredEvent
+    /** 资产被彻底清理 */
+    'asset.purged': AssetPurgedEvent
     /** 资产标签关联变更 */
     'asset.tag': AssetTagEvent
     /** 相册解除关联 */
@@ -130,7 +141,7 @@ export function emit<K extends keyof CoreHookMap>(event: K, payload: CoreHookMap
         try {
             ;(listener as Listener<K>)(payload)
         } catch (error) {
-            console.error(`[core] 事件处理失败：${String(event)}`, error)
+            coreLogger.error('Core event listener failed', { event: String(event), error })
         }
     }
 }

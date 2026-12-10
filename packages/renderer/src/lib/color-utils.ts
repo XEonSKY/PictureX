@@ -1,3 +1,4 @@
+import { clamp as clampNumber } from 'es-toolkit'
 /**
  * 查看器编辑器的颜色工具：十六进制与 HSV 互转、预设色板与渐变片段。
  *
@@ -14,12 +15,18 @@ export interface HsvColor {
     v: number
 }
 
-/** 把数值夹紧到区间，非有限数按下界处理。 */
+/**
+ * 把数值夹紧到区间，非有限数按下界处理。
+ *
+ * 委托 es-toolkit 实现，只补上 NaN/Infinity 的兜底，避免非法输入产出 `#NaNNaNNaN`。
+ *
+ * @param value 原始数值
+ * @param min 下界
+ * @param max 上界
+ * @returns 夹紧后的数值
+ */
 function clamp(value: number, min: number, max: number): number {
-    if (!Number.isFinite(value)) {
-        return min
-    }
-    return Math.min(max, Math.max(min, value))
+    return Number.isFinite(value) ? clampNumber(value, min, max) : min
 }
 
 /** 保留两位小数，避免浮点噪声进入样式字符串。 */

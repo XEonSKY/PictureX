@@ -8,6 +8,9 @@ export type TaskGroupKey = 'active' | 'completed' | 'failed'
 /** 「进行中」包含的任务状态。 */
 export const activeStatuses: readonly TaskStatus[] = ['pending', 'running', 'paused']
 
+/** 「已完成」分组包含的终态：部分完成与已完成同属该分组。 */
+export const completedGroupStatuses: readonly TaskTerminalStatus[] = ['completed', 'partial']
+
 /** 异常结束（失败 / 取消 / 中断）的终态集合。 */
 export const abnormalStatuses: readonly TaskTerminalStatus[] = [
     'failed',
@@ -35,7 +38,8 @@ export function groupOf(status: TaskStatus): TaskGroupKey {
     if (isActiveStatus(status)) {
         return 'active'
     }
-    return status === 'completed' ? 'completed' : 'failed'
+    // 部分完成不是失败：归到「已完成」分组，但状态标签会明确写出「部分完成」。
+    return status === 'completed' || status === 'partial' ? 'completed' : 'failed'
 }
 
 /**
@@ -95,6 +99,7 @@ const taskErrorKeys: Record<string, string> = {
     INDEX_FAILED: 'tasks.error.indexFailed',
     INDEX_MODEL_MISSING: 'tasks.error.indexModelMissing',
     IMPORT_FAILED: 'tasks.error.importFailed',
+    PIXIV_AUTH_REQUIRED: 'tasks.error.pixivAuth',
 }
 
 /**
@@ -140,7 +145,17 @@ export function taskResultText(task: TaskSummary): string | null {
             failed: typeof record.failed === 'number' ? record.failed : 0,
             skipped: typeof record.skipped === 'number' ? record.skipped : 0,
         })
-        return record.truncated === true ? `${base} · ${t('tasks.result.truncated')}` : base
+        if (record.truncated !== true) {
+            return base
+        }
+        // 熔断收尾要说明原因，否则用户只看到「提前结束」无法判断是限流还是网络故障。
+        const reason =
+            record.truncatedReason === 'rate-limit'
+                ? t('tasks.result.truncatedRateLimit')
+                : record.truncatedReason === 'consecutive-failures'
+                  ? t('tasks.result.truncatedFailures')
+                  : t('tasks.result.truncated')
+        return `${base} · ${reason}`
     }
     return null
 }

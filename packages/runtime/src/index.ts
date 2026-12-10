@@ -24,6 +24,8 @@ export {
 } from './config/store'
 export type { ConfigChangeListener, ConfigFileContent, ConfigStoreOptions } from './config/store'
 export { createPluginHost } from './plugin/host'
+export { runtimeLogger, setRuntimeLogger } from './logger'
+export type { RuntimeLogger } from './logger'
 export type { PluginDefinition, PluginHost, PluginHostOptions } from './plugin/host'
 export type { Component, Context, Fiber } from 'cordis'
 export {

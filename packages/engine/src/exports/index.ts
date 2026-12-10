@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
-import { extname, join, resolve, sep } from 'node:path'
-import sharp from 'sharp'
+import { extname, join, resolve } from 'node:path'
 import type { ExportFormat } from '@picturex/contracts'
 import type { AppDatabase } from '@picturex/core/db'
 import { formatSeq } from '@picturex/core/id'
+import { loadSharp } from '@picturex/core/media/image'
 import { isLocalFileReady } from '@picturex/core/media/local-file'
+import { isPathInside } from '@picturex/core/utils'
 
 /** 转码格式到文件扩展名的映射。 */
 const formatExtension: Record<Exclude<ExportFormat, 'original'>, string> = {
@@ -64,17 +65,6 @@ interface AssetRow {
  */
 async function resolveMediaRoot(root: string): Promise<string> {
     return resolve(root)
-}
-
-/**
- * 判断候选路径是否仍位于根目录内。
- *
- * @param root 根目录绝对路径
- * @param candidate 候选绝对路径
- * @returns 是否在根目录内
- */
-function isWithin(root: string, candidate: string): boolean {
-    return candidate === root || candidate.startsWith(`${root}${sep}`)
 }
 
 /**
@@ -187,7 +177,7 @@ export async function exportAssets(options: ExportAssetsOptions): Promise<Export
         const seqHex = row.seq_hex || formatSeq(row.seq)
         const ext = (row.ext || extname(row.storage_key).slice(1)).replace(/^\./, '')
         const source = resolve(mediaRoot, row.storage_key)
-        if (!isWithin(mediaRoot, source)) {
+        if (!isPathInside(mediaRoot, source)) {
             failed += 1
             continue
         }
@@ -209,6 +199,8 @@ export async function exportAssets(options: ExportAssetsOptions): Promise<Export
                     options.targetDir,
                     exportFileName(row, seqHex, ext, format),
                 )
+                // 只有真正需要转码时才加载 sharp：保留原文件的导出不需要原生编解码。
+                const sharp = await loadSharp()
                 const pipeline = sharp(source)
                 if (format === 'jpeg') {
                     await pipeline.jpeg({ quality: 92 }).toFile(target)

@@ -1,23 +1,25 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
 import { buildPath, getAssetThumbnailRoute } from '@picturex/contracts'
-import type { AssetSummary, KeybindingActionId } from '@picturex/contracts'
+import type { AssetSummary } from '@picturex/contracts'
 import { tagAlbumAssets } from '../../lib/api/ai'
 import { warmThumbnails } from '../../lib/engine'
 import { t } from '../../lib/i18n'
 import { usePreferences } from '../../lib/preferences'
 import { matchedViewerPanels } from '../../lib/plugin-registry'
 import { pickThumbUrl, useDevicePixelRatio } from '../../lib/thumbnail-lod'
-import type { CropRotation } from '../../lib/crop-geometry'
 import { clampKeybindingStepPx } from '../../lib/keybinding-step'
-import { matchesBinding } from '../../lib/keybindings'
 import { nextHotzonePan } from '../../lib/hotzone-step'
 import { viewerPanLimit, VIEWER_ZOOM_FACTOR } from '../../lib/viewer-zoom'
 import { useViewerSurface } from '../../lib/viewer/surface'
-import { compareNeighborIndex, type ViewerCompareMode } from '../../lib/viewer/compare'
 import { useWindowFullscreen } from '../../lib/viewer/fullscreen'
-import { mapToImagePixel, type PixelProbeSample } from '../../lib/viewer/pixel-probe'
-import { naturalHeightOf, naturalWidthOf } from '../../lib/viewer/media-size'
+import { useViewerCompare } from '../../lib/viewer/use-viewer-compare'
+import { useViewerPanels } from '../../lib/viewer/use-viewer-panels'
+import { useViewerKeyboard } from '../../lib/viewer/use-viewer-keyboard'
+import { useViewerSlideshow } from '../../lib/viewer/use-viewer-slideshow'
+import { useViewerEdit } from '../../lib/viewer/use-viewer-edit'
+import { useViewerPixelProbe } from '../../lib/viewer/use-pixel-probe'
+import { naturalWidthOf } from '../../lib/viewer/media-size'
 import { PxDialog, PxInput } from '@xeonsky/app-ui'
 import PxContextMenu from '../PxContextMenu.vue'
 import ViewerInfoPanel from '../ViewerInfoPanel.vue'
@@ -36,7 +38,7 @@ import SaveConfirmDialog from '../viewer/SaveConfirmDialog.vue'
 import EditExitDialog from '../viewer/EditExitDialog.vue'
 import VideoPlayer from '../VideoPlayer.vue'
 import ViewerWindowControls from '../ViewerWindowControls.vue'
-import { copyAssetToAlbum, getAssetInfo, rewriteAsset } from '../../lib/api/assets'
+import { getAssetInfo } from '../../lib/api/assets'
 import { useEditorFrame } from '../../lib/use-editor-frame'
 import { createRequest, requestData } from '../../lib/api/core'
 import { describeIpcError } from '../../lib/ipc-error'
@@ -108,127 +110,166 @@ const matchedPanels = computed(() => {
     })
 })
 
+/** 详情、标签与相似共用同一抽屉位，开合状态由 viewer 组合式统一管理。 */
+const {
+    infoOpen,
+    tagOpen,
+    similarOpen,
+    infoPreferredPage,
+    panelOpen,
+    closePanels,
+    toggleInfo,
+    toggleTags,
+    toggleFirstPanel,
+} = useViewerPanels({
+    trash: computed(() => props.trash === true),
+    matchedPanels,
+})
+
 const isVideo = computed(() => current.value?.kind === 'video')
 /** 覆盖项不属于当前列表，翻页在回到列表位置前不可用。 */
 const hasPrev = computed(() => pinnedAsset.value === null && props.index > 0)
 const hasNext = computed(() => pinnedAsset.value === null && props.index < props.items.length - 1)
 
-const infoOpen = ref(false)
-const tagOpen = ref(false)
-const similarOpen = ref(false)
-/** 图片编辑对话框开关；编辑不自动保存，确认后才进入「覆盖 / 另存」选择。 */
-const editorOpen = ref(false)
-/** 编辑期间临时切回查看模式：编辑状态保留，只隐藏编辑层。 */
-const editorSuspended = ref(false)
-/** 编辑器实例：工具条「保存」与面板里的保存共用同一条路径。 */
-const editorRef = ref<{ save: () => Promise<void> } | null>(null)
-/** 编辑器里是否有未保存改动。 */
-const editorDirty = ref(false)
-/** 查看模式下用来替换原图的编辑预览（编辑器生成）。 */
-const editorPreview = ref<string | null>(null)
-/** 已导出编辑结果的预览地址（blob URL）。 */
-const editedPreview = ref<string | null>(null)
-/** 未保存编辑时的退出 / 切换确认。 */
-const exitPrompt = ref<{ action: 'exit' | 'close' | 'index'; index?: number } | null>(null)
-/** 保存成功后要继续执行的导航。 */
-const pendingNavigation = ref<{ action: 'close' } | { action: 'index'; index: number } | null>(null)
-/** 真正处于编辑交互：编辑已打开且没有临时切回查看模式。 */
-const editing = computed(() => editorOpen.value && !editorSuspended.value)
-/** 编辑结果；有值时「另存为」用它而不是原文件。 */
-const editedBlob = ref<Blob | null>(null)
-/** 编辑结果的像素尺寸，用于提示与文件名。 */
-const editedSize = ref<{ width: number; height: number } | null>(null)
-/** 另存为对话框开关。 */
-const saveAsOpen = ref(false)
-/** 编辑保存方式面板开关：编辑结果先在这里选覆盖或另存。 */
-const saveConfirmOpen = ref(false)
-/** 正在写盘，按钮转圈并禁止重复提交。 */
-const savingEdit = ref(false)
+/** 幻灯片：固定 5 秒一张，手动翻页后重置节奏。 */
+const {
+    playing: slideshow,
+    toggle: toggleSlideshow,
+    restart: restartSlideshow,
+} = useViewerSlideshow({ hasNext, step })
+
 const imageLoaded = ref(false)
 const { sync: syncFullscreen, toggle: toggleFullscreen } = useWindowFullscreen()
 
-/** A/B 对比时临时显示的相邻资产；按住 \ 期间有效。 */
-const compareAsset = ref<AssetSummary | null>(null)
+/**
+ * 当前真正显示的媒体地址。
+ *
+ * 只在切换资产时更新：父级刷新列表会给同一资产签发新的地址串，
+ * 直接绑到 <img> 上会让图片反复重新解码、闪白。
+ */
+const displayUrl = ref<string | null>(null)
 
-/** 对比图的地址：与前景同样优先预览图，其次原图与缩略图。 */
-const compareUrl = computed<string | null>(() => {
-    const asset = compareAsset.value
-    return asset ? (asset.previewUrl ?? asset.originalUrl ?? asset.thumbUrl ?? null) : null
-})
-
-/** 对比模式：关闭、并排、叠加。 */
-const compareMode = ref<ViewerCompareMode>('off')
-
-/** 叠加对比时第二张的不透明度（0–100）。 */
-const compareOpacity = ref(50)
+/** 编辑器实例：工具条「保存」与面板里的保存共用同一条路径。 */
+const editorRef = ref<{ save: () => Promise<void> } | null>(null)
 
 /**
- * 对比模式的第二张。
+ * 编辑会话与保存：未保存守卫、覆盖/另存/存入相册都在组合式内。
  *
- * 只在队列相邻项里找图片：相似结果的覆盖项不属于列表，不参与对比；
- * 视频没有可比对的静止画面，同样不提供入口。
+ * 组件只保留模板 ref 与导航/提示回调；打开编辑器、导出结果与保存进度
+ * 通过这里的状态驱动模板。
  */
-const compareTarget = computed<AssetSummary | null>(() => {
-    if (pinnedAsset.value !== null || isVideo.value) {
-        return null
-    }
-    const index = compareNeighborIndex(
-        props.index,
-        props.items.length,
-        (candidate) => props.items[candidate]?.kind === 'image',
-    )
-    return index === null ? null : (props.items[index] ?? null)
+const {
+    editorOpen,
+    editorSuspended,
+    exitPrompt,
+    editedBlob,
+    editedSize,
+    saveAsOpen,
+    saveConfirmOpen,
+    savingEdit,
+    editing,
+    editorRotation,
+    imageSource,
+    openEditor,
+    saveCurrent,
+    onEditorExit,
+    onEditorDirty,
+    onEditorPreview,
+    onEditorExport,
+    toggleEditorSuspended,
+    requestNavigate,
+    requestClose,
+    openSaveAs,
+    closeSaveConfirm,
+    saveEditAs,
+    cancelSaveAs,
+    overwriteEdit,
+    saveOverwrite,
+    saveToPath,
+    saveToAlbum,
+    promptBack,
+    promptDiscard,
+    promptSave,
+} = useViewerEdit({
+    current,
+    trash: computed(() => props.trash === true),
+    rotation: () => rotation.value,
+    editorRef,
+    itemCount: () => props.items.length,
+    displayUrl,
+    closePanels,
+    closeViewer: () => emit('close'),
+    goToIndex: (index) => emit('update:index', index),
+    showNotice,
+    showImage,
+    saveBytes: (request) => api.app.saveBytes(request),
+    saveMediaAs: (request) => api.app.saveMediaAs(request),
 })
 
-/** 对比图的展示地址：与前景同样优先预览图，其次原图与缩略图。 */
-const compareTargetUrl = computed<string | null>(() => {
-    const asset = compareTarget.value
-    return asset ? (asset.previewUrl ?? asset.originalUrl ?? asset.thumbUrl ?? null) : null
+/**
+ * 切换资产：有未保存编辑时由组合式弹出确认。
+ *
+ * @param index 目标下标
+ * @returns 无
+ */
+function navigateTo(index: number): void {
+    requestNavigate(index)
+}
+
+/**
+ * 退出查看器：有未保存编辑时由组合式弹出确认。
+ *
+ * @returns 无
+ */
+function requestViewerClose(): void {
+    requestClose()
+}
+
+/**
+ * 切换动图播放与暂停；非动图或环境不支持时播放器自己忽略。
+ *
+ * @returns 无
+ */
+function toggleAnimation(): void {
+    playerEl.value?.togglePlayback()
+}
+
+/**
+ * 在 1x 与 2x 之间切换动图倍速。
+ *
+ * @returns 无
+ */
+function cycleAnimationSpeed(): void {
+    playerEl.value?.cycleSpeed()
+}
+
+/**
+ * A/B 对比：按住反斜杠临时查看相邻图，工具栏可切并排与叠加。
+ *
+ * 对比对象只从相邻项推断；列表位置、视频、编辑态与相似覆盖项
+ * 由组合式内部统一把关，任一项失效都会自动退出对比。
+ */
+const {
+    compareAsset,
+    compareUrl,
+    mode: compareMode,
+    opacity: compareOpacity,
+    targetUrl: compareTargetUrl,
+    available: compareAvailable,
+    sideBySide: sideCompare,
+    overlay: overlayCompare,
+    setMode: setCompareMode,
+    setOpacity: setCompareOpacity,
+} = useViewerCompare({
+    items: toRef(props, 'items'),
+    index: toRef(props, 'index'),
+    pinned: pinnedAsset,
+    isVideo,
+    editing,
 })
-
-/** 当前是否真的能进入对比：有相邻图片且不在编辑态。 */
-const compareAvailable = computed(
-    () => compareTargetUrl.value !== null && !editing.value && !isVideo.value,
-)
-
-/** 并排对比的渲染条件。 */
-const sideCompare = computed(() => compareMode.value === 'side-by-side' && compareAvailable.value)
-
-/** 叠加对比的渲染条件。 */
-const overlayCompare = computed(() => compareMode.value === 'overlay' && compareAvailable.value)
 
 /** 键位帮助浮层。 */
 const helpOpen = ref(false)
-
-/**
- * 切换对比模式。
- *
- * @param mode 目标模式
- * @returns 无
- */
-function setCompareMode(mode: ViewerCompareMode): void {
-    if (mode !== 'off' && !compareAvailable.value) {
-        return
-    }
-    compareMode.value = mode
-}
-
-/**
- * 调整叠加不透明度并夹在 0–100。
- *
- * @param value 滑杆数值
- * @returns 无
- */
-function setCompareOpacity(value: number): void {
-    compareOpacity.value = Math.min(100, Math.max(0, Math.round(value)))
-}
-
-// 对比对象消失（翻到末项、切到视频、进入编辑）时自动退出对比，避免停在半屏空画。
-watch(compareAvailable, (available) => {
-    if (!available && compareMode.value !== 'off') {
-        compareMode.value = 'off'
-    }
-})
 
 /** 跳序号弹窗。 */
 const jumpOpen = ref(false)
@@ -252,14 +293,6 @@ function confirmJump(): void {
 /** 右键菜单状态；打开时屏蔽舞台上的边缘翻页。 */
 const contextMenu = ref<{ x: number; y: number } | null>(null)
 
-/**
- * 当前真正显示的媒体地址。
- *
- * 只在切换资产时更新：父级刷新列表会给同一资产签发新的地址串，
- * 直接绑到 <img> 上会让图片反复重新解码、闪白。
- */
-const displayUrl = ref<string | null>(null)
-
 /** 换图令牌：解码较慢的旧请求返回时直接丢弃，不会把画面拉回上一张。 */
 let displayToken = 0
 
@@ -268,14 +301,6 @@ const notice = ref<{ text: string; ok: boolean } | null>(null)
 let noticeTimer: ReturnType<typeof setTimeout> | null = null
 
 const zoomPercent = computed(() => Math.round(scale.value * 100))
-
-/** 面板同一抽屉位互斥展示，详情、标签、相似三选一；插件扩展页在详情抽屉内。 */
-const panelOpen = computed(() => infoOpen.value || tagOpen.value || similarOpen.value)
-
-/** 进入编辑时的朝向：与查看器当前旋转保持一致，切换时不跳。 */
-const editorRotation = computed<CropRotation>(
-    () => (((rotation.value % 360) + 360) % 360) as CropRotation,
-)
 
 /** 抽屉的无障碍名称，随当前展示的面板切换。 */
 const panelLabel = computed(() => {
@@ -392,6 +417,7 @@ const {
     onPointerDown: pointerDownSurface,
     dispose: disposeSurface,
 } = surface
+
 /** 视频播放器实例：视频就绪后由它接管方向键等快捷键。 */
 const videoPlayer = ref<{ handleKey: (event: KeyboardEvent) => boolean } | null>(null)
 /** 热区叠加层实例：窗口级键盘事件转交它处理按住与连发。 */
@@ -535,657 +561,23 @@ function onZoomPercent(percent: number): void {
     setScale(percent / 100)
 }
 
-/**
- * 把 Blob 转成 data URL，交给引擎解码后写盘。
- *
- * @param blob 图片内容
- * @returns data URL
- */
-function blobToDataUrl(blob: Blob): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onerror = () => reject(new Error(t('common.error')))
-        reader.onload = () => {
-            resolve(typeof reader.result === 'string' ? reader.result : '')
-        }
-        reader.readAsDataURL(blob)
-    })
-}
-
-/**
- * 进入编辑模式：查看器就地切换成编辑器，不再另开对话框。
- *
- * 编辑时收起侧边抽屉与提示，画布与底部面板接管舞台。
- *
- * @returns 无
- */
-function openEditor(): void {
-    const asset = current.value
-    if (props.trash || !asset || isVideo.value || !(asset.previewUrl ?? asset.originalUrl)) {
-        return
-    }
-    // 已经有一次编辑会话（临时切回查看）时直接回到编辑，笔迹与图层都还在。
-    if (editorOpen.value) {
-        editorSuspended.value = false
-        return
-    }
-    closePanels()
-    editedBlob.value = null
-    editedSize.value = null
-    saveConfirmOpen.value = false
-    saveAsOpen.value = false
-    editorSuspended.value = false
-    editorOpen.value = true
-}
-
-/**
- * 收起编辑会话：编辑器卸载，预览与未保存标记一并清掉。
- *
- * @returns 无
- */
-function closeEditorSession(): void {
-    editorOpen.value = false
-    editorSuspended.value = false
-    editorDirty.value = false
-    editorPreview.value = null
-}
-
-/**
- * 设置已导出编辑结果的预览地址；旧的 blob URL 及时释放。
- *
- * @param url 预览地址，null 表示清空
- * @returns 无
- */
-function setEditedPreview(url: string | null): void {
-    const previous = editedPreview.value
-    if (previous !== null && previous.startsWith('blob:') && previous !== url) {
-        URL.revokeObjectURL(previous)
-    }
-    editedPreview.value = url
-}
-
-/**
- * 放弃这次编辑：收起会话、清掉导出结果与预览，画面回到原图。
- *
- * @returns 无
- */
-function discardEdit(): void {
-    closeEditorSession()
-    editedBlob.value = null
-    editedSize.value = null
-    setEditedPreview(null)
-}
-
-/**
- * 编辑器的「退出编辑」：有改动先问要放弃还是保存，没有改动就直接收起。
- *
- * @returns 无
- */
-function onEditorExit(): void {
-    if (!editorOpen.value) {
-        return
-    }
-    if (editorDirty.value) {
-        exitPrompt.value = { action: 'exit' }
-        return
-    }
-    discardEdit()
-}
-
-/**
- * 与编辑模式内的保存完全同一条路径：编辑器渲染并抛出 export。
- *
- * @returns 无
- */
-async function requestEditorSave(): Promise<void> {
-    await editorRef.value?.save()
-}
-
-/**
- * 工具条「保存」：有未保存编辑时走编辑器同款保存，否则按原文件另存为。
- *
- * @returns 无
- */
-function saveCurrent(): void {
-    if (editorOpen.value && editorDirty.value) {
-        void requestEditorSave()
-        return
-    }
-    openSaveAs()
-}
-
-/**
- * 记录编辑器的可见性改动。
- *
- * @param value 是否有未保存改动
- * @returns 无
- */
-function onEditorDirty(value: boolean): void {
-    editorDirty.value = value
-}
-
-/**
- * 记录编辑器给出的查看模式预览。
- *
- * @param url 预览 data URL
- * @returns 无
- */
-function onEditorPreview(url: string): void {
-    editorPreview.value = url
-}
-
-/** 查看模式下显示的地址：编辑结果 > 编辑器实时预览 > 原图。 */
-const imageSource = computed(() => editedPreview.value ?? editorPreview.value ?? displayUrl.value)
-
-/**
- * 切换资产前的守卫：有未保存编辑时先问，避免直接跳走丢内容。
- *
- * @param index 目标下标
- * @returns 无
- */
-function navigateTo(index: number): void {
-    if (index < 0 || index >= props.items.length) {
-        return
-    }
-    if (editorOpen.value && editorDirty.value) {
-        exitPrompt.value = { action: 'index', index }
-        return
-    }
-    emit('update:index', index)
-}
-
-/**
- * 退出查看器前的守卫：有未保存编辑时先问。
- *
- * @returns 无
- */
-function requestViewerClose(): void {
-    if (editorOpen.value && editorDirty.value) {
-        exitPrompt.value = { action: 'close' }
-        return
-    }
-    emit('close')
-}
-
-/**
- * 切换动图播放与暂停；非动图或环境不支持时播放器自己忽略。
- *
- * @returns 无
- */
-function toggleAnimation(): void {
-    playerEl.value?.togglePlayback()
-}
-
-/**
- * 在 1x 与 2x 之间切换动图倍速。
- *
- * @returns 无
- */
-function cycleAnimationSpeed(): void {
-    playerEl.value?.cycleSpeed()
-}
-
-/**
- * 确认弹窗选择「返回」：继续编辑。
- *
- * @returns 无
- */
-function promptBack(): void {
-    exitPrompt.value = null
-}
-
-/**
- * 确认弹窗选择「放弃」：丢弃编辑，然后继续原来的切换 / 退出。
- *
- * @returns 无
- */
-function promptDiscard(): void {
-    const prompt = exitPrompt.value
-    exitPrompt.value = null
-    discardEdit()
-    if (!prompt) {
-        return
-    }
-    if (prompt.action === 'close') {
-        emit('close')
-        return
-    }
-    if (prompt.action === 'index') {
-        emit('update:index', prompt.index ?? 0)
-    }
-}
-
-/**
- * 确认弹窗选择「保存」：走编辑器同款保存，保存成功后继续原来的切换 / 退出。
- *
- * @returns 无
- */
-async function promptSave(): Promise<void> {
-    const prompt = exitPrompt.value
-    exitPrompt.value = null
-    if (prompt && prompt.action !== 'exit') {
-        pendingNavigation.value =
-            prompt.action === 'close'
-                ? { action: 'close' }
-                : { action: 'index', index: prompt.index ?? 0 }
-    }
-    await requestEditorSave()
-}
-
-/**
- * 在编辑与查看模式之间切换；笔迹、图层与帧全部保留。
- *
- * @returns 无
- */
-function toggleEditorSuspended(): void {
-    if (!editorOpen.value) {
-        return
-    }
-    editorSuspended.value = !editorSuspended.value
-}
-
-/**
- * 收起编辑器并进入「覆盖 / 另存」选择。
- *
- * @param payload 编辑器导出的图片内容
- * @returns 无
- */
-function onEditorExport(payload: {
-    blob: Blob
-    width: number
-    height: number
-    format: 'png' | 'jpeg' | 'webp' | 'gif'
-}): void {
-    editedBlob.value = payload.blob
-    editedSize.value = { width: payload.width, height: payload.height }
-    // 会话收起后画面仍然显示编辑结果，直到保存完成或放弃。
-    setEditedPreview(URL.createObjectURL(payload.blob))
-    closeEditorSession()
-    saveConfirmOpen.value = true
-}
-
-/** 打开「另存为」，不经过编辑时直接保存原文件。 */
-function openSaveAs(): void {
-    if (props.trash || !current.value) {
-        return
-    }
-    editedBlob.value = null
-    editedSize.value = null
-    saveConfirmOpen.value = false
-    saveAsOpen.value = true
-}
-
-/** 另存为对话框关闭时清掉编辑结果，避免下次误用。 */
-function closeSaveAs(): void {
-    saveAsOpen.value = false
-    saveConfirmOpen.value = false
-    editedBlob.value = null
-    editedSize.value = null
-}
-
-/**
- * 保存成功：收起两个对话框、清掉预览，并执行挂起的导航。
- *
- * @returns 无
- */
-function finishSaved(): void {
-    closeSaveAs()
-    setEditedPreview(null)
-    runPendingNavigation()
-}
-
-/**
- * 放弃保存：清掉编辑结果与预览，取消挂起的导航。
- *
- * @returns 无
- */
-function abandonSave(): void {
-    closeSaveAs()
-    setEditedPreview(null)
-    pendingNavigation.value = null
-}
-
-/**
- * 执行保存成功后挂起的关闭或翻页。
- *
- * @returns 无
- */
-function runPendingNavigation(): void {
-    const navigation = pendingNavigation.value
-    pendingNavigation.value = null
-    if (!navigation) {
-        return
-    }
-    if (navigation.action === 'close') {
-        emit('close')
-        return
-    }
-    emit('update:index', navigation.index)
-}
-
-/**
- * 关闭保存方式面板并丢弃编辑结果；写入中不响应，避免半途清空。
- *
- * @returns 无
- */
-function closeSaveConfirm(): void {
-    if (savingEdit.value) {
-        return
-    }
-    abandonSave()
-}
-
-/**
- * 从保存面板进入另存为：与工具栏的另存为完全一致。
- *
- * @returns 无
- */
-function saveEditAs(): void {
-    saveConfirmOpen.value = false
-    saveAsOpen.value = true
-}
-
-/**
- * 取消另存为：还有编辑结果时回到保存方式面板，避免放弃编辑。
- *
- * @returns 无
- */
-function cancelSaveAs(): void {
-    saveAsOpen.value = false
-    if (editedBlob.value !== null && !savingEdit.value) {
-        saveConfirmOpen.value = true
-        return
-    }
-    abandonSave()
-}
-
-/**
- * 覆盖原图：写入成功后才收起保存面板，失败时保留面板便于重试。
- *
- * @returns 无
- */
-async function overwriteEdit(): Promise<void> {
-    if (savingEdit.value) {
-        return
-    }
-    await saveOverwrite()
-    if (editedBlob.value === null) {
-        saveConfirmOpen.value = false
-    }
-}
-
-/**
- * 取路径里的文件名，提示条只显示名字，避免整条长路径撑爆版面。
- *
- * @param path 绝对路径
- * @returns 文件名
- */
-function baseName(path: string): string {
-    return path.split(/[\\/]/).pop() ?? path
-}
-
-/** 编辑结果的建议文件名：保留原名并换成导出格式的扩展名。 */
-function editedFileName(format: string): string {
-    const name = current.value?.filename ?? 'image'
-    const base = name.replace(/\.[^.]+$/, '')
-    return `${base}-edited.${format === 'jpeg' ? 'jpg' : format}`
-}
-
-/**
- * 用编辑结果覆盖原图，成功后立刻刷新画面。
- *
- * @returns 无
- */
-async function saveOverwrite(): Promise<void> {
-    const asset = current.value
-    const blob = editedBlob.value
-    if (!asset || !blob || savingEdit.value) {
-        return
-    }
-    savingEdit.value = true
-    try {
-        const dataUrl = await blobToDataUrl(blob)
-        const updated = await rewriteAsset(asset.albumId, asset.seq, dataUrl)
-        // 覆盖后签名地址里的内容指纹变了，先解码再上屏，避免闪一帧空白。
-        if (updated.previewUrl ?? updated.originalUrl) {
-            await showImage(updated.previewUrl ?? updated.originalUrl)
-        }
-        showNotice(t('saveAs.done', { path: updated.filename }), true)
-        finishSaved()
-    } catch (caught) {
-        showNotice(describeIpcError(caught, t('common.error')), false)
-    } finally {
-        savingEdit.value = false
-    }
-}
-
-/**
- * 把编辑结果另存到用户选择的位置。
- *
- * @returns 无
- */
-async function saveToPath(): Promise<void> {
-    const asset = current.value
-    if (!asset || savingEdit.value) {
-        return
-    }
-    savingEdit.value = true
-    try {
-        const blob = editedBlob.value
-        if (blob) {
-            const bytes = new Uint8Array(await blob.arrayBuffer())
-            const saved = await api.app.saveBytes({
-                bytes,
-                suggestedName: editedFileName(blob.type.split('/')[1] ?? 'png'),
-            })
-            if (saved) {
-                showNotice(t('saveAs.done', { path: baseName(saved.path) }), true)
-                finishSaved()
-            }
-            return
-        }
-        if (!asset.originalUrl) {
-            return
-        }
-        const saved = await api.app.saveMediaAs({
-            sourceUrl: asset.originalUrl,
-            suggestedName: asset.filename,
-        })
-        if (saved) {
-            showNotice(t('saveAs.done', { path: baseName(saved.path) }), true)
-            finishSaved()
-        }
-    } catch (caught) {
-        showNotice(describeIpcError(caught, t('common.error')), false)
-    } finally {
-        savingEdit.value = false
-    }
-}
-
-/**
- * 把当前图片存入另一个相册；有编辑结果时存入编辑后的版本。
- *
- * @param targetAlbumId 目标相册 ID
- * @returns 无
- */
-async function saveToAlbum(targetAlbumId: string, targetName: string): Promise<void> {
-    const asset = current.value
-    if (!asset || savingEdit.value) {
-        return
-    }
-    savingEdit.value = true
-    try {
-        const dataUrl = editedBlob.value ? await blobToDataUrl(editedBlob.value) : undefined
-        await copyAssetToAlbum(asset.albumId, asset.seq, targetAlbumId, dataUrl)
-        showNotice(t('saveAs.albumDone', { name: targetName }), true)
-        finishSaved()
-    } catch (caught) {
-        showNotice(describeIpcError(caught, t('common.error')), false)
-    } finally {
-        savingEdit.value = false
-    }
-}
-
 /** 缩放锁定：开启后换图保留倍率与旋转，只把平移归零。 */
 const zoomLocked = ref(false)
 
-/** 取色模式：开启后在图片上移动指针即显示像素坐标与颜色。 */
-const probeOn = ref(false)
-/** 当前取样结果。 */
-const probeSample = ref<PixelProbeSample | null>(null)
-/** 取色提示跟随指针的位置。 */
-const probePoint = ref<{ x: number; y: number } | null>(null)
-/** 原图像素缓存：进入取色时把当前图画到离屏画布，避免每次移动都解码。 */
-let probePixels: ImageData | null = null
-/** 缓存相对原图的缩放比（超大图按 4096 采样）。 */
-let probeScale = 1
-
 /**
- * 关闭取色并清理缓存。
+ * 取色模式：开启后把当前画面缓存到离屏画布，指针移动只读缓存。
  *
- * @returns 无
+ * 指针位置换算、4096 上限缩放与缓存清理都在组合式内部，组件只接事件。
  */
-function stopProbe(): void {
-    probeOn.value = false
-    probeSample.value = null
-    probePoint.value = null
-    probePixels = null
-    probeScale = 1
-}
-
-/**
- * 为当前图建立像素缓存。
- *
- * @returns 无
- */
-function buildProbePixels(): void {
-    const element = imageEl.value
-    if (!(element instanceof HTMLImageElement || element instanceof HTMLCanvasElement)) {
-        probePixels = null
-        probeScale = 1
-        return
-    }
-    const naturalWidth = naturalWidthOf(element)
-    const naturalHeight = naturalHeightOf(element)
-    probePixels = null
-    probeScale = 1
-    if (naturalWidth === 0 || naturalHeight === 0) {
-        return
-    }
-    const max = 4096
-    const scale = Math.min(1, max / Math.max(naturalWidth, naturalHeight))
-    const width = Math.max(1, Math.round(naturalWidth * scale))
-    const height = Math.max(1, Math.round(naturalHeight * scale))
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const context = canvas.getContext('2d', { willReadFrequently: true })
-    if (!context) {
-        return
-    }
-    try {
-        context.drawImage(element, 0, 0, width, height)
-        probePixels = context.getImageData(0, 0, width, height)
-        probeScale = scale
-    } catch {
-        // 跨源绘制失败（理论上不会发生）：取色静默不可用。
-        probePixels = null
-    }
-}
-
-/**
- * 切换取色模式。
- *
- * @returns 无
- */
-function toggleProbe(): void {
-    if (probeOn.value) {
-        stopProbe()
-        return
-    }
-    probeOn.value = true
-    buildProbePixels()
-}
-
-/**
- * 指针移动时取样。
- *
- * @param event 指针事件
- * @returns 无
- */
-function onProbeMove(event: PointerEvent): void {
-    if (!probeOn.value) {
-        return
-    }
-    const element = imageEl.value
-    if (!element || !probePixels) {
-        return
-    }
-    const rect = element.getBoundingClientRect()
-    const point = mapToImagePixel(
-        rect,
-        { width: naturalWidthOf(element), height: naturalHeightOf(element) },
-        event.clientX,
-        event.clientY,
-    )
-    if (!point) {
-        probeSample.value = null
-        probePoint.value = null
-        return
-    }
-    const sx = Math.min(probePixels.width - 1, Math.floor(point.x * probeScale))
-    const sy = Math.min(probePixels.height - 1, Math.floor(point.y * probeScale))
-    const offset = (sy * probePixels.width + sx) * 4
-    const data = probePixels.data
-    probeSample.value = {
-        x: point.x,
-        y: point.y,
-        r: data[offset] ?? 0,
-        g: data[offset + 1] ?? 0,
-        b: data[offset + 2] ?? 0,
-        a: data[offset + 3] ?? 0,
-    }
-    probePoint.value = { x: event.clientX, y: event.clientY }
-}
-
-/** 幻灯片是否在播放；固定 5 秒一张，到末尾自动停。 */
-const slideshow = ref(false)
-/** 幻灯片定时器。 */
-let slideshowTimer: ReturnType<typeof setInterval> | null = null
-
-/** 停止幻灯片并清掉定时器。 */
-function stopSlideshow(): void {
-    slideshow.value = false
-    if (slideshowTimer !== null) {
-        clearInterval(slideshowTimer)
-        slideshowTimer = null
-    }
-}
-
-/** 切换幻灯片：开始前先停掉旧计时，避免叠加。 */
-function toggleSlideshow(): void {
-    if (slideshow.value) {
-        stopSlideshow()
-        return
-    }
-    if (!hasNext.value) {
-        return
-    }
-    slideshow.value = true
-    slideshowTimer = setInterval(() => {
-        if (!hasNext.value) {
-            stopSlideshow()
-            return
-        }
-        step(1)
-    }, 5000)
-}
-
-watch(hasNext, (value) => {
-    if (!value) {
-        stopSlideshow()
-    }
-})
+const {
+    on: probeOn,
+    sample: probeSample,
+    point: probePoint,
+    toggle: toggleProbe,
+    stop: stopProbe,
+    onMove: onProbeMove,
+    reset: resetProbe,
+} = useViewerPixelProbe({ image: imageEl })
 
 /** 重置缩放与平移。 */
 function resetZoom(): void {
@@ -1224,65 +616,6 @@ function resetTransform(): void {
     surface.resetRotation()
 }
 
-/** 详情抽屉默认打开的扩展页键：每次打开时按入口场景重新决定。 */
-const infoPreferredPage = ref<string | null>(null)
-
-/**
- * 打开或收起详情面板；与标签面板同一抽屉位互斥。
- *
- * 面板已打开时再按一次即收起，因此每次打开都要重新判定默认页。
- *
- * @param preferredPage 默认扩展页键；为空表示本地详情
- * @returns 无
- */
-function toggleInfo(preferredPage: string | null = null): void {
-    // 回收站资产没有活动索引，详情与标签都取不到数据。
-    if (props.trash) {
-        return
-    }
-    if (infoOpen.value && infoPreferredPage.value === preferredPage) {
-        infoOpen.value = false
-        return
-    }
-    infoPreferredPage.value = preferredPage
-    infoOpen.value = true
-    tagOpen.value = false
-    similarOpen.value = false
-}
-
-/**
- * 切换标签面板；与详情面板同一抽屉位互斥。
- *
- * @returns 无
- */
-function toggleTags(): void {
-    if (props.trash) {
-        return
-    }
-    tagOpen.value = !tagOpen.value
-    if (tagOpen.value) {
-        infoOpen.value = false
-        similarOpen.value = false
-    }
-}
-
-/**
- * 打开详情抽屉里的第一个插件扩展页；没有匹配页时不响应。
- *
- * @returns 无
- */
-function toggleFirstPanel(): void {
-    const panel = matchedPanels.value[0]
-    if (!panel) {
-        return
-    }
-    if (infoOpen.value && infoPreferredPage.value === panel.key) {
-        infoOpen.value = false
-        return
-    }
-    toggleInfo(panel.key)
-}
-
 /**
  * 回收站模式下恢复当前资产。
  *
@@ -1294,17 +627,6 @@ function restoreCurrent(): void {
         return
     }
     emit('restore', asset)
-}
-
-/**
- * 关闭所有侧边面板。
- *
- * @returns 无
- */
-function closePanels(): void {
-    infoOpen.value = false
-    tagOpen.value = false
-    similarOpen.value = false
 }
 
 /**
@@ -1497,16 +819,7 @@ function onPointerDown(event: PointerEvent): void {
  */
 function step(delta: number): void {
     // 手动翻页会重置幻灯片节奏：否则刚翻完就可能立刻被计时器再推一张。
-    if (slideshow.value && slideshowTimer !== null) {
-        clearInterval(slideshowTimer)
-        slideshowTimer = setInterval(() => {
-            if (!hasNext.value) {
-                stopSlideshow()
-                return
-            }
-            step(1)
-        }, 5000)
-    }
+    restartSlideshow()
     // 编辑期间不切图：笔迹与裁剪都绑定在当前这张上。
     if (editing.value) {
         return
@@ -1542,146 +855,45 @@ function switchToAsset(asset: AssetSummary): void {
 }
 
 /**
- * Check whether the event target accepts text input.
+ * 键盘路由：翻页、缩放、对比、视频与 WSAD 热区按键都交给组合式处理。
  *
- * @param event Keyboard event
- * @returns True when typing in an editable control
+ * 组件只提供当前状态与动作回调，避免键盘分支继续堆在单文件里。
  */
-function isEditing(event: KeyboardEvent): boolean {
-    const target = event.target
-    if (!(target instanceof HTMLElement)) {
-        return false
-    }
-    return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
-}
-
-/**
- * Handle keyboard navigation and view shortcuts.
- *
- * @param event Keyboard event
- * @returns Nothing
- */
-function matchesAction(event: KeyboardEvent, action: KeybindingActionId): boolean {
-    return matchesBinding(event, action, keybindings.value.overrides)
-}
-
-/**
- * 松开反斜杠即结束对比。
- *
- * @param event 键盘事件
- * @returns 无
- */
-function onKeyup(event: KeyboardEvent): void {
-    if (event.key === '\\') {
-        compareAsset.value = null
-    }
-}
-
-function onKeydown(event: KeyboardEvent): void {
-    // Ctrl/Cmd+G 跳序号：长序列里比一张张翻更快。
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g') {
-        event.preventDefault()
-        openJump()
-        return
-    }
-    if (event.metaKey || event.ctrlKey || event.altKey) {
-        return
-    }
-    // 编辑模式下的按键（Esc 退出、撤销、保存）由编辑器自己处理。
-    if (editing.value) {
-        return
-    }
-    if (event.key !== 'Escape' && isEditing(event)) {
-        return
-    }
-    // 问号打开键位帮助；帮助打开期间只响应 Esc 与再次按问号，避免下层继续翻页。
-    if (event.key === '?') {
-        event.preventDefault()
-        helpOpen.value = !helpOpen.value
-        return
-    }
-    if (helpOpen.value) {
-        if (event.key === 'Escape') {
-            event.preventDefault()
-            helpOpen.value = false
-        }
-        return
-    }
-    // 视频就绪后由播放器接管空格、方向键、M、F 与逐帧键；
-    // 未就绪时返回 false，左右方向键仍是查看器的上一张/下一张。
-    // 只有播放器真正消费掉的键才在这里截断：否则 Esc、i、Delete 会被视频模式吞掉，
-    // 表现为「放着视频时按 Esc 关不掉查看器」。
-    if (isVideo.value && videoPlayer.value?.handleKey(event) === true) {
-        event.preventDefault()
-        return
-    }
-    // WSAD 热区：前面的输入框与修饰键过滤已生效，这里只处理纯字母按键。
-    if (hotzone.value?.handleKey(event) === true) {
-        event.preventDefault()
-        return
-    }
-    if (event.key === '\\' && compareAsset.value === null) {
-        // 按住反斜杠临时切到相邻一张：同缩放、同平移，用来比对对焦与表情。
-        const previous = props.items[props.index - 1]
-        const next = props.items[props.index + 1]
-        const candidate = previous?.kind === 'image' ? previous : next
-        if (candidate?.kind === 'image') {
-            compareAsset.value = candidate
-            event.preventDefault()
-        }
-        return
-    }
-    if (matchesAction(event, 'viewer.close')) {
-        // 逐层退出：菜单 → 侧边面板 → 查看器。
-        if (contextMenu.value) {
-            contextMenu.value = null
-        } else if (panelOpen.value) {
-            closePanels()
-        } else {
-            requestViewerClose()
-        }
-    } else if (matchesAction(event, 'viewer.prev')) {
-        step(-1)
-    } else if (matchesAction(event, 'viewer.next')) {
-        step(1)
-    } else if ((event.key === 'a' || event.key === 'A') && scale.value <= 1) {
-        event.preventDefault()
-        step(-1)
-    } else if ((event.key === 'd' || event.key === 'D') && scale.value <= 1) {
-        event.preventDefault()
-        step(1)
-    } else if (matchesAction(event, 'viewer.zoomIn') || event.key === '+') {
-        event.preventDefault()
-        zoomBy(ZOOM_FACTOR)
-    } else if (matchesAction(event, 'viewer.zoomOut') || event.key === '_') {
-        event.preventDefault()
-        zoomBy(1 / ZOOM_FACTOR)
-    } else if (matchesAction(event, 'viewer.zoomReset')) {
-        resetZoom()
-    } else if (matchesAction(event, 'viewer.actualSize')) {
-        setFitMode('actual')
-    } else if (matchesAction(event, 'viewer.fill')) {
-        setFitMode('fill')
-    } else if (matchesAction(event, 'viewer.rotate')) {
-        rotate()
-    } else if (event.key === 'f' || event.key === 'F') {
-        void toggleFullscreen()
-    } else if (matchesAction(event, 'viewer.toggleInfo')) {
-        toggleInfo(null)
-    } else if (matchesAction(event, 'viewer.togglePixiv')) {
-        toggleFirstPanel()
-    } else if (matchesAction(event, 'viewer.edit')) {
-        openEditor()
-    } else if (matchesAction(event, 'viewer.delete')) {
-        const asset = current.value
-        // 回收站里的资产只能恢复，Delete 不改变状态。
-        if (asset && !props.trash) {
-            event.preventDefault()
-            emit('remove', asset)
-        }
-    }
-}
-
+const { onKeydown, onKeyup } = useViewerKeyboard({
+    editing,
+    helpOpen,
+    isVideo,
+    videoPlayer,
+    hotzone,
+    compareAsset,
+    items: toRef(props, 'items'),
+    index: toRef(props, 'index'),
+    scale,
+    contextMenu,
+    panelOpen,
+    overrides: () => keybindings.value.overrides,
+    handlers: {
+        openJump,
+        closePanels,
+        requestClose: requestViewerClose,
+        step,
+        zoomIn: () => zoomBy(ZOOM_FACTOR),
+        zoomOut: () => zoomBy(1 / ZOOM_FACTOR),
+        resetZoom,
+        actualSize: () => setFitMode('actual'),
+        fill: () => setFitMode('fill'),
+        rotate,
+        toggleFullscreen,
+        toggleInfo: () => toggleInfo(null),
+        toggleFirstPanel,
+        openEditor,
+        remove: (asset) => {
+            if (!props.trash) {
+                emit('remove', asset)
+            }
+        },
+    },
+})
 /**
  * 读取某个资产序号的摘要，供不在宿主列表窗口里的资产使用。
  *
@@ -1773,10 +985,7 @@ watch(
 watch(
     () => current.value?.id,
     () => {
-        if (probeOn.value) {
-            probeSample.value = null
-            probePoint.value = null
-        }
+        resetProbe()
         resetTransform()
         // 只有真正换图才更换地址；列表刷新带来的新签名地址不会让当前图重新解码。
         // 没有签名原图时（分P 覆盖项）退回缩略图，至少能看清这一页。
@@ -1902,7 +1111,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-    stopSlideshow()
+    stopProbe()
     window.removeEventListener('keydown', onKeydown)
     window.removeEventListener('keyup', onKeyup)
     disposeSurface()

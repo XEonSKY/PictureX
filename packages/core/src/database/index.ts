@@ -1,4 +1,5 @@
 export { openAppDatabase } from './app-db'
+export { deleteAlbumData } from './album-data'
 export { thumbsPrepare, thumbsDbPath, THUMB_INDEX_TABLE } from './thumbs'
 export type { AppDatabase } from './app-db'
 export { baselineFingerprint, baselineSql, baselineVersion } from './schema'

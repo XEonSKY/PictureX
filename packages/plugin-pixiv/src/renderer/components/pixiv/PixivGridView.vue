@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { PxFeedState, PxFeedTail, PxLoadBar } from '@xeonsky/app-ui'
 import PixivWorkGrid from './PixivWorkGrid.vue'
 import type { PixivCardItem } from './pixiv-card'
@@ -97,6 +97,74 @@ const emit = defineEmits<{
 /** 滚动容器。 */
 const scroller = ref<HTMLElement | null>(null)
 
+/** 滚动容器当前滚动偏移，传给作品网格做虚拟窗口。 */
+const scrollTop = ref(0)
+
+/** 滚动容器可视区高度，传给作品网格做虚拟窗口。 */
+const viewportHeight = ref(0)
+
+/** 待执行的滚动帧。 */
+let scrollFrame: number | null = null
+
+/** 滚动容器的尺寸观察器。 */
+let resizeObserver: ResizeObserver | null = null
+
+/**
+ * 测量滚动容器的滚动偏移与可视区高度。
+ *
+ * @returns 无
+ */
+function measure(): void {
+    const node = scroller.value
+    if (!node) {
+        return
+    }
+    scrollTop.value = node.scrollTop
+    viewportHeight.value = node.clientHeight
+}
+
+/**
+ * 滚动事件入口：按动画帧节流后更新虚拟窗口，再检查触底加载。
+ *
+ * 触底判断仍用滚动容器的真实 scrollHeight，虚拟占位不会改变翻页阈值。
+ *
+ * @returns 无
+ */
+function onScroll(): void {
+    if (scrollFrame !== null) {
+        return
+    }
+    scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = null
+        const node = scroller.value
+        if (!node) {
+            return
+        }
+        scrollTop.value = node.scrollTop
+        bottom.onScroll()
+    })
+}
+
+onMounted(() => {
+    measure()
+    if (typeof ResizeObserver !== 'function') {
+        return
+    }
+    resizeObserver = new ResizeObserver(() => measure())
+    if (scroller.value) {
+        resizeObserver.observe(scroller.value)
+    }
+})
+
+onBeforeUnmount(() => {
+    resizeObserver?.disconnect()
+    resizeObserver = null
+    if (scrollFrame !== null) {
+        cancelAnimationFrame(scrollFrame)
+        scrollFrame = null
+    }
+})
+
 /** 触底加载：由组件自己管理，面板不再持有滚动节点。 */
 const bottom = usePixivBottomTrigger(
     scroller,
@@ -112,6 +180,7 @@ watch(
         if (scroller.value) {
             scroller.value.scrollTop = 0
         }
+        scrollTop.value = 0
     },
 )
 
@@ -163,7 +232,7 @@ function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
             ref="scroller"
             v-px-scrollbar
             class="pixiv-grid-view__scroll"
-            @scroll.passive="bottom.onScroll"
+            @scroll.passive="onScroll"
         >
             <PxLoadBar
                 :active="props.busy"
@@ -189,6 +258,10 @@ function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
                     :items="props.items"
                     roving
                     :layout="props.layout"
+                    virtual
+                    :scroll-top="scrollTop"
+                    :viewport-height="viewportHeight"
+                    :scroll-element="scroller"
                     :selectable="props.selectable"
                     :selected-ids="props.selectedIds"
                     :quick-actions="props.quickActions"
@@ -235,6 +308,9 @@ function onToggleSelect(item: PixivCardItem, shiftKey: boolean): void {
     position: relative;
     min-height: 0;
     flex: 1;
+    /* 与作者/标签页一致：宿主占满整行，细滚动条贴页面右缘。 */
+    margin-inline: calc(var(--px-page-gutter) * -1);
+    padding-inline: var(--px-page-gutter);
     overflow-y: auto;
 }
 </style>

@@ -8,6 +8,7 @@ import {
     type HostLogger,
     type PluginInfo,
 } from './services'
+import { runtimeLogger } from '../logger'
 
 /** 一个可装载的插件定义。 */
 export interface PluginDefinition {
@@ -206,7 +207,7 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
             try {
                 await fiber.dispose()
             } catch (error) {
-                console.warn('[plugin-host] 插件卸载失败：', error)
+                runtimeLogger.warn('Plugin dispose failed', { error })
             }
             ctx.pxPlugins.mark(id, 'disabled')
             if (definition) {
@@ -230,7 +231,7 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
                 try {
                     await fiber.dispose()
                 } catch (error) {
-                    console.warn('[plugin-host] 插件卸载失败：', error)
+                    runtimeLogger.warn('Plugin dispose failed', { error })
                 }
             }
             fibers.clear()
@@ -239,7 +240,7 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
                 try {
                     await ctx.fiber.dispose()
                 } catch (error) {
-                    console.warn('[plugin-host] 根上下文释放失败：', error)
+                    runtimeLogger.warn('Plugin root context dispose failed', { error })
                 }
                 ctx = null
             }

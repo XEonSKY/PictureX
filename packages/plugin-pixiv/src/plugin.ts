@@ -313,6 +313,11 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                                 taskCenter.cancel(taskId)
                                 return
                             }
+                            if (result.truncated) {
+                                // 熔断是「部分完成」而不是成功：进度停在真实处理数，断点已保存，可继续同步。
+                                taskCenter.partial(taskId, result, result.processed ?? 0)
+                                return
+                            }
                             taskCenter.complete(taskId, result)
                         } catch (error) {
                             if (signal.aborted) {
@@ -323,6 +328,11 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                                 'Pixiv 同步失败',
                                 error instanceof Error ? error.message : error,
                             )
+                            // 认证失效是终态：直接落脚在「重新登录」，不要再走熔断/重试。
+                            if (error instanceof AppError && error.code === 'UNAUTHORIZED') {
+                                taskCenter.fail(taskId, 'PIXIV_AUTH_REQUIRED')
+                                return
+                            }
                             taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
                         } finally {
                             const settled = taskCenter.get(taskId)

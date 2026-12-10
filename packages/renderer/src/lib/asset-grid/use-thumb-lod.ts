@@ -125,6 +125,51 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
     /** 本实例已请求过的相册、档位与序号组合，来回滚动不再重复请求。 */
     const warmedKeys = new Set<string>()
 
+    /** 预热键上限：长时间浏览十万级图库时按插入顺序淘汰旧相册的键。 */
+    const warmKeyLimit = 20_000
+
+    /** 升级档位记录上限：只需要覆盖当前可见与近邻瓦片。 */
+    const upgradeLimit = 4_000
+
+    /**
+     * 记录一个已预热的组合，超过上限时淘汰最早写入的键。
+     *
+     * @param key 预热去重键
+     * @returns 无
+     */
+    function rememberWarmKey(key: string): void {
+        warmedKeys.add(key)
+        while (warmedKeys.size > warmKeyLimit) {
+            const oldest = warmedKeys.values().next().value
+            if (oldest === undefined) {
+                return
+            }
+            warmedKeys.delete(oldest)
+        }
+    }
+
+    /**
+     * 按可见集合裁剪升级记录：不可见的瓦片不需要保留高清版本。
+     *
+     * @param visibleIds 当前可见瓦片的资产 ID
+     * @returns 无
+     */
+    function trimUpgrades(visibleIds: ReadonlySet<string>): void {
+        for (const id of upgrades.keys()) {
+            if (!visibleIds.has(id)) {
+                upgrades.delete(id)
+            }
+        }
+        // 可见集合本身异常大时再按插入顺序兜底淘汰，避免记录无限增长。
+        while (upgrades.size > upgradeLimit) {
+            const oldest = upgrades.keys().next().value
+            if (oldest === undefined) {
+                return
+            }
+            upgrades.delete(oldest)
+        }
+    }
+
     /** 是否有预热请求在执行。 */
     let warming = false
 
@@ -247,7 +292,7 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
                     const result = await warmThumbnails(task.albumId, task.size, task.seqs)
                     queued += result.queued
                     for (const seq of task.seqs) {
-                        warmedKeys.add(warmKey(task.albumId, task.size, seq))
+                        rememberWarmKey(warmKey(task.albumId, task.size, seq))
                     }
                 } catch {
                     // 单组预热失败不阻塞其它组，也不影响列表渲染
@@ -376,7 +421,9 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
         )
     }
 
-    watch(options.visible, () => {
+    watch(options.visible, (entries) => {
+        // 列表或视口变化后回收不可见瓦片的升级记录，长会话内存不会随浏览线性增长。
+        trimUpgrades(new Set(entries.map((entry) => entry.item.id)))
         scheduleWarm()
         // 严格清晰度：一屏图片刚出来就开始补齐真实档位，不必等停留。
         if (strict.value) {
@@ -403,6 +450,8 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
             window.clearTimeout(upgradeTimer)
             upgradeTimer = null
         }
+        warmedKeys.clear()
+        upgrades.clear()
     })
 
     return { srcFor, upgradeTick }

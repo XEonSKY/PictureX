@@ -31,6 +31,38 @@ export interface ThumbPackHealth {
 /** 每个缓存根与档位最近一次观察到的 pack 可用性，用于避免重复重置索引。 */
 const packEpoch = new Map<string, 'ready' | 'invalid'>()
 
+/** pack 健康结果的缓存时长：首屏同一档位会被数百个请求查询，1.5s 内复用一次探测。 */
+const healthTtlMs = 1_500
+
+/** 最近的 pack 健康探测结果。 */
+const healthCache = new Map<string, { at: number; health: ThumbPackHealth }>()
+
+/**
+ * 失效 pack 健康缓存。
+ *
+ * 写入、压缩与删除 pack 后必须调用，否则 1.5s 内可能仍返回旧 revision。
+ *
+ * @param cacheRoot 缓存根目录；省略时清空全部
+ * @param size 尺寸档位；省略时清理该缓存根的全部档位
+ * @returns 无
+ */
+export function invalidateThumbPackHealth(cacheRoot?: string, size?: ThumbSize): void {
+    if (cacheRoot === undefined) {
+        healthCache.clear()
+        return
+    }
+    if (size !== undefined) {
+        healthCache.delete(`${cacheRoot}|${String(size)}`)
+        return
+    }
+    const prefix = `${cacheRoot}|`
+    for (const key of healthCache.keys()) {
+        if (key.startsWith(prefix)) {
+            healthCache.delete(key)
+        }
+    }
+}
+
 /**
  * 探测缩略图 pack 的存在性与完整性，不修改任何状态。
  *
@@ -98,8 +130,14 @@ export function ensureThumbPackIndex(
     cacheRoot: string,
     size: ThumbSize,
 ): ThumbPackHealth {
-    const health = inspectThumbPack(cacheRoot, size)
     const key = `${cacheRoot}|${String(size)}`
+    const now = Date.now()
+    const cached = healthCache.get(key)
+    if (cached && now - cached.at < healthTtlMs) {
+        return cached.health
+    }
+    const health = inspectThumbPack(cacheRoot, size)
+    healthCache.set(key, { at: now, health })
     if (health.usable) {
         packEpoch.set(key, 'ready')
         return health
@@ -133,6 +171,7 @@ export function removeCorruptThumbPack(cacheRoot: string, size: ThumbSize): bool
     }
     try {
         unlinkSync(health.path)
+        invalidateThumbPackHealth(cacheRoot, size)
         return true
     } catch {
         return false

@@ -1,11 +1,12 @@
+import { crc32 as zlibCrc32, deflateRawSync, inflateRawSync } from 'node:zlib'
 import { Buffer } from 'node:buffer'
 
 /**
- * 最小 ZIP 写入与读取工具（store-only，不压缩）。
+ * 最小 ZIP 写入与读取工具（deflate 压缩）。
  *
  * Pixiv 导出只需要把几个 JSON 打成一个压缩包，本地不引入 jszip/archiver 这类依赖，
  * 因此这里实现 ZIP 规范里最小的一个子集：local file header、central directory、
- * EOCD 与 CRC32。不支持压缩、加密、ZIP64（单文件 ≥ 4GB）与多卷。
+ * EOCD 与 CRC32；压缩直接用 Node 内置的 raw deflate。不支持加密、ZIP64 与多卷。
  */
 
 /** ZIP 写入条目。 */
@@ -22,8 +23,10 @@ export interface ZipEntryInfo {
     readonly name: string
     /** 内容的 CRC32 */
     readonly crc32: number
-    /** 未压缩字节数（store-only 下与压缩后字节数相同） */
+    /** 未压缩字节数 */
     readonly size: number
+    /** 压缩后字节数；store 条目与 size 相同 */
+    readonly compressedSize: number
     /** 压缩方式，0 表示 store */
     readonly compressionMethod: number
     /** local file header 在文件中的偏移 */
@@ -42,26 +45,6 @@ const EOCD_SIGNATURE = 0x06054b50
 /** 通用标志位：文件名按 UTF-8 编码。 */
 const UTF8_FLAG = 0x0800
 
-/** CRC32 查表，首次使用时生成。 */
-let crcTable: Uint32Array | null = null
-
-/**
- * 创建 CRC32 查表。
- *
- * @returns 256 项查表
- */
-function buildCrcTable(): Uint32Array {
-    const table = new Uint32Array(256)
-    for (let index = 0; index < 256; index += 1) {
-        let value = index
-        for (let bit = 0; bit < 8; bit += 1) {
-            value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
-        }
-        table[index] = value >>> 0
-    }
-    return table
-}
-
 /**
  * 计算 CRC32。
  *
@@ -69,15 +52,8 @@ function buildCrcTable(): Uint32Array {
  * @returns 无符号 32 位 CRC
  */
 export function crc32(data: Uint8Array): number {
-    if (!crcTable) {
-        crcTable = buildCrcTable()
-    }
-    const table = crcTable
-    let crc = 0xffffffff
-    for (let index = 0; index < data.length; index += 1) {
-        crc = (table[(crc ^ data[index]!) & 0xff]! ^ (crc >>> 8)) >>> 0
-    }
-    return (crc ^ 0xffffffff) >>> 0
+    // 与缩略图 pack 共用原生实现，避免两份手写查表逻辑漂移。
+    return zlibCrc32(data) >>> 0
 }
 
 /**
@@ -126,31 +102,37 @@ export function createZip(
             throw new RangeError('ZIP 条目体积超过 4GB，当前实现不支持 ZIP64')
         }
         const crc = crc32(data)
+        // JSON 导出体积主要由重复字段名构成，deflate 通常能压到三成左右。
+        // 压缩后反而更大时回退 store，避免为极短内容付额外的头开销。
+        const deflated = deflateRawSync(data)
+        const store = deflated.length >= data.length
+        const payload = store ? data : deflated
+        const method = store ? 0 : 8
 
         const local = Buffer.alloc(30)
         local.writeUInt32LE(LOCAL_SIGNATURE, 0)
         local.writeUInt16LE(20, 4)
         local.writeUInt16LE(UTF8_FLAG, 6)
-        local.writeUInt16LE(0, 8)
+        local.writeUInt16LE(method, 8)
         local.writeUInt16LE(time, 10)
         local.writeUInt16LE(date, 12)
         local.writeUInt32LE(crc, 14)
-        local.writeUInt32LE(data.length, 18)
+        local.writeUInt32LE(payload.length, 18)
         local.writeUInt32LE(data.length, 22)
         local.writeUInt16LE(name.length, 26)
         local.writeUInt16LE(0, 28)
-        locals.push(local, name, data)
+        locals.push(local, name, payload)
 
         const central = Buffer.alloc(46)
         central.writeUInt32LE(CENTRAL_SIGNATURE, 0)
         central.writeUInt16LE(20, 4)
         central.writeUInt16LE(20, 6)
         central.writeUInt16LE(UTF8_FLAG, 8)
-        central.writeUInt16LE(0, 10)
+        central.writeUInt16LE(method, 10)
         central.writeUInt16LE(time, 12)
         central.writeUInt16LE(date, 14)
         central.writeUInt32LE(crc, 16)
-        central.writeUInt32LE(data.length, 20)
+        central.writeUInt32LE(payload.length, 20)
         central.writeUInt32LE(data.length, 24)
         central.writeUInt16LE(name.length, 28)
         central.writeUInt16LE(0, 30)
@@ -161,7 +143,7 @@ export function createZip(
         central.writeUInt32LE(offset, 42)
         centrals.push(central, name)
 
-        offset += local.length + name.length + data.length
+        offset += local.length + name.length + payload.length
     }
     const centralBytes = Buffer.concat(centrals)
     if (offset > 0xffffffff || centralBytes.length > 0xffffffff) {
@@ -240,6 +222,7 @@ export function readZipEntries(zip: Uint8Array): ZipEntryInfo[] {
             name,
             crc32: buffer.readUInt32LE(position + 16),
             size: buffer.readUInt32LE(position + 24),
+            compressedSize: buffer.readUInt32LE(position + 20),
             compressionMethod: buffer.readUInt16LE(position + 10),
             offset: buffer.readUInt32LE(position + 42),
         })
@@ -264,15 +247,16 @@ export function readZipEntry(zip: Uint8Array, entry: ZipEntryInfo): Buffer {
     if (buffer.readUInt32LE(entry.offset) !== LOCAL_SIGNATURE) {
         throw new RangeError('不是合法的 ZIP：local file header 损坏')
     }
-    if (entry.compressionMethod !== 0) {
-        throw new RangeError('只支持 store（不压缩）条目')
+    if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+        throw new RangeError('只支持 store 与 deflate 条目')
     }
     const nameLength = buffer.readUInt16LE(entry.offset + 26)
     const extraLength = buffer.readUInt16LE(entry.offset + 28)
     const start = entry.offset + 30 + nameLength + extraLength
-    const end = start + entry.size
+    const end = start + entry.compressedSize
     if (end > buffer.length) {
         throw new RangeError('不是合法的 ZIP：条目内容越界')
     }
-    return buffer.subarray(start, end)
+    const payload = buffer.subarray(start, end)
+    return entry.compressionMethod === 0 ? payload : inflateRawSync(payload)
 }

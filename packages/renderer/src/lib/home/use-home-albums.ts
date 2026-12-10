@@ -121,22 +121,35 @@ export function useHomeAlbums(options: UseHomeAlbumsOptions): UseHomeAlbums {
      * @returns 无
      */
     async function ensureCoverThumbnails(items: AlbumSummary[]): Promise<void> {
+        // 封面预热是逐册 IPC：串行提交会让首屏按「相册数 × 往返耗时」累积延迟。
+        // 这里保持 3 路并发，既不淹没引擎的缩略图队列，也避免整轮串行等待。
+        const targets = items.filter(
+            (album) =>
+                album.coverSeq &&
+                album.coverUrls &&
+                // 全局相册的封面来自别的相册，按它自己的 albumId 预热只会写错分区。
+                !(album.kind === 'linked' && album.rootPath === looseAlbumRootPath),
+        )
         let generated = 0
-        for (const album of items) {
-            if (!album.coverSeq || !album.coverUrls) {
-                continue
-            }
-            // 全局相册的封面来自别的相册，按它自己的 albumId 预热只会写错分区。
-            if (album.kind === 'linked' && album.rootPath === looseAlbumRootPath) {
-                continue
-            }
-            try {
-                const result = await warmThumbnails(album.id, coverWarmSize.value, [album.coverSeq])
-                generated += result.queued
-            } catch {
-                // 封面无法预热时保持基础档
+        let cursor = 0
+        const worker = async (): Promise<void> => {
+            while (cursor < targets.length) {
+                const album = targets[cursor]
+                cursor += 1
+                if (!album?.coverSeq) {
+                    continue
+                }
+                try {
+                    const result = await warmThumbnails(album.id, coverWarmSize.value, [
+                        album.coverSeq,
+                    ])
+                    generated += result.queued
+                } catch {
+                    // 封面无法预热时保持基础档
+                }
             }
         }
+        await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()))
         if (generated > 0) {
             coverRevision.value += 1
         }

@@ -80,7 +80,7 @@ describe('关联相册', () => {
         const { db, root } = await setup(['a.jpg', 'b.jpg'])
         await linkFolder({ database: db, albumId, root, deviceId })
         // 给消失的资产挂上关联行：硬删除必须一并清掉，否则会留下永久孤儿。
-        for (const table of ['asset_tags', 'thumbs.thumb_index', 'asset_lqip']) {
+        for (const table of ['asset_tags', 'thumbs.thumb_index']) {
             const columns =
                 table === 'asset_tags'
                     ? "(album_id, asset_seq, tag_id, created_at) VALUES (?, ?, 'tag-1', 1)"
@@ -95,7 +95,7 @@ describe('关联相册', () => {
             .prepare('SELECT storage_key FROM assets WHERE album_id = ?')
             .all(albumId) as { storage_key: string }[]
         expect(rows.map((row) => row.storage_key)).toEqual(['a.jpg'])
-        for (const table of ['asset_tags', 'thumbs.thumb_index', 'asset_lqip']) {
+        for (const table of ['asset_tags', 'thumbs.thumb_index']) {
             const left = db
                 .prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE album_id = ? AND asset_seq = 2`)
                 .get(albumId) as { c: number }

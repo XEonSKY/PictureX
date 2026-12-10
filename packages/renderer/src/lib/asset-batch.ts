@@ -65,14 +65,18 @@ export function isCrossAlbum(assets: AssetSummary[]): boolean {
     return assets.some((asset) => asset.albumId !== first.albumId)
 }
 
+/** 单次批量请求的序号上限，与契约 `batchAssets` 的 500 条一致。 */
+export const BATCH_SEQ_LIMIT = 500
+
 /**
  * 逐组提交批量操作并累加影响数量。
  *
- * 串行执行：单相册失败即抛出，已提交的相册不会回滚，调用方据此提示错误并刷新列表。
+ * 串行执行；每组内再按契约上限分片，避免「全选」后一次提交上千条被整体拒绝。
+ * 某片失败即抛出，已提交的分片不会回滚，调用方据此提示错误并刷新列表。
  *
  * @param groups 按相册拆分的批量目标
  * @param execute 单相册提交函数，接收相册 id 与该相册的序号
- * @returns 各相册影响数量之和
+ * @returns 各相册、各分片影响数量之和
  * @throws 任一相册提交失败时抛出该错误
  */
 export async function runAlbumBatchGroups(
@@ -81,11 +85,14 @@ export async function runAlbumBatchGroups(
 ): Promise<number> {
     let affected = 0
     for (const group of groups) {
-        if (group.seqs.length === 0) {
-            continue
+        for (let index = 0; index < group.seqs.length; index += BATCH_SEQ_LIMIT) {
+            const chunk = group.seqs.slice(index, index + BATCH_SEQ_LIMIT)
+            if (chunk.length === 0) {
+                continue
+            }
+            const result = await execute(group.albumId, chunk)
+            affected += result.affected
         }
-        const result = await execute(group.albumId, group.seqs)
-        affected += result.affected
     }
     return affected
 }

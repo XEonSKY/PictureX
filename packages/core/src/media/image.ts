@@ -3,9 +3,36 @@ import { statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { availableParallelism, cpus } from 'node:os'
-import { delimiter, extname, join } from 'node:path'
-import ffmpegStatic from 'ffmpeg-static'
-import sharp from 'sharp'
+import { extname } from 'node:path'
+
+/**
+ * sharp 是原生模块，静态导入会拖慢引擎/主进程启动。
+ *
+ * 首次真正需要编解码时再加载；并发调用共享同一个模块 Promise。
+ */
+let sharpModule: Promise<(typeof import('sharp'))['default']> | null = null
+
+/**
+ * 按需加载 sharp。
+ *
+ * 其他媒体模块（分析、写入、导出）也应通过这里取 sharp，
+ * 避免各自静态导入把原生模块拉回启动路径。
+ *
+ * @returns sharp 默认导出
+ */
+export async function loadSharp(): Promise<(typeof import('sharp'))['default']> {
+    sharpModule ??= import('sharp').then((module) => module.default)
+    const sharp = await sharpModule
+    // 首次加载后立刻收紧线程上限，后续所有 sharp 操作共用同一个设置。
+    configureSharpConcurrency(sharp)
+    return sharp
+}
+
+/** sharp 工厂函数类型。 */
+type SharpFactory = (typeof import('sharp'))['default']
+
+/** sharp 元数据结果类型。 */
+export type SharpMetadata = Awaited<ReturnType<ReturnType<SharpFactory>['metadata']>>
 
 /** 图像尺寸档位，限定为缩略图四档。 */
 export type ThumbnailSize = 64 | 256 | 1024 | 2048 | 4096
@@ -20,18 +47,6 @@ export interface ImageMetadata {
     readonly orientation: number
     /** 格式名，如 jpeg、png、heif */
     readonly format: string
-}
-
-/** 主色占位记录。 */
-export interface SharpLqipRecord {
-    /** 16px 缩略图 JPEG 的 base64 */
-    readonly hash: string
-    /** 主色，`#rrggbb` */
-    readonly color: string
-    /** 原始宽 */
-    readonly width: number
-    /** 原始高 */
-    readonly height: number
 }
 
 /** heic-convert 转换参数。 */
@@ -77,9 +92,10 @@ function resolveSharpThreads(): number {
  * 渲染进程与图片协议请求被饿死，界面长时间无响应。此处把单操作线程数压到
  * 核心数的三分之一（上限 4），与调用方最多 2 路并发配合，总线程数不超过可用核心。
  *
+ * @param sharp 已加载的 sharp 模块
  * @returns 实际生效的线程数
  */
-function configureSharpConcurrency(): number {
+function configureSharpConcurrency(sharp: (typeof import('sharp'))['default']): number {
     if (sharpConcurrencyConfigured) {
         return sharp.concurrency()
     }
@@ -88,9 +104,6 @@ function configureSharpConcurrency(): number {
     sharp.concurrency(threads)
     return threads
 }
-
-// 模块加载时即完成一次初始化，后续所有 sharp 操作共用该上限。
-configureSharpConcurrency()
 
 /** 已加载的 heic-convert。 */
 let heicConvert: HeicConvert | undefined
@@ -137,6 +150,7 @@ function isHeicPath(path: string): boolean {
  * @throws {Error} sharp 无法读取图像时抛出
  */
 export async function probeImageMetadata(path: string): Promise<ImageMetadata> {
+    const sharp = await loadSharp()
     const metadata = await sharp(path).metadata()
     return {
         width: metadata.width ?? 0,
@@ -178,11 +192,12 @@ async function convertHeicToJpeg(path: string): Promise<Buffer> {
  * @returns WebP 字节
  * @throws {Error} 渲染失败时抛出
  */
-function renderThumbnailFrom(
+async function renderThumbnailFrom(
     input: string | Buffer,
     size: ThumbnailSize,
     quality: number,
 ): Promise<Buffer> {
+    const sharp = await loadSharp()
     return sharp(input)
         .rotate()
         .resize(size, size, { fit: 'inside', withoutEnlargement: true })
@@ -259,66 +274,9 @@ export function averageHashFromRaw(raw: Uint8Array): string {
  * @throws {Error} sharp 无法读取图像时抛出
  */
 export async function computeAverageHash(path: string): Promise<string> {
+    const sharp = await loadSharp()
     const raw = await sharp(path).greyscale().resize(8, 8, { fit: 'fill' }).raw().toBuffer()
     return averageHashFromRaw(raw)
-}
-
-/**
- * 把通道值转为两位十六进制。
- *
- * @param value 0 到 255 的通道值
- * @returns 两位小写十六进制
- */
-function channelHex(value: number): string {
-    const clamped = Math.max(0, Math.min(255, Math.round(value)))
-    return clamped.toString(16).padStart(2, '0')
-}
-
-/**
- * 从路径或内存字节生成 LQIP。
- *
- * @param input 文件路径或图像字节
- * @param width 原始宽
- * @param height 原始高
- * @returns LQIP 记录
- * @throws {Error} sharp 渲染或统计失败时抛出
- */
-async function createLqipFrom(
-    input: string | Buffer,
-    width: number,
-    height: number,
-): Promise<SharpLqipRecord> {
-    const preview = await sharp(input)
-        .rotate()
-        .resize(16, 16, { fit: 'inside', withoutEnlargement: true })
-        .jpeg({ quality: 70 })
-        .toBuffer()
-    // 主色从 16px 预览统计即可，避免对原图二次解码。
-    const stats = await sharp(preview).stats()
-    const dominant = stats.dominant
-    return {
-        hash: preview.toString('base64'),
-        color: `#${channelHex(dominant.r)}${channelHex(dominant.g)}${channelHex(dominant.b)}`,
-        width,
-        height,
-    }
-}
-
-/**
- * 生成 LQIP：16px JPEG base64 与 sharp 统计主色。
- *
- * @param path 图像路径
- * @param width 原始宽
- * @param height 原始高
- * @returns LQIP 记录，不写库
- * @throws {Error} sharp 渲染或统计失败时抛出
- */
-export function createSharpLqip(
-    input: string | Buffer,
-    width: number,
-    height: number,
-): Promise<SharpLqipRecord> {
-    return createLqipFrom(input, width, height)
 }
 
 /**
@@ -391,46 +349,4 @@ export function renderVideoFrame(path: string, ffmpegPath: string): Promise<Buff
             finish(new Error(stderr.trim() || `ffmpeg 退出码 ${String(code)}`))
         })
     })
-}
-
-/**
- * 解析默认 ffmpeg 路径。
- *
- * @returns ffmpeg 可执行文件路径
- */
-export function resolveFfmpegPath(): string {
-    const override = process.env['PX_FFMPEG_PATH']
-    if (override !== undefined && override.trim() !== '') {
-        return override.trim()
-    }
-    /*
-     * 内置 ffmpeg-static 在部分环境里下载不完整，Windows 起进程会直接报 EFTYPE，
-     * 连带视频探测、缩略图与转码全部失效。系统装了 ffmpeg 时优先用它。
-     */
-    return findOnPath('ffmpeg') ?? ffmpegStatic ?? 'ffmpeg'
-}
-
-/**
- * 在 PATH 里查找可执行文件。
- *
- * @param name 可执行文件名（不含扩展名）
- * @returns 绝对路径；未找到时为 null
- */
-function findOnPath(name: string): string | null {
-    const dirs = (process.env['PATH'] ?? '').split(delimiter)
-    const file = process.platform === 'win32' ? `${name}.exe` : name
-    for (const dir of dirs) {
-        if (dir.trim() === '') {
-            continue
-        }
-        const candidate = join(dir, file)
-        try {
-            if (statSync(candidate).isFile()) {
-                return candidate
-            }
-        } catch {
-            // 目录不可读或文件不存在：继续找下一个。
-        }
-    }
-    return null
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -186,8 +186,9 @@ describe('导入与断点恢复', () => {
         // 整批只写一次 sequence.json，next 停在「起始 + 文件数」。
         const state = readSequenceState(env.dataDir)
         expect(state.next).toBe(13)
-        // 复制用的临时目录不应残留文件。
-        expect(readdirSync(join(env.dataDir, 'backup', 'tmp'))).toHaveLength(0)
+        // 复制用的临时目录不应残留文件；导入结束后连空目录也一并清掉。
+        const scratch = join(env.dataDir, 'backup', 'tmp')
+        expect(existsSync(scratch) ? readdirSync(scratch) : []).toHaveLength(0)
     })
 
     it('超过分批阈值的条目全部登记', async () => {

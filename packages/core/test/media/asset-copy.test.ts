@@ -12,7 +12,11 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as analyzeModule from '../../src/media/analyze.ts'
 import sharp from 'sharp'
-import { createAlbumPackage, type AlbumPackage } from '../../src/album/index.ts'
+import {
+    closeAllAlbumDatabases,
+    createAlbumPackage,
+    type AlbumPackage,
+} from '../../src/album/index.ts'
 import { openAppDatabase, type AppDatabase } from '../../src/database/index.ts'
 import { formatSeq } from '../../src/id/index.ts'
 import { on } from '../../src/hooks/index.ts'
@@ -25,6 +29,7 @@ let workDir: string | undefined
 let database: AppDatabase | undefined
 
 afterEach(() => {
+    closeAllAlbumDatabases()
     database?.close()
     database = undefined
     if (workDir) {

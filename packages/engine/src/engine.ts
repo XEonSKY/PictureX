@@ -13,7 +13,9 @@ import {
 import type { EnginePluginContext, ExternalEnginePlugin } from '@picturex/plugin-api'
 import type { PluginManifest } from '@picturex/contracts'
 import { createPluginManager, type BuiltinPluginHandle } from './plugins/manager'
-import { createPluginHost, type PluginHost } from '@picturex/runtime'
+import { createPluginHost, setRuntimeLogger, type PluginHost } from '@picturex/runtime'
+import { LruMap, setCoreLogger } from '@picturex/core/utils'
+import { on } from '@picturex/core/hooks'
 import { type ThumbTier } from './asset-rows'
 import { linkFolder } from '@picturex/core/album/linked'
 import { ensureLooseAlbum, populateLooseThumb } from '@picturex/core/album/loose'
@@ -68,13 +70,13 @@ import { createRoutePlugin } from './plugins/route-plugin'
 import { registerTagRoutes } from './routes/tags'
 import { registerSettingsRoutes } from './routes/settings'
 import { createTaskOrchestrator } from './task-orchestrator'
-import { createEngineReader, type AlbumSummaryView } from './engine-read'
+import { albumCountColumns, createEngineReader, type AlbumSummaryView } from './engine-read'
 import { configureInferenceLogging } from './ai/device'
 import { resolveAssetFile, toGroupSummary } from './engine-media'
 import { migrateLegacyAlbumData } from './system/migrate'
 import {
     albumRootPathOf,
-    containsControlCharacter,
+    assertValidAssetFilename,
     decodeAlbumCursor,
     decodeCursor,
     decodeLibraryCursor,
@@ -170,6 +172,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     configureNetwork(initialSettings)
     configureMirror(initialSettings)
     // 宿主不承载业务：只提供上下文、配置、日志与插件注册表，具体能力由插件装载。
+    // 统一日志出口：core / runtime 的默认 console 适配器由宿主接管，落盘与脱敏都走同一实现。
+    setCoreLogger(logger)
+    setRuntimeLogger(logger)
     const pluginHost = createPluginHost({ config: settingsStore, logger })
     await pluginHost.start()
     /** 引擎是否正在关闭：关闭后导入流水线不再收尾，避免在已关闭的数据库上继续写库。 */
@@ -218,21 +223,34 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     if (cleanedWriteLocks > 0) {
         logger.warn(`已清理 ${String(cleanedWriteLocks)} 个陈旧相册写入锁`)
     }
-    for (const album of registeredAlbums) {
-        try {
-            // 运行时索引为空时，从相册自己的数据库恢复内容；随后刷新状态。
-            importAlbumDatabase(database, album.id)
-            syncAlbumMeta(database, album.id)
-            refreshAlbumState(
-                database,
-                album.id,
-                album.root_path,
-                {},
-                album.data_dir.length > 0 ? album.data_dir : undefined,
-            )
-        } catch (error) {
-            saveAlbumStatus(database, album.id, 'error')
-            logger.warn('Album status refresh failed', { albumId: album.id, error })
+    /**
+     * 后台补齐已登记相册的索引与状态。
+     *
+     * 启动时不再同步遍历全部相册：相册数量多或位于慢盘上时，这一步会把
+     * engine.ready 拖后数秒。首屏只需要相册列表，状态可以在就绪后逐册补齐。
+     *
+     * @returns 无
+     */
+    function refreshRegisteredAlbums(): void {
+        for (const album of registeredAlbums) {
+            if (closing) {
+                return
+            }
+            try {
+                // 运行时索引为空时，从相册自己的数据库恢复内容；随后刷新状态。
+                importAlbumDatabase(database, album.id)
+                syncAlbumMeta(database, album.id)
+                refreshAlbumState(
+                    database,
+                    album.id,
+                    album.root_path,
+                    {},
+                    album.data_dir.length > 0 ? album.data_dir : undefined,
+                )
+            } catch (error) {
+                saveAlbumStatus(database, album.id, 'error')
+                logger.warn('Album status refresh failed', { albumId: album.id, error })
+            }
         }
     }
     const mediaSecret = process.env['PX_MEDIA_SECRET'] ?? randomBytes(32).toString('hex')
@@ -405,13 +423,48 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             logger.info('Re-linked existing album', { albumId: registered.id, root: target })
             return reader.readAlbumSummary(registered.id)
         }
-        const albumId = generateAlbumId()
-        const now = Date.now()
         const embedded = existsSync(join(target, '.px', 'album.json'))
-        const dataDir = embedded ? join(target, '.px') : join(options.dataDir, 'link', albumId)
-        if (embedded) {
-            openAlbumData(dataDir, target)
-        } else {
+        // 目录自带 `.px` 时复用清单里的相册 ID：新生成的 ID 与 index.db 里的
+        // album_id 不一致会让既有资产一条都导不进来，同一文件夹还会出现第二重身份。
+        const embeddedPackage = embedded ? openAlbumData(join(target, '.px'), target) : null
+        if (embeddedPackage) {
+            const registeredById = database
+                .prepare('SELECT id FROM albums WHERE id = ?')
+                .get(embeddedPackage.manifest.id) as { id: string } | undefined
+            if (registeredById) {
+                database
+                    .prepare(
+                        `UPDATE albums SET name = ?, root_path = ?, data_dir = ?,
+                            last_opened_at = ?, last_synced_at = ? WHERE id = ?`,
+                    )
+                    .run(
+                        body.name.trim(),
+                        target,
+                        embeddedPackage.dataDir,
+                        Date.now(),
+                        Date.now(),
+                        registeredById.id,
+                    )
+                await linkFolder({
+                    database,
+                    albumId: registeredById.id,
+                    root: target,
+                    deviceId: getOrCreateMachineId(options.dataDir),
+                })
+                importAlbumDatabase(database, registeredById.id)
+                logger.info('Re-linked existing album by embedded manifest', {
+                    albumId: registeredById.id,
+                    root: target,
+                })
+                return reader.readAlbumSummary(registeredById.id)
+            }
+        }
+        const albumId = embeddedPackage ? embeddedPackage.manifest.id : generateAlbumId()
+        const now = Date.now()
+        const dataDir = embeddedPackage
+            ? embeddedPackage.dataDir
+            : join(options.dataDir, 'link', albumId)
+        if (!embeddedPackage) {
             createAlbumData(dataDir, { name: body.name.trim(), id: albumId }, target)
         }
         database
@@ -463,10 +516,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         }
         const rows = database
             .prepare(
-                `SELECT album_id,
-                        COUNT(*) AS asset_count,
-                        SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END) AS image_count,
-                        SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END) AS video_count
+                `SELECT album_id, ${albumCountColumns}
                  FROM assets INDEXED BY assets_album_kind_idx
                  WHERE deleted_at IS NULL GROUP BY album_id`,
             )
@@ -489,9 +539,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     }
 
     /** 总数缓存：同一过滤条件在短时间内重复翻页时复用 COUNT 结果。 */
-    const totalCache = new Map<string, { value: number; expiresAt: number }>()
+    const totalCache = new LruMap<string, { value: number; expiresAt: number }>({ maxEntries: 64 })
     const totalCacheTtlMs = 3_000
-    const totalCacheLimit = 64
 
     /**
      * 读取或计算总数。
@@ -507,12 +556,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             return cached.value
         }
         const value = compute()
-        if (totalCache.size >= totalCacheLimit) {
-            const oldest = totalCache.keys().next().value
-            if (oldest !== undefined) {
-                totalCache.delete(oldest)
-            }
-        }
         totalCache.set(key, { value, expiresAt: now + totalCacheTtlMs })
         return value
     }
@@ -637,11 +680,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         seqs: number[],
         template: { prefix: string; start: number; pad: number },
     ): number {
-        // 与单文件重命名保持同一套字符约束：文件名只用于展示与识别，
+        // 与单文件重命名共用同一套字符约束：文件名只用于展示与识别，
         // 但任何路径分隔符/控制字符都会污染后续按 filename 的解析与导出。
-        if (/[\\/]/.test(template.prefix) || containsControlCharacter(template.prefix)) {
-            throw new AppError('BAD_REQUEST', '文件名前缀不能包含路径分隔符或控制字符')
-        }
+        assertValidAssetFilename(template.prefix, '文件名前缀')
         const ordered = [...new Set(seqs)].sort((left, right) => left - right)
         const extBySeq = new Map(readAliveSeqs(albumId, ordered).map((row) => [row.seq, row.ext]))
         const targets: { seq: number; filename: string }[] = []
@@ -689,6 +730,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     /** 任务终态对应的文案键；未知状态按原样展示。 */
     const taskStatusMessageKeys: Record<string, string> = {
         completed: 'message.task.status.completed',
+        partial: 'message.task.status.partial',
         failed: 'message.task.status.failed',
         interrupted: 'message.task.status.interrupted',
         canceled: 'message.task.status.canceled',
@@ -914,7 +956,57 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         throw new AppError('CONFLICT', '该任务不支持重新开始')
     }
 
+    /**
+     * 图库变更事件序号：只用于事件流排序，与任务事件各自独立计数。
+     */
+    let libraryEventSeq = 0
+    const unsubscribeLibraryEvents = [
+        on('asset.written', ({ albumId, seq }) => {
+            forwardLibraryChange('asset.written', albumId, [seq])
+        }),
+        on('asset.deleted', ({ albumId, seq }) => {
+            forwardLibraryChange('asset.deleted', albumId, [seq])
+        }),
+        on('asset.restored', ({ albumId, seq }) => {
+            forwardLibraryChange('asset.restored', albumId, [seq])
+        }),
+        on('asset.field', ({ albumId, seq }) => {
+            forwardLibraryChange('asset.field', albumId, [seq])
+        }),
+        on('asset.purged', ({ albumId, seqs }) => {
+            forwardLibraryChange('asset.purged', albumId, seqs)
+        }),
+        on('album.deleted', ({ albumId }) => {
+            forwardLibraryChange('album.deleted', albumId, [])
+        }),
+    ]
+
+    /**
+     * 把核心写事件转成渲染层关心的图库变更事件。
+     *
+     * @param kind 变更类型
+     * @param albumId 相册 ID
+     * @param seqs 涉及的资产序号
+     * @returns 无
+     */
+    function forwardLibraryChange(
+        kind:
+            | 'asset.written'
+            | 'asset.deleted'
+            | 'asset.restored'
+            | 'asset.purged'
+            | 'asset.field'
+            | 'album.deleted',
+        albumId: string,
+        seqs: readonly number[],
+    ): void {
+        libraryEventSeq += 1
+        options.events?.({ type: 'library.changed', seq: libraryEventSeq, kind, albumId, seqs })
+    }
+
     options.events?.({ type: 'engine.ready', seq: 1, pid: process.pid })
+    // 就绪后再补齐相册状态，避免启动路径被逐册 IO 拖住。
+    setTimeout(refreshRegisteredAlbums, 0)
     await pluginHost.use(
         createRoutePlugin({
             id: 'system',
@@ -972,6 +1064,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                     videoTranscodeQueue,
                     resolveAssetFile,
                     readCachedTotal,
+                    invalidateTotalCache: () => {
+                        totalCache.clear()
+                    },
                     sweepLinkedAlbumsThrottled: reader.sweepLinkedAlbumsThrottled,
                     refreshAlbumCounts,
                     tagAssetsInBatch,
@@ -1224,6 +1319,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             // 先取消延迟扫描，再停任务与关库：否则后台 sweep 会在库关闭后触发未处理拒绝。
             reader.dispose()
             unsubscribeExternalPlugins()
+            for (const unsubscribe of unsubscribeLibraryEvents) {
+                unsubscribe()
+            }
             // 必须先停止任务再关库：取消信号会让导入/分析流水线在下一个检查点退出，
             // 避免回调在数据库关闭后继续写库导致异常或 WAL 未落盘。
             try {

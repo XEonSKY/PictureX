@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createHmac } from 'node:crypto'
-import { signMediaUrl, verifyMediaUrl } from '../../src/media/protocol.ts'
+import { signMediaUrl, verifyMediaUrl } from '@picturex/contracts/signing'
 
 const secret = 'engine-secret'
 const albumId = '0a1b2c3d4e5f'

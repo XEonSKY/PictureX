@@ -45,6 +45,9 @@ const LAYOUT_MARKER = 'layout_version'
 /** 当前目录布局版本：`.px` 顶层只允许 trash/backup 两个目录。 */
 const LAYOUT_VERSION = 'flat-1'
 
+/** 本进程内已做过当前布局巡检的数据目录：同一进程只巡检一次。 */
+const inspectedCurrentLayouts = new Set<string>()
+
 /**
  * 已打标签、可自动迁移的基线版本。
  *
@@ -649,9 +652,13 @@ export function migrateAlbumPackage(options: MigrateAlbumPackageOptions): AlbumM
         return empty
     }
     const baseline = detectBaseline(dataDir)
-    const layoutCurrent = readLayoutMarker(dataDir) === LAYOUT_VERSION
-    if (layoutCurrent) {
-        // 已是当前布局：仍做一次幂等巡检，收拢顶层残留并收敛旧的 album.json。
+    if (readLayoutMarker(dataDir) === LAYOUT_VERSION) {
+        if (inspectedCurrentLayouts.has(dataDir)) {
+            return empty
+        }
+        // 布局标记命中后只做一次轻量巡检（收拢顶层残留、收敛旧清单），
+        // 之后同一进程内不再重复扫描；迁移本身永不再跑。
+        inspectedCurrentLayouts.add(dataDir)
         const slimmedManifest = slimAlbumManifest(dataDir, now) || normalizeManifestVersion(dataDir)
         const flattened = flattenAlbumDataDir(dataDir, now)
         return slimmedManifest || flattened

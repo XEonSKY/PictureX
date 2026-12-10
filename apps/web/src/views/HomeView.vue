@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '@picturex/contracts'
 import { PxButton, PxEmpty, PxSegmented, PxStatePanel, PxTag } from '@xeonsky/app-ui'
 import type { PxSegmentedItem } from '@xeonsky/app-ui'
@@ -27,7 +27,7 @@ import type { AlbumTab } from '@picturex/renderer/components/home/types'
 import ViewerOverlay from '@picturex/renderer/components/viewer/ViewerOverlay.vue'
 import { useAssetPages, type AssetLayout } from '@picturex/renderer/lib/asset-layout'
 import { useAssetSort } from '@picturex/renderer/lib/asset-sort'
-import { APP_EVENTS, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
+import { APP_EVENTS, appEventDetail, dispatchAppEvent } from '@picturex/renderer/lib/app-events'
 import { importableMediaExtensions } from '@picturex/contracts'
 import { startImport, verifyLinkedAlbum } from '@picturex/renderer/lib/engine'
 import { ensureGlobalTags, invalidateGlobalTags } from '@picturex/renderer/lib/global-tags'
@@ -50,7 +50,15 @@ import { usePreferences } from '@picturex/renderer/lib/preferences'
 import { resetScrollTop, useNavHome } from '@picturex/renderer/lib/use-nav-home'
 
 /** 相册内容页签，按固定顺序展示。 */
-const albumTabs: readonly AlbumTab[] = ['assets', 'groups', 'tags', 'trash', 'settings']
+const albumTabs: readonly AlbumTab[] = [
+    'assets',
+    'search',
+    'favorites',
+    'groups',
+    'tags',
+    'trash',
+    'settings',
+]
 
 /** 组件属性。 */
 const props = defineProps<{
@@ -78,7 +86,50 @@ watch(activeAlbum, (album) => {
     dispatchAppEvent(APP_EVENTS.albumOpen, album !== null)
 })
 
+/**
+ * 图库在别处发生变化时静默刷新当前视图。
+ *
+ * 只处理与当前相册相关的事件；跨相册写操作只刷新相册列表的计数与封面。
+ *
+ * @param event 图库变更事件
+ * @returns 无
+ */
+function onLibraryChanged(event: Event): void {
+    const detail = appEventDetail<'px:library-changed'>(event)
+    if (!detail) {
+        return
+    }
+    void loadAlbums(true)
+    const album = activeAlbum.value
+    if (!album) {
+        return
+    }
+    if (detail.albumId !== album.id) {
+        return
+    }
+    if (detail.kind === 'album.deleted') {
+        goHome()
+        return
+    }
+    if (tab.value === 'favorites') {
+        favoritesLoaded.value = false
+        void loadFavorites(album, false, true)
+        return
+    }
+    if (tab.value === 'trash') {
+        trashLoaded.value = false
+        void loadTrash(album)
+        return
+    }
+    void loadAssets(album, false, true)
+}
+
+onMounted(() => {
+    window.addEventListener(APP_EVENTS.libraryChanged, onLibraryChanged)
+})
+
 onBeforeUnmount(() => {
+    window.removeEventListener(APP_EVENTS.libraryChanged, onLibraryChanged)
     dispatchAppEvent(APP_EVENTS.albumOpen, false)
 })
 
@@ -586,6 +637,9 @@ function selectTab(next: AlbumTab): void {
     }
     if (next === 'favorites') {
         void loadFavorites(activeAlbum.value)
+    } else if (next === 'search') {
+        // 检索页签与媒体页共用资产列表，切过去先按当前关键词取一次结果。
+        void loadAssets(activeAlbum.value)
     } else if (next === 'trash') {
         void loadTrash(activeAlbum.value)
     } else if (next === 'tags') {

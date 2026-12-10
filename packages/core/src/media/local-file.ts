@@ -8,6 +8,7 @@
  * 供缩略图读取、相册包读取、资产分析与导出复用，避免每个模块各写一份 try/catch。
  */
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { coreLogger } from '../utils/logger'
 
 /** 本地文件状态。 */
 export type LocalFileState = 'ready' | 'missing' | 'empty' | 'invalid'
@@ -165,11 +166,7 @@ export function logLocalFileIssueOnce(key: string, message: string, detail?: unk
         }
     }
     loggedIssues.add(key)
-    if (detail === undefined) {
-        console.warn(`[local-file] ${message}`)
-    } else {
-        console.warn(`[local-file] ${message}`, detail)
-    }
+    coreLogger.warn(message, detail)
     return true
 }
 

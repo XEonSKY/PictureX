@@ -136,9 +136,17 @@ export async function waitForTask(
     options: { intervalMs?: number; timeoutMs?: number; allowFailure?: boolean } = {},
 ): Promise<TaskSummary> {
     const interval = options.intervalMs ?? 2000
-    const deadline = Date.now() + (options.timeoutMs ?? 120_000)
+    // `Number.POSITIVE_INFINITY` 表示不设上限：长任务（例如数万条的 Pixiv 同步）
+    // 的后台生命周期远长于默认等待窗口，超时只应提示「仍在后台运行」，而不是失败。
+    const deadline =
+        options.timeoutMs === undefined
+            ? Date.now() + 120_000
+            : Number.isFinite(options.timeoutMs)
+              ? Date.now() + options.timeoutMs
+              : Number.POSITIVE_INFINITY
     const terminal = new Set<TaskSummary['status']>([
         'completed',
+        'partial',
         'failed',
         'cancelled',
         'interrupted',
@@ -154,7 +162,11 @@ export async function waitForTask(
         for (;;) {
             const task = await getTask(taskId)
             if (terminal.has(task.status)) {
-                if (!options.allowFailure && task.status !== 'completed') {
+                if (
+                    !options.allowFailure &&
+                    task.status !== 'completed' &&
+                    task.status !== 'partial'
+                ) {
                     if (task.status === 'cancelled') {
                         throw new EngineRequestError('CANCELLED', '任务已取消')
                     }

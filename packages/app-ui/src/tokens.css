@@ -144,7 +144,9 @@
     --px-icon-lg: 20px;
     --px-icon-xl: 24px;
 
-    --px-font-family: 'HarmonyOS Sans SC', 'Segoe UI', 'PingFang SC', sans-serif;
+    --px-font-family:
+        /n 'HarmonyOS Sans SC', 'HarmonyOS Sans', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei',
+        sans-serif;
     /* 11 号只用于角标、行内计数等附属信息，不能用于正文。 */
     --px-font-size-11: 11px;
     --px-font-size-12: 12px;
@@ -286,6 +288,8 @@
 .px-scrollbar-host {
     scrollbar-width: none;
     scrollbar-color: transparent transparent;
+    /* 内容高度随补页跳变时，禁止浏览器滚动锚定改写 scrollTop。 */
+    overflow-anchor: none;
 }
 
 .px-scrollbar-host::-webkit-scrollbar {

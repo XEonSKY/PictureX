@@ -4,12 +4,11 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import { AppError } from '@picturex/contracts'
 import type { PixivRestoreTarget } from '@picturex/contracts'
-import sharp from 'sharp'
 import { thumbsPrepare, type AppDatabase } from '@picturex/core/db'
 import { formatSeq } from '@picturex/core/id'
 import { analyzeAssetFile } from '@picturex/core/media/analyze'
 import { persistAssetAnalysis } from '@picturex/core/media/analyze-task'
-import { renderThumbnail } from '@picturex/core/media/image'
+import { loadSharp, renderThumbnail } from '@picturex/core/media/image'
 import { putThumb, type ThumbSize } from '@picturex/core/media/thumbs/cache'
 import { ensureThumbPackIndex } from '@picturex/core/media/thumbs/integrity'
 import { pixivImageCacheKey } from './image-cache'
@@ -241,6 +240,7 @@ async function writeBackOriginal(
     let width = 0
     let height = 0
     try {
+        const sharp = await loadSharp()
         const metadata = await sharp(bytes.data).metadata()
         width = metadata.width ?? 0
         height = metadata.height ?? 0
@@ -269,14 +269,11 @@ async function writeBackOriginal(
                 options.albumId,
                 page.seq,
             )
-        // 缩略图与 LQIP 都对应旧内容，必须先失效再由写入路径重建。
+        // 缩略图对应旧内容，必须先失效再由写入路径重建。
         thumbsPrepare(
             options.database,
             'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
         ).run(options.albumId, page.seq)
-        options.database
-            .prepare('DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?')
-            .run(options.albumId, page.seq)
     })
     if (oldPath !== targetPath) {
         await rm(oldPath, { force: true }).catch(() => undefined)

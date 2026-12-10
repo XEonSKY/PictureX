@@ -29,10 +29,12 @@ interface DragState {
     readonly axis: 'x' | 'y'
     /** 按下时的鼠标坐标 */
     readonly start: number
-    /** 按下时的滚动位置 */
-    readonly startScroll: number
-    /** 每滚动 1px 对应的鼠标位移 */
-    readonly ratio: number
+    /** 按下时滑块相对轨道的偏移 */
+    readonly startOffset: number
+    /** 按下时轨道长度 */
+    readonly track: number
+    /** 按下时滑块长度 */
+    readonly thumbLength: number
 }
 
 /** 已挂载的滚动条实例。 */
@@ -112,6 +114,11 @@ export function attachOverlayScrollbar(host: HTMLElement): OverlayScrollbar | nu
      * @returns 无
      */
     function measure(): void {
+        // 拖动期间冻结几何：内容高度随补页变化时，重算滑块长度会让滑块在指针下跳动。
+        // 拖动结束后 stopDrag 会补一次 measure。
+        if (dragging) {
+            return
+        }
         const rect = host.getBoundingClientRect()
         const { clientWidth, clientHeight, scrollWidth, scrollHeight } = host
         const hasVertical = scrollHeight > clientHeight + 1
@@ -165,6 +172,10 @@ export function attachOverlayScrollbar(host: HTMLElement): OverlayScrollbar | nu
      */
     function syncThumb(): void {
         if (!metrics) {
+            return
+        }
+        // 拖动期间滑块位置由指针位移直接写入，避免按（可能已变化的）内容高度重算而抖动。
+        if (dragging) {
             return
         }
         verticalOffset =
@@ -239,6 +250,29 @@ export function attachOverlayScrollbar(host: HTMLElement): OverlayScrollbar | nu
         show()
     }
 
+    /**
+     * 祖先容器滚动后重新测量位置。
+     *
+     * 轨道固定在 `document.body` 上，祖先滚动（设置页分类栏、抽屉、弹窗内列表）
+     * 不会触发宿主自身的尺寸变化；这里监听捕获阶段的滚动事件，按帧重算矩形。
+     * 宿主自己的滚动由 `onScroll` 处理，避免每帧强制布局。
+     *
+     * @param event 滚动事件
+     * @returns 无
+     */
+    function onAncestorScroll(event: Event): void {
+        if (event.target === host || dragging) {
+            return
+        }
+        if (frame !== null) {
+            return
+        }
+        frame = requestAnimationFrame(() => {
+            frame = null
+            measure()
+        })
+    }
+
     /** 处理鼠标进入。 */
     function onEnter(): void {
         hovering = true
@@ -288,9 +322,11 @@ export function attachOverlayScrollbar(host: HTMLElement): OverlayScrollbar | nu
         dragging = {
             axis,
             start: axis === 'y' ? event.clientY : event.clientX,
-            startScroll: axis === 'y' ? host.scrollTop : host.scrollLeft,
-            ratio: maxScroll / movable,
+            startOffset: axis === 'y' ? verticalOffset : horizontalOffset,
+            track: travel,
+            thumbLength,
         }
+        host.classList.add('px-scrollbar-dragging')
         show()
         window.addEventListener('mousemove', onDragMove)
         window.addEventListener('mouseup', stopDrag)
@@ -301,22 +337,46 @@ export function attachOverlayScrollbar(host: HTMLElement): OverlayScrollbar | nu
         if (!dragging) {
             return
         }
-        const current = dragging.axis === 'y' ? event.clientY : event.clientX
-        const delta = (current - dragging.start) * dragging.ratio
-        const next = dragging.startScroll + delta
-        if (dragging.axis === 'y') {
+        const axis = dragging.axis
+        // 每次移动都按当前内容高度重算映射：补页或跨区 seek 改变 scrollHeight 后仍然跟手。
+        const maxScroll =
+            axis === 'y'
+                ? host.scrollHeight - host.clientHeight
+                : host.scrollWidth - host.clientWidth
+        const movable = Math.max(0, dragging.track - dragging.thumbLength)
+        if (movable <= 0 || maxScroll <= 0) {
+            return
+        }
+        const current = axis === 'y' ? event.clientY : event.clientX
+        const offset = Math.min(
+            movable,
+            Math.max(0, dragging.startOffset + current - dragging.start),
+        )
+        const next = (offset / movable) * maxScroll
+        if (axis === 'y') {
             host.scrollTop = next
+            verticalOffset = offset
+            verticalThumb.style.transform = `translateY(${String(offset)}px)`
         } else {
             host.scrollLeft = next
+            horizontalOffset = offset
+            horizontalThumb.style.transform = `translateX(${String(offset)}px)`
         }
-        syncThumb()
     }
 
     /** 结束拖动。 */
     function stopDrag(): void {
+        if (!dragging) {
+            return
+        }
         dragging = null
+        host.classList.remove('px-scrollbar-dragging')
         window.removeEventListener('mousemove', onDragMove)
         window.removeEventListener('mouseup', stopDrag)
+        // 拖动期间暂停了测量；松手后按最新内容高度校准滑块并补一次滚动检查，
+        // 否则「拖到底部」松开后不会触发补页。
+        measure()
+        host.dispatchEvent(new Event('scroll'))
         if (!hovering) {
             show()
         }
@@ -406,6 +466,8 @@ export function attachOverlayScrollbar(host: HTMLElement): OverlayScrollbar | nu
     intersection.observe(host)
 
     window.addEventListener('resize', scheduleUpdate)
+    // capture 阶段能收到祖先滚动容器的事件；scroll 本身不冒泡。
+    window.addEventListener('scroll', onAncestorScroll, { capture: true, passive: true })
 
     update()
     if (host.scrollHeight > host.clientHeight + 1 || host.scrollWidth > host.clientWidth + 1) {
@@ -429,6 +491,7 @@ export function attachOverlayScrollbar(host: HTMLElement): OverlayScrollbar | nu
             window.removeEventListener('mousemove', onDragMove)
             window.removeEventListener('mouseup', stopDrag)
             window.removeEventListener('resize', scheduleUpdate)
+            window.removeEventListener('scroll', onAncestorScroll, { capture: true })
             host.removeEventListener('scroll', onScroll)
             host.removeEventListener('mouseenter', onEnter)
             host.removeEventListener('mouseleave', onLeave)

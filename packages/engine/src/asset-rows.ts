@@ -50,6 +50,8 @@ export interface AssetRow {
     size?: number
     /** 入库时间戳，缺省时按 null 处理 */
     added_at?: number | null
+    /** 删除时间戳，缺省时按 null 处理 */
+    deleted_at?: number | null
     sort_value?: number
 }
 
@@ -179,6 +181,8 @@ export function toAssetSummary(
     size: number
     /** 入库时间戳；历史记录缺列时为 null */
     addedAt: number | null
+    /** 移入回收站时间；未删除时为 null */
+    deletedAt: number | null
     favorite: boolean
     thumbUrl: string
     thumbUrls: Partial<Record<number, string>>
@@ -197,6 +201,7 @@ export function toAssetSummary(
         takenAt: row.taken_at,
         size: row.size ?? 0,
         addedAt: row.added_at ?? null,
+        deletedAt: row.deleted_at ?? null,
         favorite: row.favorite === 1,
         thumbUrl: buildMediaUrl(mediaSecret, row.album_id, row.seq, 'thumb'),
         thumbUrls: buildThumbUrls(
@@ -229,7 +234,7 @@ export function getAssetRow(
     return database
         .prepare(
             `SELECT global_id, album_id, seq, filename, kind, width, height, size, taken_at,
-                    added_at, favorite
+                    added_at, deleted_at, favorite
              FROM assets
              WHERE album_id = ? AND seq = ?`,
         )

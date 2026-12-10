@@ -11,6 +11,8 @@ const props = defineProps<{
     albumId: string
     /** 已勾选的回收站条目；非空时只清理这些条目 */
     selectedSeqs?: number[]
+    /** 回收站当前条目数；为 0 时禁用清空 */
+    itemCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -22,6 +24,21 @@ const targetSeqs = computed(() => {
     const seqs = props.selectedSeqs ?? []
     return seqs.length > 0 ? seqs : undefined
 })
+
+/** 是否只清理选中项。 */
+const hasSelection = computed(() => (props.selectedSeqs?.length ?? 0) > 0)
+
+/** 按钮文案随选择切换，避免「清空回收站」被误读成只清选中项。 */
+const actionLabel = computed(() =>
+    hasSelection.value
+        ? t('trash.purgeSelected', { count: props.selectedSeqs?.length ?? 0 })
+        : t('trash.purge'),
+)
+
+/** 没有任何条目时不允许打开确认框。 */
+const canPurge = computed(
+    () => Boolean(props.albumId) && (hasSelection.value || (props.itemCount ?? 1) > 0),
+)
 
 const dialogOpen = ref(false)
 const purging = ref(false)
@@ -85,8 +102,8 @@ async function submitPurge(): Promise<void> {
     <div class="trash-toolbar">
         <p v-if="error" class="trash-toolbar__error" role="alert">{{ error }}</p>
         <p v-else-if="message" class="trash-toolbar__result" role="status">{{ message }}</p>
-        <PxButton size="small" :disabled="!props.albumId" @click="openDialog">
-            {{ t('trash.purge') }}
+        <PxButton size="small" :disabled="!canPurge" @click="openDialog">
+            {{ actionLabel }}
         </PxButton>
 
         <PxDialog

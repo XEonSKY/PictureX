@@ -1,3 +1,4 @@
+import { escapeLike } from '@picturex/core/utils'
 import { AppError } from '@picturex/contracts'
 import type {
     PixivAuthorPage,
@@ -513,16 +514,6 @@ FROM counts
 LEFT JOIN linked ON linked.tag = counts.tag
 LEFT JOIN local_cover ON local_cover.tag = counts.tag
 LEFT JOIN pixiv_tags AS profile ON profile.tag = counts.tag`
-}
-
-/**
- * 转义 LIKE 模式中的通配符，使用户输入按字面量匹配。
- *
- * @param value 用户输入
- * @returns 可安全拼进 %...% 的字符串
- */
-function escapeLike(value: string): string {
-    return value.replace(/[\\%_]/g, (character) => `\\` + character)
 }
 
 /**

@@ -2,7 +2,11 @@ import { renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AppDatabase } from '../../database'
 import { thumbsPrepare } from '../../database/thumbs'
-import { ensureThumbPackIndex, removeCorruptThumbPack } from './integrity'
+import {
+    ensureThumbPackIndex,
+    invalidateThumbPackHealth,
+    removeCorruptThumbPack,
+} from './integrity'
 import { listThumbEntries, rewriteThumbPack, type ThumbEntry } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
 
@@ -163,6 +167,8 @@ export function compactThumbPacks(database: AppDatabase, dataDir: string): Compa
     let removed = 0
     for (const size of allSizes) {
         const result = compactThumbPack(database, cacheRoot, size)
+        // 重写 pack 后 revision 必然变化，健康缓存必须一起失效。
+        invalidateThumbPackHealth(cacheRoot, size)
         bytes += result.bytes
         removed += result.removed
     }

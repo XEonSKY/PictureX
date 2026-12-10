@@ -57,7 +57,8 @@ describe('app.db 被删除后的恢复', () => {
         const tables = tableNames(path)
         expect(tables).toContain('albums')
         expect(tables).toContain('assets')
-        expect(tables).toContain('thumb_cache')
+        // 旧缩略图表已从基线移除，索引统一放在数据根的 thumbs.db。
+        expect(tables).not.toContain('thumb_cache')
     })
 
     it('主库被删但残留 WAL/SHM 时先旁置再建空库', () => {
@@ -128,7 +129,8 @@ describe('app.db 被截断后的恢复', () => {
         truncateSync(path, 0)
         const tables = tableNames(path)
         expect(tables).toContain('albums')
-        expect(tables).toContain('thumb_cache')
+        // 旧缩略图表已从基线移除，索引统一放在数据根的 thumbs.db。
+        expect(tables).not.toContain('thumb_cache')
         // 0 字节是合法空库，没有可保留的坏页，不产生 corrupt 备份。
         expect(readdirSync(dir).some((name) => name.includes('.corrupt-'))).toBe(false)
     })

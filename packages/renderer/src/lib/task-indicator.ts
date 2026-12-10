@@ -8,9 +8,6 @@ const activeStatuses = new Set<TaskSummary['status']>(['pending', 'running', 'pa
 /** 进行中的任务快照；多个页面共享同一份。 */
 const activeTasks = ref<TaskSummary[]>([])
 
-/** 最近一次读取的任务总数，供任务页之外的地方做轻量提示。 */
-const totalTasks = ref(0)
-
 /** 请求序号：连续刷新时丢弃过期响应。 */
 let requestId = 0
 
@@ -26,7 +23,6 @@ export async function refreshTaskIndicator(): Promise<void> {
         if (current !== requestId) {
             return
         }
-        totalTasks.value = page.items.length
         activeTasks.value = page.items.filter((task) => activeStatuses.has(task.status))
     } catch {
         // 引擎未就绪或暂时断开时保留上一次结果，悬浮按钮不闪。
@@ -41,10 +37,8 @@ export async function refreshTaskIndicator(): Promise<void> {
 export function useTaskIndicator(): {
     /** 进行中的任务 */
     activeTasks: typeof activeTasks
-    /** 最近一次读取到的任务条数 */
-    totalTasks: typeof totalTasks
     /** 手动刷新 */
     refresh: typeof refreshTaskIndicator
 } {
-    return { activeTasks, totalTasks, refresh: refreshTaskIndicator }
+    return { activeTasks, refresh: refreshTaskIndicator }
 }

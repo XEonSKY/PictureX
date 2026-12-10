@@ -103,6 +103,31 @@ export interface PluginsChangedEvent extends EventBase {
     readonly at: number
 }
 
+/** 图库变更类型：资产与相册的写操作广播给其它视图。 */
+export type LibraryChangeKind =
+    | 'asset.written'
+    | 'asset.deleted'
+    | 'asset.restored'
+    | 'asset.purged'
+    | 'asset.field'
+    | 'album.deleted'
+
+/**
+ * 图库数据变更事件。
+ *
+ * 事件只带「变了什么」，不带完整数据：渲染层据此失效资源并重读当前视图，
+ * 跨窗口与查看器内的操作也能即时反映到主列表与计数。
+ */
+export interface LibraryChangedEvent extends EventBase {
+    readonly type: 'library.changed'
+    /** 变更类型 */
+    readonly kind: LibraryChangeKind
+    /** 相册 ID */
+    readonly albumId: string
+    /** 涉及的资产序号；相册级变更为空 */
+    readonly seqs: readonly number[]
+}
+
 /** 引擎崩溃事件。 */
 export interface EngineCrashedEvent extends EventBase {
     readonly type: 'engine.crashed'
@@ -118,6 +143,7 @@ export type EngineEvent =
     | PixivImageEvent
     | PixivRefreshEvent
     | PluginsChangedEvent
+    | LibraryChangedEvent
     | EngineCrashedEvent
 
 /** 引擎事件类型名。 */

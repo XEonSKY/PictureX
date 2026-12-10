@@ -36,7 +36,14 @@ export type { PictureXUpdateApi, UpdateChannel, UpdatePhase, UpdateStatus } from
 
 /** 应用错误码。 */
 export type AppErrorCode =
-    'BAD_REQUEST' | 'NOT_FOUND' | 'METHOD_NOT_ALLOWED' | 'CONFLICT' | 'UNAVAILABLE' | 'INTERNAL'
+    | 'BAD_REQUEST'
+    | 'NOT_FOUND'
+    | 'METHOD_NOT_ALLOWED'
+    | 'CONFLICT'
+    | 'UNAVAILABLE'
+    | 'RATE_LIMITED'
+    | 'UNAUTHORIZED'
+    | 'INTERNAL'
 
 /** 请求信封。 */
 export interface RequestEnvelope {

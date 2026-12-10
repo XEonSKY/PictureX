@@ -58,14 +58,13 @@ afterAll(() => {
 })
 
 describe('analyzeAssetFile 单次解码派生', () => {
-    it('一次解码得到 thumb、thumbSmall、phash 与 lqip', async () => {
+    it('一次解码得到 thumb、thumbSmall 与 phash', async () => {
         const result = await analyzeAssetFile({ path: risingPath, kind: 'image' })
 
         expect(result.thumb).not.toBeNull()
         expect(result.thumbSmall).not.toBeNull()
         expect(result.phash).not.toBeNull()
-        expect(result.lqip).not.toBeNull()
-        if (!result.thumb || !result.thumbSmall || !result.phash || !result.lqip) {
+        if (!result.thumb || !result.thumbSmall || !result.phash) {
             throw new Error('分析结果缺少派生数据')
         }
 
@@ -80,8 +79,6 @@ describe('analyzeAssetFile 单次解码派生', () => {
         expect(small.height ?? 0).toBeLessThanOrEqual(64)
 
         expect(result.phash).toMatch(/^[0-9a-f]{16}$/)
-        expect(result.lqip.color).toMatch(/^#[0-9a-f]{6}$/)
-        expect(result.lqip.hash.length).toBeGreaterThan(0)
         expect(result.width).toBe(gradientWidth)
         expect(result.height).toBe(gradientHeight)
         expect(result.orientation).toBe(1)
@@ -109,7 +106,6 @@ describe('analyzeAssetFile 单次解码派生', () => {
             thumb: null,
             thumbSmall: null,
             phash: null,
-            lqip: null,
             width: 10,
             height: 20,
         })

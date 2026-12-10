@@ -14,10 +14,12 @@ import {
     writeFileSync,
 } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { extname, join, normalize, resolve, sep } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { createEngine } from '@picturex/engine'
 import { createPixivEnginePlugin } from '@picturex/plugin-pixiv'
 import { verifyCacheUrl } from '@picturex/contracts/cache-url'
+import { isPathInside, LruMap } from '@picturex/core/utils'
+import { brotliCompressSync, gzipSync } from 'node:zlib'
 import { verifyFileUrl } from '@picturex/contracts/file-url'
 import { verifyMediaUrl } from '@picturex/contracts/media-url'
 import { resolveInsideRoot } from '@picturex/core/utils'
@@ -170,15 +172,6 @@ function queryToken(request: IncomingMessage): string | undefined {
  * @param target 目标路径
  * @returns 是否合法
  */
-function inside(root: string, target: string): boolean {
-    const normalizedRoot = normalize(root)
-    const normalizedTarget = normalize(target)
-    return (
-        normalizedTarget === normalizedRoot ||
-        normalizedTarget.startsWith(`${normalizedRoot}${sep}`)
-    )
-}
-
 /**
  * 发送媒体文件，支持 Range。
  *
@@ -188,6 +181,36 @@ function inside(root: string, target: string): boolean {
  * @param mime 内容类型
  * @returns 无
  */
+/** 可压缩的静态类型：字体与图片本身已压缩，跳过。 */
+const compressiblePattern = /\.(?:js|mjs|css|html|json|svg|txt|map)$/i
+
+/** 压缩结果缓存：同一文件的 brotli 结果复用，避免每次请求重新压缩。 */
+const compressionCache = new LruMap<string, Buffer>({
+    maxEntries: 32,
+    maxBytes: 64 * 1024 * 1024,
+    sizeOf: (value) => value.length,
+})
+
+/**
+ * 为静态资源做内容压缩。
+ *
+ * @param file 文件路径
+ * @param mtimeMs 修改时间
+ * @param encoding 目标编码
+ * @returns 压缩后的字节
+ */
+function compressStatic(file: string, mtimeMs: number, encoding: 'br' | 'gzip'): Buffer {
+    const key = `${file}|${String(mtimeMs)}|${encoding}`
+    const cached = compressionCache.get(key)
+    if (cached) {
+        return cached
+    }
+    const source = readFileSync(file)
+    const compressed = encoding === 'br' ? brotliCompressSync(source) : gzipSync(source)
+    compressionCache.set(key, compressed)
+    return compressed
+}
+
 function sendFile(
     request: IncomingMessage,
     response: ServerResponse,
@@ -199,10 +222,28 @@ function sendFile(
         response.end('Not Found')
         return
     }
-    const size = statSync(file).size
+    const stat = statSync(file)
+    const size = stat.size
     const range = request.headers.range
     response.setHeader('accept-ranges', 'bytes')
     response.setHeader('content-type', mime)
+    if (!range && size > 1024 && compressiblePattern.test(file)) {
+        const accepted = request.headers['accept-encoding'] ?? ''
+        const encoding =
+            accepted.includes('br') && size > 4096
+                ? 'br'
+                : accepted.includes('gzip')
+                  ? 'gzip'
+                  : null
+        if (encoding) {
+            const compressed = compressStatic(file, stat.mtimeMs, encoding)
+            response.setHeader('content-encoding', encoding)
+            response.setHeader('vary', 'accept-encoding')
+            response.setHeader('content-length', String(compressed.length))
+            response.end(compressed)
+            return
+        }
+    }
     if (!range) {
         response.setHeader('content-length', String(size))
         createReadStream(file).pipe(response)
@@ -370,7 +411,9 @@ async function handleMedia(
             ? pixivCacheDir(dataDir)
             : join(dataDir, 'cache', 'remote')
         const file = join(cacheRoot, ...cached.split('/'))
-        const realFile = inside(cacheRoot, file) ? await resolveInsideRoot(cacheRoot, file) : null
+        const realFile = isPathInside(cacheRoot, file, { allowEqual: true })
+            ? await resolveInsideRoot(cacheRoot, file)
+            : null
         if (realFile === null) {
             response.statusCode = 403
             response.end('Forbidden')
@@ -413,7 +456,7 @@ async function handlePluginAsset(
     const file = resolve(pluginsRoot, relative)
     // 词法前缀之外还要解析真实路径：插件目录里的符号链接不能越界读取。
     const realFile = await resolveInsideRoot(pluginsRoot, file)
-    if (!inside(pluginsRoot, file) || realFile === null) {
+    if (!isPathInside(pluginsRoot, file, { allowEqual: true }) || realFile === null) {
         response.statusCode = 403
         response.end('Forbidden')
         return
@@ -448,9 +491,17 @@ async function handleStatic(
         return
     }
     const file = resolve(webDist, `.${decoded === '/' ? '/index.html' : decoded}`)
-    const realFile = inside(webDist, file) ? await resolveInsideRoot(webDist, file) : null
+    const realFile = isPathInside(webDist, file, { allowEqual: true })
+        ? await resolveInsideRoot(webDist, file)
+        : null
     if (realFile !== null && existsSync(realFile) && statSync(realFile).isFile()) {
         sendFile(request, response, realFile, contentType(realFile))
+        return
+    }
+    // 带扩展名的请求是静态资源：未命中就返回 404，不能把 index.html 当作 JS/CSS 发出去。
+    if (extname(decoded).length > 0) {
+        response.statusCode = 404
+        response.end('Not Found')
         return
     }
     sendFile(request, response, join(webDist, 'index.html'), 'text/html; charset=utf-8')

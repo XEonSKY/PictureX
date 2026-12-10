@@ -370,6 +370,18 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
     router.post(exportPixivRoute, () => exportPixivData(database, options.dataDir))
 
     router.post(syncPixivRoute, (ctx) => {
+        // 同一相册只允许一个同步任务在跑：重复发起会共享进程级限流冷却，
+        // 并让两个任务同时推进同一个断点，进一步放大 429 与截断。
+        const running = taskCenter
+            .list({ albumId: ctx.params.albumId, limit: 50 })
+            .items.find(
+                (item) =>
+                    item.type === 'pixiv-sync' &&
+                    (item.status === 'pending' || item.status === 'running'),
+            )
+        if (running) {
+            return { taskId: running.id }
+        }
         const task = taskCenter.create({
             type: 'pixiv-sync',
             albumId: ctx.params.albumId,

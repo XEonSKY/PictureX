@@ -41,13 +41,13 @@ export function createViewerPlugin(options: ViewerPluginOptions): PluginDefiniti
                 // 运行期打开开关时不再依赖插件重新装配，避免出现「没有处理器」。
                 registerViewerIpc(options)
                 if (enabled) {
-                    applyStandaloneViewerAssociation(true)
+                    applyStandaloneViewerAssociation(true, ctx.pxLogger.warn)
                     ctx.pxLogger.info('Standalone viewer enabled')
                 } else {
                     ctx.pxLogger.info('Standalone viewer disabled')
                 }
                 ctx.effect(() => () => {
-                    applyStandaloneViewerAssociation(false)
+                    applyStandaloneViewerAssociation(false, ctx.pxLogger.warn)
                     ipcMain.removeHandler(windowIpcChannels.viewerGetState)
                     ipcMain.removeHandler(windowIpcChannels.viewerOpenPaths)
                     ipcMain.removeHandler(windowIpcChannels.viewerStep)

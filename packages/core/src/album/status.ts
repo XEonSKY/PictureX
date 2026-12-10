@@ -1,6 +1,14 @@
-import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import {
+    appendFileSync,
+    existsSync,
+    mkdirSync,
+    renameSync,
+    rmdirSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AppDatabase } from '@picturex/core/db'
 import { albumProbeDir } from './layout'
 
@@ -33,6 +41,8 @@ export interface ProbeOptions {
     readonly ioProfile?: AlbumCapabilities['ioProfile']
     /** 当前时间，便于测试 */
     readonly now?: number
+    /** 忽略缓存的能力结果，重新写文件探测 */
+    readonly force?: boolean
 }
 
 /**
@@ -87,8 +97,11 @@ export function probeAlbumCapabilities(
     } finally {
         try {
             rmSync(probeDir, { recursive: true, force: true })
+            // `backup/` 只在探测时用到：探针目录删掉后父目录若已空，一并清理，
+            // 否则每个相册的 `.px` 都会常驻一个空 backup 目录。
+            rmdirSync(dirname(probeDir))
         } catch {
-            // 探测目录清理失败不影响结果
+            // 目录非空或删除失败时保留，清理动作不影响探测结果
         }
     }
 
@@ -205,9 +218,51 @@ export function refreshAlbumState(
     options: ProbeOptions = {},
     dataDir: string = root,
 ): { status: AlbumStatus; capabilities: AlbumCapabilities } {
-    const capabilities = probeAlbumCapabilities(root, options, dataDir)
-    const status = resolveAlbumStatus(capabilities, existsSync(root))
-    saveAlbumCapabilities(database, albumId, capabilities)
-    saveAlbumStatus(database, albumId, status)
+    const reachable = existsSync(root)
+    const cached = options.force ? null : readCachedCapabilities(database, albumId)
+    // 启动期不给每个相册都写探针文件：能力结果已经落库时直接复用，
+    // 只按「目录是否可达」重算在线/离线；真正的重新探测由设置页显式触发。
+    const capabilities = cached ?? probeAlbumCapabilities(root, options, dataDir)
+    const status = resolveAlbumStatus(capabilities, reachable)
+    if (cached === null) {
+        saveAlbumCapabilities(database, albumId, capabilities)
+    }
+    if (readAlbumStatus(database, albumId) !== status) {
+        saveAlbumStatus(database, albumId, status)
+    }
     return { status, capabilities }
+}
+
+/**
+ * 读取已缓存的能力结果。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @returns 能力；未缓存或结构不完整时返回 null
+ */
+function readCachedCapabilities(database: AppDatabase, albumId: string): AlbumCapabilities | null {
+    const row = database
+        .prepare('SELECT capabilities_json FROM albums WHERE id = ?')
+        .get(albumId) as { capabilities_json: string } | undefined
+    if (!row || row.capabilities_json.length <= 2) {
+        return null
+    }
+    try {
+        const parsed = JSON.parse(row.capabilities_json) as Partial<AlbumCapabilities>
+        if (
+            typeof parsed.ioProfile !== 'string' ||
+            typeof parsed.writable !== 'boolean' ||
+            typeof parsed.atomicRename !== 'boolean' ||
+            typeof parsed.appendable !== 'boolean' ||
+            typeof parsed.caseSensitive !== 'boolean' ||
+            typeof parsed.longPath !== 'boolean' ||
+            typeof parsed.watchReliable !== 'boolean' ||
+            typeof parsed.latencyMs !== 'number'
+        ) {
+            return null
+        }
+        return parsed as AlbumCapabilities
+    } catch {
+        return null
+    }
 }

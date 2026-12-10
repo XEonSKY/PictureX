@@ -62,6 +62,19 @@ describe('resolveListColumns', () => {
         expect(layout.template).toContain('minmax(160px, 1fr)')
     })
 
+    it('回收站窄屏最后才放弃操作列', () => {
+        const layout = resolveListColumns(400, 12, { trash: true })
+        expect(layout.showFavorite).toBe(false)
+        expect(layout.showActions).toBe(true)
+        expect(layout.template).toContain('72px')
+    })
+
+    it('回收站极窄时操作列也保持最小可用列', () => {
+        const layout = resolveListColumns(300, 12, { trash: true })
+        expect(layout.showActions).toBe(false)
+        expect(trackCount(layout.template)).toBe(3)
+    })
+
     it('极窄窗口只剩选择、缩略图与名称列', () => {
         const layout = resolveListColumns(300)
         expect(layout.showActions).toBe(false)

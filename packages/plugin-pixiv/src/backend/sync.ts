@@ -17,6 +17,7 @@ import {
 import { parseJsonStringArray } from './json-array'
 import { downloadMissingPages } from './pages'
 import { resolveDeviceId, upsertPixivWork } from './store'
+import { sleep } from '@picturex/core/utils'
 
 /**
  * 同步流程使用的客户端能力。
@@ -50,12 +51,52 @@ interface PixivSyncClient {
 const DEFAULT_LIMIT = 100
 
 /**
- * 连续请求失败的熔断阈值。
+ * 连续上游请求失败的计数阈值。
  *
- * 上游持续拒绝（限流、代理异常）时继续按条数推进只会让进度涨、数据不落库；
- * 达到阈值就带断点停下，交给下一次同步重试。
+ * 达到该次数后才开始按时间窗判断是否熔断；未达到时只做有界退避，
+ * 避免一次瞬时抖动就让大任务提前收尾。
  */
-const MAX_CONSECUTIVE_FAILURES = 8
+const CONSECUTIVE_FAILURE_THRESHOLD = 8
+
+/**
+ * 连续失败的持续时长窗口（毫秒）。
+ *
+ * 只有同一段连续失败从首次失败起持续超过该窗口，才截断任务并保留断点；
+ * 窗口内任何一次成功处理都会清零计数与起点，任务继续正常推进。
+ */
+const CONSECUTIVE_FAILURE_WINDOW_MS = 120_000
+
+/** 连续失败退避的基数（毫秒）。 */
+const FAILURE_BACKOFF_BASE_MS = 50
+
+/** 连续失败退避的上限（毫秒）。 */
+const FAILURE_BACKOFF_MAX_MS = 200
+
+/**
+ * 计算连续上游失败的退避时长。
+ *
+ * 指数增长并封顶，避免瞬时抖动时高速空转上游，也不会让单条失败等待过久。
+ *
+ * @param failures 当前连续失败次数
+ * @returns 退避毫秒数
+ */
+function consecutiveFailureBackoffMs(failures: number): number {
+    const exponential = FAILURE_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1)
+    return Math.min(FAILURE_BACKOFF_MAX_MS, exponential)
+}
+
+/**
+ * 判断错误是否表示 Pixiv 认证失效。
+ *
+ * 401/403 由客户端统一映射为 UNAUTHORIZED；它不是可重试的上游连续失败，
+ * 必须直接让任务失败并提示重新登录，而不是计入熔断。
+ *
+ * @param error 捕获的错误
+ * @returns 认证失效时返回 true
+ */
+function isAuthFailure(error: unknown): boolean {
+    return error instanceof AppError && error.code === 'UNAUTHORIZED'
+}
 
 /**
  * 判断取消信号是否已触发。
@@ -68,18 +109,6 @@ const MAX_CONSECUTIVE_FAILURES = 8
  */
 function isAborted(signal: AbortSignal | undefined): boolean {
     return signal?.aborted === true
-}
-
-/**
- * 等待指定毫秒。
- *
- * @param ms 等待时长
- * @returns 等待完成后兑现
- */
-function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => {
-        globalThis.setTimeout(resolve, ms)
-    })
 }
 
 /** 单个资产最多新增绑定的 Pixiv 标签数。 */
@@ -198,6 +227,8 @@ export interface PixivSyncOptions {
     readonly autoBookmarkAfterDownload?: boolean
     /** 日志；自动下载与自动收藏都是 best-effort，失败只记日志不影响同步结果 */
     readonly logger?: PixivDownloadLogger
+    /** 注入当前时间（毫秒），仅用于连续失败时间窗；省略时使用 Date.now */
+    readonly now?: () => number
 }
 
 /** Pixiv 同步统计。 */
@@ -224,6 +255,10 @@ export interface PixivSyncResult {
     readonly downloadFailed: number
     /** 上游连续限流、本轮提前收尾并保留游标时为 true */
     readonly truncated?: boolean
+    /** 提前收尾的原因：限流或连续失败 */
+    readonly truncatedReason?: 'rate-limit' | 'consecutive-failures'
+    /** 本轮实际处理（走完同步分支）的资产数；仅提前收尾时输出，用于任务进度停在真实位置 */
+    readonly processed?: number
 }
 
 /**
@@ -615,6 +650,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
     const client = factory(credentials.accessToken)
     const batchSize =
         options.limit !== undefined && options.limit > 0 ? options.limit : DEFAULT_LIMIT
+    const now = options.now ?? Date.now
 
     const details = new Map<string, PixivIllustDetail>()
     const unavailable = new Set<string>()
@@ -668,12 +704,21 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
         refreshStale,
     )
     let truncated = false
+    /** 提前收尾的原因；只有 truncated 时有值。 */
+    let truncatedReason: 'rate-limit' | 'consecutive-failures' | undefined
     /** 相册媒体根；undefined 表示尚未解析，null 表示相册根不可用。 */
     let albumMediaRoot: string | null | undefined
     /** 本轮因本地文件缺失而被标记的作品数，用于日志观测。 */
     let fileMissing = 0
-    /** 连续请求失败数；成功一次就清零，超过阈值时带断点收尾。 */
+    /** 连续上游请求失败数；任何有效结果（成功、缓存命中、缺失）都清零。 */
     let consecutiveFailures = 0
+    /** 当前连续失败段的首次失败时间；计数清零时同步重置。 */
+    let consecutiveFailureStartedAt = 0
+    /** 重置连续失败计数与时间窗起点：缓存命中、缺失、成功写入等有效处理都走这里。 */
+    const resetConsecutiveFailures = (): void => {
+        consecutiveFailures = 0
+        consecutiveFailureStartedAt = 0
+    }
     // 任务开始就先报总数，避免界面长期停在「0 / 未知」。
     options.onProgress?.({ done, total, current: null })
     batches: for (;;) {
@@ -735,6 +780,8 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
             try {
                 if (!parsed) {
                     missing += 1
+                    // 无法解析属于「已处理」，不是上游连续失败，必须清零计数。
+                    resetConsecutiveFailures()
                     continue
                 }
                 /** 本资产是否命中了完整的本地作品缓存。 */
@@ -751,6 +798,8 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                         details.set(parsed.illustId, hit)
                         detail = hit
                         fromCache += 1
+                        // 缓存命中说明上游链路不是连续失败，清零避免虚增熔断计数。
+                        resetConsecutiveFailures()
                         if (albumMediaRoot === undefined) {
                             albumMediaRoot = resolveAlbumMediaRoot(
                                 options.database,
@@ -803,6 +852,8 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                             isPixivWorkMissing(options.database, parsed.illustId, missingFreshAfter)
                         ) {
                             missing += 1
+                            // 作品已删除属于确定结果，不是上游连续失败。
+                            resetConsecutiveFailures()
                             continue
                         }
                         if (failures.has(parsed.illustId)) {
@@ -833,30 +884,54 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                                 }
                                 // 连续限流说明上游窗口还没恢复：停止本轮并保留游标，下次继续。
                                 truncated = true
+                                truncatedReason = 'rate-limit'
                                 stopBatches = true
                                 skipCheckpoint = true
                                 break
                             }
+                            if (isAuthFailure(error)) {
+                                // 认证失效不是可重试的连续失败：先保留已有断点，再直接让任务失败。
+                                skipCheckpoint = true
+                                if (resumable && savedCursor !== null) {
+                                    saveSyncCursor(options.database, options.albumId, savedCursor)
+                                }
+                                throw error
+                            }
                             if (!isMissingIllust(error)) {
                                 failures.set(parsed.illustId, error)
                                 failed += 1
+                                const failedAt = now()
+                                if (consecutiveFailures === 0) {
+                                    consecutiveFailureStartedAt = failedAt
+                                }
                                 consecutiveFailures += 1
-                                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                                    // 连续失败时继续跑只会让进度上涨、数据不落库：
+                                const elapsed = failedAt - consecutiveFailureStartedAt
+                                if (
+                                    consecutiveFailures >= CONSECUTIVE_FAILURE_THRESHOLD &&
+                                    elapsed >= CONSECUTIVE_FAILURE_WINDOW_MS
+                                ) {
+                                    // 连续失败已持续超过时间窗：继续跑只会让进度上涨、数据不落库，
                                     // 带断点收尾，把本轮剩余留给下一次同步。
                                     truncated = true
+                                    truncatedReason = 'consecutive-failures'
                                     stopBatches = true
                                     skipCheckpoint = true
-                                    options.logger?.warn('Pixiv 同步连续失败，提前收尾', {
+                                    options.logger?.warn('Pixiv 同步连续失败超时，提前收尾', {
                                         consecutiveFailures,
+                                        elapsedMs: elapsed,
                                         illustId: parsed.illustId,
                                     })
+                                } else {
+                                    // 窗口内只做有界指数退避，等待上游恢复或下一次成功处理。
+                                    await sleep(consecutiveFailureBackoffMs(consecutiveFailures))
                                 }
                                 break
                             }
                             unavailable.add(parsed.illustId)
                             markPixivWorkMissing(options.database, parsed.illustId, Date.now())
                             missing += 1
+                            // NOT_FOUND 是有效响应：重置连续失败计数。
+                            resetConsecutiveFailures()
                             break
                         }
                     }
@@ -870,7 +945,7 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                     upsertPixivWork(options.database, upstream, Date.now())
                     fetched += 1
                     detail = upstream
-                    consecutiveFailures = 0
+                    resetConsecutiveFailures()
                 }
                 /** 本资产合并写入的标签，缺页下载复用同一份。 */
                 let assetTags: string[] = []
@@ -953,6 +1028,10 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
         }
         // 跳过量必须可观测：干净跳过与「本地文件缺失只标记」分开计数，便于对照任务结果。
         skipped += batchSkipped
+        if (batchSkipped > 0) {
+            // 整批跳过说明本地缓存可用，上游链路本身没有连续失败。
+            resetConsecutiveFailures()
+        }
         if (batchSkipped + batchFileMissing > 0) {
             options.logger?.info('Pixiv 同步本地缓存批量命中', {
                 skipped: batchSkipped,
@@ -1004,7 +1083,9 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
         fileMissing,
         downloaded,
         downloadFailed,
-        ...(truncated ? { truncated } : {}),
+        ...(truncated ? { truncated, processed: done } : {}),
+        ...(truncatedReason ? { truncatedReason } : {}),
+        ...(truncated ? { remaining: Math.max(0, total - done), cursor: savedCursor ?? null } : {}),
     }
 }
 

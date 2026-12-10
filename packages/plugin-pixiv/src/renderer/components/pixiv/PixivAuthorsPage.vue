@@ -10,6 +10,8 @@ import { t } from '@picturex/renderer/lib/i18n'
 import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { useInfiniteScroll } from '../../lib/use-infinite-scroll'
 import { mergeIncrementalItems } from '../../lib/pixiv-merge'
+import { pixivAuthorGridMetrics } from '../../lib/pixiv-virtual/grid-window'
+import { usePixivFixedGrid } from '../../lib/pixiv-virtual/use-pixiv-fixed-grid'
 
 /** 组件属性。 */
 const props = defineProps<{
@@ -73,11 +75,48 @@ function canAutoLoad(): boolean {
 }
 
 /** 滚动到底部自动加载；手动按钮保留为兜底。 */
-const { setScrollElement, onScroll } = useInfiniteScroll({
+const {
+    scrollElement,
+    setScrollElement,
+    onScroll: onBottomScroll,
+} = useInfiniteScroll({
     canLoad: canAutoLoad,
     load: loadMore,
     threshold: 300,
 })
+
+/** 作者网格根节点：虚拟窗口的占位容器，宽度变化时据此重算列数。 */
+const gridRef = ref<HTMLElement | null>(null)
+
+/** 固定行高网格的虚拟窗口：只渲染可见行与上下 overscan 行。 */
+const {
+    range,
+    gridStyle,
+    windowStyle,
+    onScroll: onVirtualScroll,
+} = usePixivFixedGrid({
+    scrollElement,
+    gridElement: gridRef,
+    count: () => authors.value.length,
+    metrics: pixivAuthorGridMetrics,
+})
+
+/** 当前窗口内需要渲染的作者。 */
+const visibleAuthors = computed<PixivAuthorSummary[]>(() =>
+    authors.value.slice(range.value.startIndex, range.value.endIndex),
+)
+
+/**
+ * 滚动事件：虚拟窗口与触底加载共用一个入口。
+ *
+ * 两段逻辑各自按帧/时间片节流，不会在同一滚动事件里重复读取布局。
+ *
+ * @returns 无
+ */
+function handleScroll(): void {
+    onVirtualScroll()
+    onBottomScroll()
+}
 
 /**
  * 搜索上游画师。
@@ -193,10 +232,11 @@ watch(
 
 <template>
     <section
+        v-px-scrollbar
         :ref="setScrollElement"
         class="pixiv-authors"
         :aria-label="t('pixiv.section.authors')"
-        @scroll.passive="onScroll"
+        @scroll.passive="handleScroll"
     >
         <header class="pixiv-authors__head">
             <div>
@@ -258,49 +298,51 @@ watch(
                 <PxEmpty icon="picture" :description="t('pixiv.authors.empty')" />
             </div>
 
-            <div class="pixiv-authors__grid">
-                <button
-                    v-for="author in authors"
-                    :key="author.userId"
-                    type="button"
-                    class="pixiv-author-card"
-                    :title="author.userName"
-                    @click="
-                        emit('select', {
-                            userId: author.userId,
-                            userName: author.userName,
-                            online: author.online,
-                        })
-                    "
-                >
-                    <span class="pixiv-author-card__avatar">
-                        <PixivRemoteThumb
-                            :local-url="author.avatarLocalUrl"
-                            :remote-url="author.avatarUrl"
-                            usage="avatar"
-                            :retry-label="t('pixiv.thumb.retry')"
-                        >
-                            <template #fallback>
-                                <span
-                                    v-if="initial(author.userName)"
-                                    class="pixiv-author-card__initial"
-                                >
-                                    {{ initial(author.userName) }}
-                                </span>
-                                <PxIcon v-else name="album" :size="20" />
-                            </template>
-                        </PixivRemoteThumb>
-                    </span>
-                    <span class="pixiv-author-card__name">{{ author.userName }}</span>
-                    <span class="pixiv-author-card__meta">
-                        {{ t('pixiv.filter.works', { count: author.works }) }}
-                        &middot;
-                        {{ t('pixiv.filter.pages', { count: author.localPages }) }}
-                    </span>
-                    <span v-if="!author.online" class="pixiv-author-card__badge">
-                        {{ t('pixiv.filter.localOnly') }}
-                    </span>
-                </button>
+            <div v-else ref="gridRef" class="pixiv-authors__window" :style="windowStyle">
+                <div class="pixiv-authors__grid" :style="gridStyle">
+                    <button
+                        v-for="author in visibleAuthors"
+                        :key="author.userId"
+                        type="button"
+                        class="pixiv-author-card"
+                        :title="author.userName"
+                        @click="
+                            emit('select', {
+                                userId: author.userId,
+                                userName: author.userName,
+                                online: author.online,
+                            })
+                        "
+                    >
+                        <span class="pixiv-author-card__avatar">
+                            <PixivRemoteThumb
+                                :local-url="author.avatarLocalUrl"
+                                :remote-url="author.avatarUrl"
+                                usage="avatar"
+                                :retry-label="t('pixiv.thumb.retry')"
+                            >
+                                <template #fallback>
+                                    <span
+                                        v-if="initial(author.userName)"
+                                        class="pixiv-author-card__initial"
+                                    >
+                                        {{ initial(author.userName) }}
+                                    </span>
+                                    <PxIcon v-else name="album" :size="20" />
+                                </template>
+                            </PixivRemoteThumb>
+                        </span>
+                        <span class="pixiv-author-card__name">{{ author.userName }}</span>
+                        <span class="pixiv-author-card__meta">
+                            {{ t('pixiv.filter.works', { count: author.works }) }}
+                            &middot;
+                            {{ t('pixiv.filter.pages', { count: author.localPages }) }}
+                        </span>
+                        <span v-if="!author.online" class="pixiv-author-card__badge">
+                            {{ t('pixiv.filter.localOnly') }}
+                        </span>
+                    </button>
+                </div>
             </div>
             <div v-if="hasMore" class="pixiv-authors__more">
                 <PxButton size="small" :loading="loadingMore" @click="loadMore">
@@ -318,7 +360,10 @@ watch(
     min-height: 0;
     flex-direction: column;
     gap: var(--px-space-16);
-    padding: var(--px-space-12) 0 var(--px-page-gutter);
+    /* 抵消父级的页面边距：滚动宿主占满整行，细滚动条贴住页面右缘，
+     * 内容仍按页面 gutter 内缩。 */
+    margin-inline: calc(var(--px-page-gutter) * -1);
+    padding: var(--px-space-12) var(--px-page-gutter) var(--px-page-gutter);
     overflow-y: auto;
 }
 
@@ -356,6 +401,9 @@ watch(
 
 .pixiv-author-card {
     position: relative;
+    /* 长列表的浏览器级窗口化：屏外卡片跳过布局与绘制，滚动到附近再还原。 */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 220px;
     display: flex;
     align-items: center;
     flex-direction: column;

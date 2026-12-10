@@ -32,6 +32,41 @@ export interface EngineReaderDeps {
     }
 }
 
+/**
+ * 相册计数聚合列。
+ *
+ * 以 `assets` 按 `album_id` 分组统计资产、图片与视频数量，列别名与
+ * {@link AlbumSummaryView} 的计数字段一一对应；单册摘要与相册列表共用这一份口径，
+ * 避免两处 `kind` 判定或删除过滤条件漂移。调用方负责提供 `FROM`、`WHERE` 与 `GROUP BY`。
+ */
+export const albumCountColumns = `COUNT(*) AS asset_count,
+                    SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END) AS image_count,
+                    SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END) AS video_count`
+
+/**
+ * 封面资产选择子句。
+ *
+ * 列表与单册摘要共用同一份 SQL：显式封面被删除时回退到最新一张，
+ * 两处各写一遍极易出现一处改、一处漏。
+ */
+export const albumCoverColumns = `(SELECT x.global_id FROM assets x
+                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
+                     AND x.seq = COALESCE(
+                         (SELECT z.seq FROM assets z
+                          WHERE z.album_id = a.id AND z.seq = a.cover_seq
+                            AND z.deleted_at IS NULL),
+                         (SELECT y.seq FROM assets y
+                          WHERE y.album_id = a.id AND y.deleted_at IS NULL
+                          ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1))
+                     LIMIT 1) AS cover_asset_id,
+                    COALESCE(
+                        (SELECT z.seq FROM assets z
+                         WHERE z.album_id = a.id AND z.seq = a.cover_seq
+                           AND z.deleted_at IS NULL),
+                        (SELECT y.seq FROM assets y
+                         WHERE y.album_id = a.id AND y.deleted_at IS NULL
+                         ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1)) AS cover_seq`
+
 /** 相册摘要。 */
 export interface AlbumSummaryView {
     /** 相册 ID */
@@ -120,34 +155,20 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
             .prepare(
                 `SELECT a.id, a.name, a.status, a.pixiv_mode, a.kind, a.root_path,
                     COALESCE(a.last_synced_at, a.last_opened_at, 0) AS updated_at,
-                    (SELECT COUNT(*) FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL) AS asset_count,
-                    (SELECT COUNT(*) FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
-                       AND x.kind <> 'video') AS image_count,
-                    (SELECT COUNT(*) FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
-                       AND x.kind = 'video') AS video_count,
-                    (SELECT x.global_id FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
-                     AND x.seq = COALESCE(
-                         (SELECT z.seq FROM assets z
-                          WHERE z.album_id = a.id AND z.seq = a.cover_seq
-                            AND z.deleted_at IS NULL),
-                         (SELECT y.seq FROM assets y
-                          WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                          ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1))
-                     LIMIT 1) AS cover_asset_id,
-                    COALESCE(
-                        (SELECT z.seq FROM assets z
-                         WHERE z.album_id = a.id AND z.seq = a.cover_seq
-                           AND z.deleted_at IS NULL),
-                        (SELECT y.seq FROM assets y
-                         WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                         ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1)) AS cover_seq
-                 FROM albums a WHERE a.id = ?`,
+                    COALESCE(c.asset_count, 0) AS asset_count,
+                    COALESCE(c.image_count, 0) AS image_count,
+                    COALESCE(c.video_count, 0) AS video_count,
+                    ${albumCoverColumns}
+                 FROM albums a
+                 LEFT JOIN (
+                     SELECT album_id, ${albumCountColumns}
+                     FROM assets INDEXED BY assets_album_kind_idx
+                     WHERE deleted_at IS NULL AND album_id = ?
+                     GROUP BY album_id
+                 ) c ON c.album_id = a.id
+                 WHERE a.id = ?`,
             )
-            .get(albumId) as AlbumRow | undefined
+            .get(albumId, albumId) as AlbumRow | undefined
         if (!row) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }

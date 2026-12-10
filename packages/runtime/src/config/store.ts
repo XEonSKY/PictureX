@@ -20,6 +20,7 @@ import {
     type GroupSettingsKey,
     type ValueOfPath,
 } from './groups'
+import { runtimeLogger } from '../logger'
 
 /** 当前配置文件结构版本；不兼容的旧配置直接回落默认值。 */
 export const configVersion = 0
@@ -342,7 +343,7 @@ export class ConfigStore {
             raw = JSON.parse(readFileSync(this.filePath, 'utf8'))
         } catch (error) {
             this.backup('corrupt')
-            console.warn('[config] 配置文件损坏，已回退默认值：', error)
+            runtimeLogger.warn('Config file corrupted; falling back to defaults', { error })
             return
         }
         if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -352,14 +353,16 @@ export class ConfigStore {
         const record = raw as Record<string, unknown>
         if (record['version'] !== configVersion) {
             this.backup('incompatible')
-            console.warn('[config] 配置文件结构版本不匹配，已备份并回落默认值')
+            runtimeLogger.warn('Config file version mismatch; backed up and reset to defaults')
             return
         }
         this.dataDirValue = typeof record['dataDir'] === 'string' ? record['dataDir'] : null
         const parsed = parseSettings(flattenRecord(record))
         if (parsed.issues.length > 0) {
             this.backup('invalid')
-            console.warn('[config] 部分配置项无效，已逐字段回落默认值：', parsed.issues)
+            runtimeLogger.warn('Some config fields invalid; fell back per field', {
+                issues: parsed.issues,
+            })
         }
         this.settingsValue = parsed.settings
     }
@@ -413,7 +416,7 @@ export class ConfigStore {
             try {
                 listener(snapshot, changed)
             } catch (error) {
-                console.warn('[config] 配置变更监听器执行失败：', error)
+                runtimeLogger.warn('Config change listener failed', { error })
             }
         }
     }

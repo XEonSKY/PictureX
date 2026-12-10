@@ -70,15 +70,19 @@ export function buildAssociationCommands(enabled: boolean, executable: string): 
     return commands
 }
 
+/** 关联命令失败时的日志回调。 */
+export type AssociationLogger = (message: string, detail?: unknown) => void
+
 /**
  * 应用独立查看器的文件关联。
  *
  * 仅 Windows 支持运行期注册；其它平台沿用安装包自带关联，直接返回。
  *
  * @param enabled 是否启用
+ * @param log 失败日志回调；省略时静默
  * @returns 无
  */
-export function applyStandaloneViewerAssociation(enabled: boolean): void {
+export function applyStandaloneViewerAssociation(enabled: boolean, log?: AssociationLogger): void {
     if (process.platform !== 'win32') {
         return
     }
@@ -95,7 +99,7 @@ export function applyStandaloneViewerAssociation(enabled: boolean): void {
             if (args[0] === 'delete') {
                 continue
             }
-            console.warn('[extension] 文件关联命令失败：', args.join(' '), error)
+            log?.('Viewer file association command failed', { args: args.join(' '), error })
         }
     }
 }

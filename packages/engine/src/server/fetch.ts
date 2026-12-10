@@ -19,6 +19,8 @@ const statusByCode: Record<AppErrorCode, number> = {
     METHOD_NOT_ALLOWED: 405,
     CONFLICT: 409,
     UNAVAILABLE: 503,
+    RATE_LIMITED: 429,
+    UNAUTHORIZED: 401,
     INTERNAL: 500,
 }
 

@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, renameSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { baselineFingerprint, baselineSql, baselineVersion } from './schema'
 import { ensureThumbsAttached } from './thumbs'
+import { coreLogger } from '../utils/logger'
 
 /** 结构指纹在 `kv` 表里的键。 */
 const SCHEMA_FINGERPRINT_KEY = 'schema_fingerprint'
@@ -191,35 +192,88 @@ function discardOrphanJournals(path: string): void {
  * 从备份库恢复相册登记。
  *
  * 结构不符时整库会备份重建，新库是空的：相册登记一旦丢失，后续启动就找不到
- * 已存在的相册包。这里只搬回相册身份（id / 根目录 / 名称 / 形态），
- * 资产与索引仍在各相册包内，由打开相册时重建。
+ * 已存在的相册包。这里搬回相册身份与运行期字段（形态、数据目录、封面、Pixiv
+ * 模式与时间戳），资产与索引仍在各相册包内，由打开相册时重建。
  *
  * @param backupPath 备份库路径前缀（不含扩展名）
  * @param database 新的应用数据库
+ * @param dataRoot 数据根目录，用于推导缺失的相册数据目录
  * @returns 恢复的相册数
  */
-function restoreAlbumRegistry(backupPath: string, database: AppDatabase): number {
+function restoreAlbumRegistry(backupPath: string, database: AppDatabase, dataRoot: string): number {
     if (!existsSync(backupPath)) {
         return 0
     }
     let legacy: DatabaseSync | undefined
     try {
         legacy = new DatabaseSync(backupPath, { readOnly: true })
-        const rows = legacy.prepare('SELECT id, root_path, name FROM albums').all() as unknown as {
-            id: string
-            root_path: string
-            name: string
-        }[]
-        const insert = database.prepare(
-            `INSERT OR IGNORE INTO albums (id, root_path, name, format_version, kind)
-             VALUES (?, ?, ?, 0, 'owned')`,
+        // 备份库可能来自更早的结构：只读取实际存在的列，缺少的字段按默认值补齐。
+        const available = new Set(
+            (
+                legacy.prepare('PRAGMA table_info(albums)').all() as unknown as {
+                    name: string
+                }[]
+            ).map((column) => column.name),
         )
+        const fields = [
+            'id',
+            'root_path',
+            'name',
+            'format_version',
+            'revision',
+            'capabilities_json',
+            'status',
+            'last_opened_at',
+            'last_synced_at',
+            'cover_seq',
+            'pixiv_mode',
+            'kind',
+            'data_dir',
+        ].filter((field) => available.has(field))
+        if (!available.has('id') || !available.has('root_path')) {
+            return 0
+        }
+        const rows = legacy
+            .prepare(`SELECT ${fields.join(', ')} FROM albums`)
+            .all() as unknown as Record<string, unknown>[]
+        const insert = database.prepare(
+            `INSERT OR IGNORE INTO albums (id, root_path, name, format_version, revision,
+                capabilities_json, status, last_opened_at, last_synced_at, cover_seq,
+                pixiv_mode, kind, data_dir)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        const numberOrNull = (value: unknown): number | null =>
+            typeof value === 'number' && Number.isFinite(value) ? value : null
         let restored = 0
         for (const row of rows) {
             if (typeof row.id !== 'string' || typeof row.root_path !== 'string') {
                 continue
             }
-            insert.run(row.id, row.root_path, typeof row.name === 'string' ? row.name : row.id)
+            const kind = typeof row.kind === 'string' ? row.kind : 'owned'
+            // 关联相册的数据目录固定放在数据根 link 下：备份里为空时按 ID 重新推导，
+            // 否则恢复后的相册会指向不存在的 `.px`，历史索引与缩略图索引全部失联。
+            const storedDataDir = typeof row.data_dir === 'string' ? row.data_dir : ''
+            const dataDir =
+                storedDataDir.length > 0
+                    ? storedDataDir
+                    : kind === 'linked'
+                      ? join(dataRoot, 'link', row.id)
+                      : ''
+            insert.run(
+                row.id,
+                row.root_path,
+                typeof row.name === 'string' ? row.name : row.id,
+                typeof row.format_version === 'number' ? row.format_version : 0,
+                typeof row.revision === 'number' ? row.revision : 0,
+                typeof row.capabilities_json === 'string' ? row.capabilities_json : '{}',
+                typeof row.status === 'string' ? row.status : 'online',
+                numberOrNull(row.last_opened_at),
+                numberOrNull(row.last_synced_at),
+                numberOrNull(row.cover_seq),
+                typeof row.pixiv_mode === 'number' ? row.pixiv_mode : 0,
+                kind,
+                dataDir,
+            )
             restored += 1
         }
         return restored
@@ -249,12 +303,12 @@ export function openAppDatabase(path: string, options: OpenDatabaseOptions = {})
     } catch (error) {
         if (error instanceof IncompatibleSchemaError) {
             const backup = moveDatabaseFiles(path, 'incompatible')
-            console.warn(`[database] 本地库属于其它结构版本，已备份为 ${backup} 并按当前结构重建`)
+            coreLogger.warn('Local database schema mismatch; rebuilt from backup', { backup })
             const rebuilt = createDatabaseConnection(path, options)
             // 只搬回相册身份，避免重建后相册列表整个消失。
-            const restored = restoreAlbumRegistry(backup, rebuilt)
+            const restored = restoreAlbumRegistry(backup, rebuilt, dirname(path))
             if (restored > 0) {
-                console.warn(`[database] 已从备份恢复 ${String(restored)} 个相册登记`)
+                coreLogger.warn('Album registry restored from backup', { restored })
             }
             return rebuilt
         }
@@ -264,7 +318,7 @@ export function openAppDatabase(path: string, options: OpenDatabaseOptions = {})
         // 文件被截断或写成垃圾字节时备份现场并重建空库，让应用至少能启动，
         // 而不是让封面、缩略图与相册列表永久停留在报错状态。
         const backup = moveDatabaseFiles(path, 'corrupt')
-        console.warn(`[database] 数据文件损坏，已备份为 ${backup} 并重建空库`)
+        coreLogger.warn('Database file corrupted; rebuilt empty database from backup', { backup })
         return createDatabaseConnection(path, options)
     }
 }

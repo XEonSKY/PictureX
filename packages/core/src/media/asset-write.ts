@@ -3,13 +3,13 @@ import { existsSync, statSync } from 'node:fs'
 import { mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve, sep } from 'node:path'
 import { AppError } from '@picturex/contracts'
-import sharp from 'sharp'
 import { syncAlbumAsset, syncAlbumTags } from '../album/album-db'
 import type { AppDatabase } from '../database'
 import { thumbsPrepare } from '../database/thumbs'
 import { emit } from '../hooks'
 import { formatSeq } from '../id'
 import { hashFile } from '../import/hash'
+import { loadSharp, type SharpMetadata } from './image'
 import { writeAsset } from '../import/writer'
 import { attachTag } from '../tags'
 import { analyzeAssetFile } from './analyze'
@@ -221,6 +221,7 @@ async function encodeImage(data: Buffer, ext: string): Promise<Buffer> {
         return data
     }
     try {
+        const sharp = await loadSharp()
         const pipeline = sharp(data, { failOn: 'error' })
         if (ext === 'jpg' || ext === 'jpeg') {
             return await pipeline
@@ -382,6 +383,7 @@ export async function rewriteAsset(options: RewriteAssetOptions): Promise<Rewrit
     let width: number
     let height: number
     try {
+        const sharp = await loadSharp()
         const metadata = await sharp(data, { failOn: 'error' }).metadata()
         width = metadata.width ?? 0
         height = metadata.height ?? 0
@@ -439,14 +441,11 @@ export async function rewriteAsset(options: RewriteAssetOptions): Promise<Rewrit
                 options.albumId,
                 row.seq,
             )
-        // 缩略图索引与 LQIP 都对应旧图内容，必须先失效再等分析链路重建。
+        // 缩略图索引对应旧图内容，必须先失效再等分析链路重建。
         thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?').run(
             options.albumId,
             row.seq,
         )
-        database
-            .prepare('DELETE FROM asset_lqip WHERE album_id = ? AND asset_seq = ?')
-            .run(options.albumId, row.seq)
     })
 
     const cacheRoot = join(options.dataDir, 'cache')
@@ -538,8 +537,9 @@ export async function copyAssetToAlbum(options: CopyAssetToAlbumOptions): Promis
         const decoded = decodeImageDataUrl(options.dataUrl)
         const format = resolveOutputFormat(decoded.ext)
         const encoded = await encodeImage(decoded.data, format.ext)
-        let metadata: Awaited<ReturnType<ReturnType<typeof sharp>['metadata']>>
+        let metadata: SharpMetadata
         try {
+            const sharp = await loadSharp()
             metadata = await sharp(encoded, { failOn: 'error' }).metadata()
         } catch {
             throw new AppError('BAD_REQUEST', '编辑后的图片无法解码')

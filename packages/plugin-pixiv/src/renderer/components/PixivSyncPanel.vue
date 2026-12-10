@@ -186,7 +186,11 @@ async function submitSync(): Promise<void> {
             errorCode: started.errorCode,
             current: started.current ?? '',
         }
-        const finished = await waitForTask(taskId, { timeoutMs: 10 * 60_000, allowFailure: true })
+        // 大型相册同步可能跑几十分钟：不设固定超时，由任务事件驱动等待结束。
+        const finished = await waitForTask(taskId, {
+            timeoutMs: Number.POSITIVE_INFINITY,
+            allowFailure: true,
+        })
         task.value = {
             status: finished.status,
             done: finished.progress,
@@ -194,7 +198,7 @@ async function submitSync(): Promise<void> {
             errorCode: finished.errorCode,
             current: '',
         }
-        if (finished.status !== 'completed') {
+        if (finished.status !== 'completed' && finished.status !== 'partial') {
             return
         }
         const result = finished.result as {
@@ -204,6 +208,8 @@ async function submitSync(): Promise<void> {
             fromCache?: number
             fetched?: number
             truncated?: boolean
+            processed?: number
+            truncatedReason?: 'rate-limit' | 'consecutive-failures' | 'auth'
         } | null
         // 区分「用本地缓存」与「新拉取」：让用户知道这一轮到底打了多少上游请求。
         message.value = [
@@ -216,7 +222,10 @@ async function submitSync(): Promise<void> {
                 cache: result?.fromCache ?? 0,
                 fetched: result?.fetched ?? 0,
             }),
-            ...(result?.truncated === true ? [t('pixiv.syncPartial')] : []),
+            ...(finished.status === 'partial' ? [t('pixiv.syncPartial')] : []),
+            ...(typeof result?.processed === 'number'
+                ? [t('pixiv.syncProcessed', { done: result.processed, total: finished.total })]
+                : []),
         ].join(' · ')
     } catch (caught) {
         error.value = describeIpcError(caught, t('common.error'))
