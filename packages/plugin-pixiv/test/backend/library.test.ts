@@ -101,12 +101,13 @@ function readTitle(db: AppDatabase, id: string): string | null {
  */
 function seedLibraryCheckpoint(
     db: AppDatabase,
+    scope: 'public' | 'private',
     checkpoint: { depth: number; complete: boolean },
 ): void {
     db.prepare(
         `INSERT INTO pixiv_library_checkpoint (kind, depth, complete, updated_at)
-         VALUES ('library', ?, ?, ?)`,
-    ).run(checkpoint.depth, checkpoint.complete ? 1 : 0, Date.now())
+         VALUES (?, ?, ?, ?)`,
+    ).run(`library:${scope}`, checkpoint.depth, checkpoint.complete ? 1 : 0, Date.now())
 }
 
 /**
@@ -236,7 +237,10 @@ describe('Pixiv 收藏资料库', () => {
             clientFactory: (accessToken) => {
                 usedToken = accessToken
                 return {
-                    bookmarks: async (offset = 0) => {
+                    bookmarks: async (offset = 0, _limit = 30, scope = 'public') => {
+                        if (scope === 'private') {
+                            return { illusts: [], nextOffset: null }
+                        }
                         requestedOffsets.push(offset)
                         if (offset === 0) {
                             return {
@@ -299,14 +303,17 @@ describe('Pixiv 收藏资料库', () => {
         insertCachedIllust(db, '2001', freshAt)
         insertCachedIllust(db, '2002', freshAt)
         // 之前已经完整跑过一轮：首页整页命中即可说明没有新增收藏。
-        seedLibraryCheckpoint(db, { depth: 2, complete: true })
+        seedLibraryCheckpoint(db, 'public', { depth: 2, complete: true })
         const offsets: number[] = []
 
         const result = await syncPixivLibrary({
             database: db,
             dataDir: dataDir as string,
             clientFactory: () => ({
-                bookmarks: async (offset = 0) => {
+                bookmarks: async (offset = 0, _limit = 30, scope = 'public') => {
+                    if (scope === 'private') {
+                        return { illusts: [], nextOffset: null }
+                    }
                     offsets.push(offset)
                     return {
                         illusts: [
@@ -345,7 +352,10 @@ describe('Pixiv 收藏资料库', () => {
             database: db,
             dataDir: dataDir as string,
             clientFactory: () => ({
-                bookmarks: async (offset = 0) => {
+                bookmarks: async (offset = 0, _limit = 30, scope = 'public') => {
+                    if (scope === 'private') {
+                        return { illusts: [], nextOffset: null }
+                    }
                     offsets.push(offset)
                     if (offset === 0) {
                         return { illusts: [makeIllust('2401', '上游 2401')], nextOffset: 30 }
@@ -370,7 +380,10 @@ describe('Pixiv 收藏资料库', () => {
                 nextOffset: number | null
             }>
         } => ({
-            bookmarks: async (offset = 0) => {
+            bookmarks: async (offset = 0, _limit = 30, scope = 'public') => {
+                if (scope === 'private') {
+                    return { illusts: [], nextOffset: null }
+                }
                 offsets.push(offset)
                 const ids = [offset + 1, offset + 2]
                 return {
@@ -412,7 +425,10 @@ describe('Pixiv 收藏资料库', () => {
             database: db,
             dataDir: dataDir as string,
             clientFactory: () => ({
-                bookmarks: async (offset = 0) => {
+                bookmarks: async (offset = 0, _limit = 30, scope = 'public') => {
+                    if (scope === 'private') {
+                        return { illusts: [], nextOffset: null }
+                    }
                     offsets.push(offset)
                     if (offset === 0) {
                         return {
@@ -448,8 +464,8 @@ describe('Pixiv 收藏资料库', () => {
             database: db,
             dataDir: dataDir as string,
             clientFactory: () => ({
-                bookmarks: async () => ({
-                    illusts: [makeIllust('2201', '上游 2201')],
+                bookmarks: async (_offset = 0, _limit = 30, scope = 'public') => ({
+                    illusts: scope === 'private' ? [] : [makeIllust('2201', '上游 2201')],
                     nextOffset: null,
                 }),
             }),
@@ -475,8 +491,8 @@ describe('Pixiv 收藏资料库', () => {
             database: db,
             dataDir: dataDir as string,
             clientFactory: () => ({
-                bookmarks: async () => ({
-                    illusts: [makeIllust('2301', '上游 2301')],
+                bookmarks: async (_offset = 0, _limit = 30, scope = 'public') => ({
+                    illusts: scope === 'private' ? [] : [makeIllust('2301', '上游 2301')],
                     nextOffset: null,
                 }),
             }),
@@ -514,7 +530,10 @@ describe('Pixiv 收藏资料库', () => {
             database: db,
             dataDir: dataDir as string,
             clientFactory: () => ({
-                bookmarks: async () => ({ illusts: [illust, other], nextOffset: null }),
+                bookmarks: async (_offset = 0, _limit = 30, scope = 'public') => ({
+                    illusts: scope === 'private' ? [] : [illust, other],
+                    nextOffset: null,
+                }),
             }),
         })
 

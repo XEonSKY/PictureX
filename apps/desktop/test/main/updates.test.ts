@@ -91,6 +91,26 @@ describe('effectiveChannelOf', () => {
 })
 
 /**
+ * 等到条件成立，避免整机高负载时固定 sleep 不够。
+ *
+ * @param predicate 条件
+ * @param timeoutMs 超时毫秒
+ * @returns 条件是否在超时前成立
+ */
+async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+        if (predicate()) {
+            return true
+        }
+        if (Date.now() >= deadline) {
+            return false
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+}
+
+/**
  * 取主进程注册的更新事件处理器。
  *
  * @param name 事件名
@@ -130,7 +150,7 @@ describe('setupAutoUpdates', () => {
             files: [{ url: 'https://example.com/setup.exe', size: payload.length, sha512 }],
             downloadedFile: file,
         })
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await waitFor(() => getUpdateStatus().packageSha512 !== null)
 
         expect(installDownloadedUpdate()).toBe(true)
         expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalled()
@@ -149,7 +169,7 @@ describe('setupAutoUpdates', () => {
             files: [{ url: 'https://example.com/setup.exe', size: payload.length, sha512: wrong }],
             downloadedFile: file,
         })
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await waitFor(() => getUpdateStatus().error !== null)
 
         expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false)
         expect(installDownloadedUpdate()).toBe(false)

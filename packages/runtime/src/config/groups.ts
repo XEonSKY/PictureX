@@ -58,6 +58,7 @@ export const configGroups = {
         autoBookmarkAfterDownload: 'pixivAutoBookmarkAfterDownload',
         autoDownloadBookmarked: 'pixivAutoDownloadBookmarked',
         bookmarkRestrict: 'pixivBookmarkRestrict',
+        syncPace: 'pixivSyncPace',
         imageHost: 'pixivImageHost',
         showR18: 'pixivShowR18',
         blurSensitive: 'pixivBlurSensitive',

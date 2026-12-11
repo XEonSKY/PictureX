@@ -333,6 +333,12 @@ export const pixivMessages: Record<AppLocale, Record<string, string>> = {
         'pixiv.maintenance.importCancel': '取消',
         'pixiv.maintenance.exportFailed': '导出失败',
         'pixiv.maintenance.importFailed': '导入失败',
+        'pixiv.pace.label': '同步节奏',
+        'pixiv.pace.gentle': '温和（最慢，最不容易限流）',
+        'pixiv.pace.balanced': '均衡（推荐）',
+        'pixiv.pace.fast': '快速（网络稳定时用）',
+        'pixiv.maintenance.paceHint':
+            '节奏决定请求间隔与并发数；撞到限流会自动降速，改档后下一次同步生效。',
         'pixiv.maintenance.syncStarted': '已发起收藏资料库同步，可在任务中心查看进度。',
         'pixiv.fill.batch': '补全图片',
         'pixiv.fill.result': '补全 {works} 个作品，新下载 {downloaded} 页，失败 {failed} 页',
@@ -751,6 +757,12 @@ export const pixivMessages: Record<AppLocale, Record<string, string>> = {
             "Scan the album's Pixiv works and download page images that are missing locally.",
         'pixiv.maintenance.title': 'Pixiv maintenance',
         'pixiv.maintenance.restrictHint': 'Choose public or private bookmarks for syncing.',
+        'pixiv.pace.label': 'Sync pace',
+        'pixiv.pace.gentle': 'Gentle (slowest, least likely to hit limits)',
+        'pixiv.pace.balanced': 'Balanced (recommended)',
+        'pixiv.pace.fast': 'Fast (for stable networks)',
+        'pixiv.maintenance.paceHint':
+            'Pace controls request spacing and concurrency; throttling still backs off automatically. Takes effect on the next sync.',
         'pixiv.maintenance.exportHint':
             'Export works, authors, tags and local page mappings as an uncompressed .pixdb.',
         'pixiv.maintenance.import': 'Import local data',

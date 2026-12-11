@@ -466,6 +466,12 @@ export const settingsSchema = z.object({
     /** 收藏可见性：非公开（默认）或公开 */
     pixivBookmarkRestrict: z.enum(['public', 'private']).default('private'),
     /**
+     * 同步节奏：温和 / 均衡（默认）/ 快速。
+     *
+     * 温和最不容易触发上游限流但最慢；快速只在网络稳定时选，撞墙后仍会自适应退避。
+     */
+    pixivSyncPace: z.enum(['gentle', 'balanced', 'fast']).default('balanced'),
+    /**
      * Pixiv 图片代理图床。
      *
      * 留空使用官方 i.pximg.net；可填镜像域名（如 `i.pixiv.re`）或 https 代理前缀。

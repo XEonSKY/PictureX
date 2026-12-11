@@ -29,7 +29,7 @@ function isAborted(signal: AbortSignal | undefined): boolean {
  */
 const LIBRARY_PAGE_BUDGET = 60
 
-/** 资料库进度的固定键名：只有一条记录，与相册同步断点表分开。 */
+/** 资料库进度按收藏范围分行存储，键名形如 `library:public`。 */
 const CHECKPOINT_KIND = 'library'
 
 /** 作品缓存的新鲜窗口：24 小时内的完整缓存不再重复 UPSERT，翻页命中整页时提前结束。 */
@@ -44,8 +44,18 @@ interface PixivLibraryClient {
      * @param limit 单页数量
      * @returns 当页插画与下一页偏移
      */
-    bookmarks(offset?: number, limit?: number): Promise<PixivBookmarksPage>
+    bookmarks(
+        offset?: number,
+        limit?: number,
+        restrict?: PixivBookmarkScope,
+    ): Promise<PixivBookmarksPage>
 }
+
+/** 收藏可见范围：公开收藏与仅自己可见的私密收藏要分别翻页。 */
+export type PixivBookmarkScope = 'public' | 'private'
+
+/** 需要遍历的收藏范围；只拉公开收藏会漏掉绝大多数私密收藏。 */
+const BOOKMARK_SCOPES: readonly PixivBookmarkScope[] = ['public', 'private']
 
 /** 收藏资料库同步选项。 */
 export interface PixivLibraryOptions {
@@ -88,10 +98,13 @@ interface LibraryCheckpoint {
  * @param database 应用数据库
  * @returns 进度；从未同步过时返回 depth 0 且未完成
  */
-function readLibraryCheckpoint(database: AppDatabase): LibraryCheckpoint {
+function readLibraryCheckpoint(
+    database: AppDatabase,
+    scope: PixivBookmarkScope,
+): LibraryCheckpoint {
     const row = database
         .prepare('SELECT depth, complete FROM pixiv_library_checkpoint WHERE kind = ?')
-        .get(CHECKPOINT_KIND) as { depth: number; complete: number } | undefined
+        .get(`${CHECKPOINT_KIND}:${scope}`) as { depth: number; complete: number } | undefined
     return {
         depth: typeof row?.depth === 'number' ? row.depth : 0,
         complete: row?.complete === 1,
@@ -105,7 +118,11 @@ function readLibraryCheckpoint(database: AppDatabase): LibraryCheckpoint {
  * @param checkpoint 进度
  * @returns 无
  */
-function saveLibraryCheckpoint(database: AppDatabase, checkpoint: LibraryCheckpoint): void {
+function saveLibraryCheckpoint(
+    database: AppDatabase,
+    scope: PixivBookmarkScope,
+    checkpoint: LibraryCheckpoint,
+): void {
     database
         .prepare(
             `INSERT INTO pixiv_library_checkpoint (kind, depth, complete, updated_at)
@@ -116,7 +133,7 @@ function saveLibraryCheckpoint(database: AppDatabase, checkpoint: LibraryCheckpo
                  updated_at = excluded.updated_at`,
         )
         .run(
-            CHECKPOINT_KIND,
+            `${CHECKPOINT_KIND}:${scope}`,
             Math.max(0, Math.trunc(checkpoint.depth)),
             checkpoint.complete ? 1 : 0,
             Date.now(),
@@ -330,7 +347,89 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
 
     const updatedAt = Date.now()
     const freshAfter = updatedAt - FRESH_WINDOW_MS
-    const checkpoint = readLibraryCheckpoint(options.database)
+    let synced = 0
+    let skipped = 0
+    let stoppedEarly = false
+    let capturedAuthors = 0
+    let capturedTags = 0
+    /** 所有范围都覆盖完整才算完整。 */
+    let complete = true
+    const pageBudget = Math.max(1, Math.trunc(options.pageBudget ?? LIBRARY_PAGE_BUDGET))
+    // 每个范围各自翻页与记进度：公开收藏翻完不代表私密收藏已经入库。
+    for (const scope of BOOKMARK_SCOPES) {
+        if (isAborted(options.signal)) {
+            break
+        }
+        const scopeResult = await syncLibraryScope({
+            options,
+            client,
+            scope,
+            pageBudget,
+            updatedAt,
+            freshAfter,
+        })
+        synced += scopeResult.synced
+        skipped += scopeResult.skipped
+        capturedAuthors += scopeResult.authors
+        capturedTags += scopeResult.tags
+        stoppedEarly = stoppedEarly || scopeResult.stoppedEarly
+        complete = complete && scopeResult.complete
+    }
+
+    // 作者 ID 自动关联是 best-effort：失败只记日志，不影响已写入的作品。
+    let authorsLinked = 0
+    try {
+        authorsLinked = linkAuthorIds(options.database).linked
+    } catch (error) {
+        options.logger?.warn('Pixiv 作者 ID 自动关联失败', {
+            message: error instanceof Error ? error.message : String(error),
+        })
+    }
+
+    savePixivCredentials(options.dataDir, { ...credentials, lastSyncAt: Date.now() })
+    return {
+        synced,
+        complete,
+        authorsLinked,
+        skipped,
+        stoppedEarly,
+        authors: capturedAuthors,
+        tags: capturedTags,
+    }
+}
+
+/** 单个收藏范围的同步结果。 */
+interface LibraryScopeResult {
+    /** 写入或更新的作品数 */
+    readonly synced: number
+    /** 因缓存新鲜而跳过的作品数 */
+    readonly skipped: number
+    /** 本轮是否已覆盖该范围的全部收藏 */
+    readonly complete: boolean
+    /** 是否因整页已同步而提前收尾 */
+    readonly stoppedEarly: boolean
+    /** 顺带入库的作者数 */
+    readonly authors: number
+    /** 顺带入库的标签数 */
+    readonly tags: number
+}
+
+/**
+ * 同步一个收藏范围的若干页。
+ *
+ * @param input 范围同步参数
+ * @returns 该范围的同步结果
+ */
+async function syncLibraryScope(input: {
+    readonly options: PixivLibraryOptions
+    readonly client: PixivLibraryClient
+    readonly scope: PixivBookmarkScope
+    readonly pageBudget: number
+    readonly updatedAt: number
+    readonly freshAfter: number
+}): Promise<LibraryScopeResult> {
+    const { options, client, scope, pageBudget, updatedAt, freshAfter } = input
+    const checkpoint = readLibraryCheckpoint(options.database, scope)
     let offset = 0
     let synced = 0
     let skipped = 0
@@ -341,13 +440,12 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
     let reachedEnd = false
     /** 本轮同步覆盖到的条数。 */
     let covered = 0
-    const pageBudget = Math.max(1, Math.trunc(options.pageBudget ?? LIBRARY_PAGE_BUDGET))
     for (let page = 0; page < pageBudget; page += 1) {
         await options.waitIfPaused?.()
         if (isAborted(options.signal)) {
             break
         }
-        const result = await client.bookmarks(offset, PAGE_SIZE)
+        const result = await client.bookmarks(offset, PAGE_SIZE, scope)
         const fresh = readFreshIllustIds(
             options.database,
             result.illusts.map((illust) => illust.id),
@@ -380,7 +478,7 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
         covered = offset + result.illusts.length
         // 每翻完一页就落一次进度：中途被限流打断时，下一轮可以从已覆盖的深度继续，
         // 不必从头再走一遍首页。
-        saveLibraryCheckpoint(options.database, {
+        saveLibraryCheckpoint(options.database, scope, {
             depth: Math.max(checkpoint.depth, covered),
             complete: checkpoint.complete,
         })
@@ -394,31 +492,11 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
     // 收藏只会往最前面追加：一旦完整覆盖过一次，后续新增都在头部，本轮也会顺带
     // 同步到，因此「已完成」不会因为分页预算而回退；只有真正走到末尾才置为已完成。
     const complete = reachedEnd || checkpoint.complete
-    saveLibraryCheckpoint(options.database, {
+    saveLibraryCheckpoint(options.database, scope, {
         depth: reachedEnd ? covered : Math.max(checkpoint.depth, covered),
         complete,
     })
-
-    // 作者 ID 自动关联是 best-effort：失败只记日志，不影响已写入的作品。
-    let authorsLinked = 0
-    try {
-        authorsLinked = linkAuthorIds(options.database).linked
-    } catch (error) {
-        options.logger?.warn('Pixiv 作者 ID 自动关联失败', {
-            message: error instanceof Error ? error.message : String(error),
-        })
-    }
-
-    savePixivCredentials(options.dataDir, { ...credentials, lastSyncAt: Date.now() })
-    return {
-        synced,
-        complete,
-        authorsLinked,
-        skipped,
-        stoppedEarly,
-        authors: capturedAuthors,
-        tags: capturedTags,
-    }
+    return { synced, complete, skipped, stoppedEarly, authors: capturedAuthors, tags: capturedTags }
 }
 
 /**

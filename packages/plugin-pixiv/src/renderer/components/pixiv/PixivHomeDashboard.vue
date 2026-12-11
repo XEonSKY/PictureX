@@ -22,6 +22,7 @@ import { describeIpcError } from '@picturex/renderer/lib/ipc-error'
 import { formatBytes, formatDateTime } from '@picturex/renderer/lib/format'
 import { mergeHomeCounts, mergeHomeRecent, type HomeCounts } from '../../lib/pixiv-home-sections'
 import { scheduleDeferredTask } from '../../lib/pixiv-home-schedule'
+import { createLiveCountsHandler } from '../../lib/pixiv-home-live'
 import { usePixivOfflineMode } from '../../lib/pixiv-offline'
 
 /** 首页首屏分段：各自请求、各自占位，慢请求不阻塞整页。 */
@@ -470,13 +471,28 @@ watch(
     { immediate: true },
 )
 
+/** 任务事件订阅；组件卸载时统一退订。 */
+let unsubscribeTasks: (() => void) | null = null
+
+/** 任务进行中实时刷新计数：同步只写库，不盯事件就只能等任务结束才看到数字。 */
+const onTaskEvent = createLiveCountsHandler({
+    enabled: () => !disposed && started && !Object.values(pending.value).some(Boolean),
+    refresh: () => {
+        void refreshWorks(generation)
+        void refreshCounts(generation)
+    },
+})
+
 onMounted(() => {
     load()
+    unsubscribeTasks = window.picturex.engine.onEvent(onTaskEvent)
 })
 
 onBeforeUnmount(() => {
     disposed = true
     generation += 1
+    unsubscribeTasks?.()
+    unsubscribeTasks = null
     cancelDiscovery?.()
     cancelDiscovery = null
     discoveryObserver?.disconnect()

@@ -49,6 +49,9 @@ interface PixivSyncClient {
 }
 
 /** 默认单批关联的资产数量。 */
+/** 详情预取默认的并发通道数（均衡档）；再高容易触发上游风控。 */
+const PREFETCH_LANES = 2
+
 const DEFAULT_LIMIT = 100
 
 /**
@@ -189,6 +192,15 @@ export interface PixivSyncOptions {
     readonly seqs?: readonly number[]
     /** 单批处理的资产数量（每批之后重新查询待同步集合）；省略或 0 时使用默认值 100 */
     readonly limit?: number
+    /**
+     * 是否并发预取本批作品的详情，默认 false。
+     *
+     * 串行请求 2 万件作品要十几个小时；并发通道能把整轮压到数小时以内。仅在插件
+     * 任务入口开启：单条补抓、测试与交互路径保持逐条请求的确定性语义。
+     */
+    readonly prefetchDetails?: boolean
+    /** 预取并发通道数，省略时用默认值（2） */
+    readonly prefetchLanes?: number
     /** 是否把本相册缺失的分P 原图下载进相册，默认 true */
     readonly downloadMissingPages?: boolean
     /**
@@ -778,6 +790,52 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
     }
     // 任务开始就先报总数，避免界面长期停在「0 / 未知」。
     options.onProgress?.({ done, total, current: null })
+    /**
+     * 并发预取一批作品的详情。
+     *
+     * 逐资产串行请求时，两万件作品按单请求间隔要跑十几个小时，表现就是「同步卡住」。
+     * 这里只负责把详情塞进本轮缓存：真正写入、计数、失败与断点语义仍由串行循环承担，
+     * 因此预取失败（含限流）只需放弃，串行路径会按原有规则重试或计数。
+     */
+    const prefetchDetails = async (ids: readonly string[]): Promise<void> => {
+        let cursor = 0
+        let halted = false
+        const worker = async (): Promise<void> => {
+            for (;;) {
+                if (halted || cursor >= ids.length) {
+                    return
+                }
+                const id = ids[cursor]
+                cursor += 1
+                if (id === undefined) {
+                    return
+                }
+                await options.waitIfPaused?.()
+                if (isAborted(options.signal)) {
+                    halted = true
+                    return
+                }
+                try {
+                    const upstream = await client.illustDetail(id)
+                    // 作品表必须在这里就写：串行循环看到缓存命中后不再 UPSERT，
+                    // 只在预取阶段写入才能保证作品行与计数都完整。
+                    upsertPixivWork(options.database, upstream, Date.now())
+                    fetched += 1
+                    details.set(id, upstream)
+                } catch (error) {
+                    // 限流直接停手：让串行路径按既有逻辑等冷却，避免半批并发撞墙。
+                    if (isPixivRateLimitError(error)) {
+                        halted = true
+                    }
+                }
+            }
+        }
+        const lanes = Math.min(
+            Math.max(1, Math.trunc(options.prefetchLanes ?? PREFETCH_LANES)),
+            ids.length,
+        )
+        await Promise.all(Array.from({ length: lanes }, worker))
+    }
     batches: for (;;) {
         await options.waitIfPaused?.()
         if (options.signal?.aborted === true) {
@@ -815,6 +873,18 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                       ...cachedBatch.keys(),
                   ])
                 : new Set<string>()
+        // 本批需要联网的作品先并发取详情：串行请求会把两万件拖成十几个小时。
+        if (options.prefetchDetails === true) {
+            await prefetchDetails(
+                lookupIds.filter(
+                    (id) =>
+                        !cachedBatch.has(id) &&
+                        !details.has(id) &&
+                        !unavailable.has(id) &&
+                        !failures.has(id),
+                ),
+            )
+        }
         /** 本批干净跳过的资产数（缓存完整且本地文件仍在）。 */
         let batchSkipped = 0
         /** 本批因本地文件缺失而被标记的资产数。 */

@@ -47,6 +47,16 @@ const restrictOptions = [
     { label: t('pixiv.me.public'), value: 'public' },
 ]
 
+/** 同步节奏选项：越快越容易触发上游限流。 */
+const paceOptions = [
+    { label: t('pixiv.pace.gentle'), value: 'gentle' },
+    { label: t('pixiv.pace.balanced'), value: 'balanced' },
+    { label: t('pixiv.pace.fast'), value: 'fast' },
+]
+
+/** 当前同步节奏。 */
+const pace = ref<'gentle' | 'balanced' | 'fast'>('balanced')
+
 /**
  * 读取登录态与收藏可见性。
  *
@@ -57,6 +67,7 @@ async function load(): Promise<void> {
         const [status, settings] = await Promise.all([getPixivStatus(), getSettings()])
         configured.value = status.configured
         restrict.value = settings.pixivBookmarkRestrict
+        pace.value = settings.pixivSyncPace
     } catch {
         configured.value = false
     }
@@ -192,6 +203,26 @@ async function changeRestrict(value: string): Promise<void> {
     }
 }
 
+/**
+ * 切换同步节奏：落设置后由引擎按新档位重建客户端。
+ *
+ * @param value 目标档位
+ * @returns 无
+ */
+async function changePace(value: string): Promise<void> {
+    const next = value === 'gentle' || value === 'fast' ? value : 'balanced'
+    if (next === pace.value) {
+        return
+    }
+    try {
+        const settings = await getSettings()
+        const saved = await saveSettings({ ...settings, pixivSyncPace: next })
+        pace.value = saved.pixivSyncPace
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('common.error'))
+    }
+}
+
 onMounted(() => {
     void load()
 })
@@ -211,6 +242,15 @@ onMounted(() => {
                 :options="restrictOptions"
                 :max-width="200"
                 @update:model-value="changeRestrict"
+            />
+        </SettingsRow>
+
+        <SettingsRow :label="t('pixiv.pace.label')" :hint="t('pixiv.maintenance.paceHint')">
+            <PxSelect
+                :model-value="pace"
+                :options="paceOptions"
+                :max-width="200"
+                @update:model-value="changePace"
             />
         </SettingsRow>
 

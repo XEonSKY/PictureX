@@ -185,6 +185,34 @@ let settingsLoaded = false
 /** 任务悬浮入口与消息角标共用的数据。 */
 const { activeTasks } = useTaskIndicator()
 
+/** 悬浮按钮进度环的周长（半径 21 的圆）。 */
+const FAB_RING_LENGTH = 2 * Math.PI * 21
+
+/**
+ * 进行中任务的整体进度百分比。
+ *
+ * 按任务总量加权；全部任务都没有总量（例如等待中的任务）时返回 null，
+ * 悬浮按钮据此显示不确定态的旋转环，而不是假装 0%。
+ */
+const fabPercent = computed<number | null>(() => {
+    let done = 0
+    let total = 0
+    for (const task of activeTasks.value) {
+        if (task.total > 0) {
+            done += Math.min(task.progress, task.total)
+            total += task.total
+        }
+    }
+    return total > 0 ? Math.round((done / total) * 100) : null
+})
+
+/** 进度环的描边长度：不确定态留一小段弧旋转。 */
+const fabArc = computed<number>(() =>
+    fabPercent.value === null
+        ? FAB_RING_LENGTH * 0.22
+        : Math.max(FAB_RING_LENGTH * 0.02, (FAB_RING_LENGTH * fabPercent.value) / 100),
+)
+
 /** 指示器轮询定时器：事件驱动之外再兜一层，防止漏事件导致角标失真。 */
 let indicatorTimer: number | undefined
 /** 任务事件触发的刷新防抖。 */
@@ -986,11 +1014,30 @@ onBeforeUnmount(() => {
                     v-if="activeTasks.length > 0 && view !== 'tasks'"
                     type="button"
                     class="task-fab"
+                    :class="{ 'task-fab--indeterminate': fabPercent === null }"
                     :aria-label="t('tasks.fabLabel', { count: activeTasks.length })"
                     :title="t('tasks.fabLabel', { count: activeTasks.length })"
                     @click="switchView('tasks')"
                 >
-                    <PxIcon name="tasks" :size="20" />
+                    <!-- 进度环直接反映任务整体进度：不用点开就能看出跑到哪了。 -->
+                    <svg class="task-fab__ring" viewBox="0 0 48 48" aria-hidden="true">
+                        <circle class="task-fab__track" cx="24" cy="24" r="21" />
+                        <circle
+                            class="task-fab__arc"
+                            cx="24"
+                            cy="24"
+                            r="21"
+                            :stroke-dasharray="`${fabArc} ${FAB_RING_LENGTH}`"
+                        />
+                    </svg>
+                    <!-- 能算进度就显示百分比，算不出来才退回一个会转的刷新图标。 -->
+                    <span class="task-fab__glyph">
+                        <template v-if="fabPercent !== null">
+                            <span class="task-fab__percent">{{ fabPercent }}</span>
+                            <span class="task-fab__unit" aria-hidden="true">%</span>
+                        </template>
+                        <PxIcon v-else name="refresh" :size="20" />
+                    </span>
                     <span class="task-fab__count">{{ activeTasks.length }}</span>
                 </button>
             </template>
@@ -1227,6 +1274,60 @@ html[data-visuals='performance'] .notify__item {
     background: var(--px-color-bg-1);
 }
 
+/* 进度环：轨道常显，弧线按整体进度增长；未知进度时旋转一小段弧。 */
+.task-fab__ring {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    transform: rotate(-90deg);
+    pointer-events: none;
+}
+
+.task-fab__track {
+    fill: none;
+    stroke: var(--px-color-border-subtle);
+    stroke-width: 2.5;
+    opacity: 0.7;
+}
+
+.task-fab__arc {
+    fill: none;
+    stroke: var(--px-color-brand);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    transition: stroke-dasharray 400ms var(--px-ease-standard);
+}
+
+.task-fab__percent {
+    font-size: var(--px-font-size-12);
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.task-fab__unit {
+    font-size: var(--px-font-size-11);
+    line-height: 1;
+    opacity: 0.7;
+    transform: translateY(-2px);
+}
+
+.task-fab--indeterminate .task-fab__ring {
+    animation: task-fab-spin 1200ms linear infinite;
+}
+
+.task-fab__glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+@keyframes task-fab-spin {
+    to {
+        transform: rotate(270deg);
+    }
+}
+
 .task-fab:focus-visible {
     outline: 2px solid var(--px-color-brand);
     outline-offset: 2px;
@@ -1251,5 +1352,15 @@ html[data-visuals='performance'] .task-fab {
     background: var(--px-color-bg-1);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .task-fab--indeterminate .task-fab__ring {
+        animation: none;
+    }
+
+    .task-fab__arc {
+        transition: none;
+    }
 }
 </style>

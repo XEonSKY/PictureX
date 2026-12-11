@@ -69,14 +69,14 @@ const MAX_ADAPTIVE_INTERVAL_MS = 8_000
 /**
  * 默认基础间隔与抖动幅度。
  *
- * 固定间隔会让每个请求的到达节奏完全均匀，上游风控更容易识别；因此在基础
- * 间隔上叠加随机抖动。1.5s 起跳已经比 0.8s 温和得多，配合余量自适应能明显
- * 降低连续 429 的概率，代价是整册同步变慢（可接受，同步在后台任务里跑）。
+ * 固定间隔会让每个请求的到达节奏完全均匀，上游风控更容易识别，因此叠加随机
+ * 抖动。基础值不能太大：2 万件作品按 2s 一件要跑几十小时，用户看到的就是
+ * 「同步卡住」；真正的安全网是 429 后的自适应退避（升到 8s 并写进程级冷却）。
  */
-const DEFAULT_MIN_INTERVAL_MS = 1_500
+const DEFAULT_MIN_INTERVAL_MS = 1_000
 
 /** 默认抖动上限（毫秒）：实际间隔 = 基础间隔 + [0, 抖动)。 */
-const DEFAULT_JITTER_MS = 1_000
+const DEFAULT_JITTER_MS = 600
 
 /**
  * 按剩余配额主动放慢请求节奏。
@@ -167,9 +167,9 @@ export interface PixivClientOptions {
     readonly userId?: string | null
     /** API 基地址 */
     readonly baseUrl?: string
-    /** 基础请求间隔毫秒，默认 1500；实际间隔会再叠加随机抖动 */
+    /** 基础请求间隔毫秒，默认 1000（均衡档）；实际间隔会再叠加随机抖动 */
     readonly minIntervalMs?: number
-    /** 随机抖动上限毫秒，默认 1000：实际间隔 = 基础间隔 + [0, 抖动) */
+    /** 随机抖动上限毫秒，默认 600：实际间隔 = 基础间隔 + [0, 抖动) */
     readonly jitterMs?: number
     /** 注入随机源（0–1），测试里固定为 0 可取到最小间隔 */
     readonly random?: () => number

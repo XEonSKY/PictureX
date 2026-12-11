@@ -9,6 +9,7 @@ import { isTerminalTaskStatus } from '@picturex/core/jobs'
 import { getSettingsStore } from '@picturex/core/settings'
 import { createFailureThrottle } from '@picturex/core/net/log-throttle'
 import { createPixivImageCache } from './backend/image-cache'
+import { pixivPaceProfile } from './backend/pace'
 import { syncAlbumPixiv } from './backend/sync'
 import { refreshMissingPixivTagCovers, syncPixivProfileImages } from './backend/profile-images'
 import { syncPixivLibrary } from './backend/library'
@@ -58,7 +59,13 @@ async function pixivClientFor(dataDir: string): Promise<PixivClient> {
     }
     const created = (async (): Promise<PixivClient> => {
         const credentials = await ensurePixivCredentials(dataDir)
+        // 节奏由设置决定：同一数据目录的客户端实例始终复用这份参数。
+        const pace = pixivPaceProfile(
+            getSettingsStore(dataDir).get('pixiv.syncPace') as string | undefined,
+        )
         return new PixivClient({
+            minIntervalMs: pace.minIntervalMs,
+            jitterMs: pace.jitterMs,
             accessToken: credentials.accessToken,
             userId: credentials.userId ?? null,
             onUnauthorized: async () => {
@@ -324,6 +331,10 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                                 albumId,
                                 seqs,
                                 limit,
+                                prefetchDetails: true,
+                                prefetchLanes: pixivPaceProfile(
+                                    settingsStore.get('pixiv.syncPace') as string | undefined,
+                                ).lanes,
                                 downloadMissingPages,
                                 deviceId: getOrCreateMachineId(dataDir),
                                 signal,
