@@ -1,22 +1,22 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { UpdateStatus, UpdatePhase } from '@picturex/contracts'
-import { PxDialog, PxButton } from '@xeonsky/app-ui'
+import { PxDialog } from '@xeonsky/app-ui'
 import { t } from '../lib/i18n'
 import { describeIpcError } from '../lib/ipc-error'
 
 /**
  * 更新就绪提示。
  *
- * 已配置发布者签名、且安装包通过摘要校验时，主进程广播 `ready`，这里用自绘
- * 对话框请用户显式确认安装；未签名发行版不会自动下载，同一个对话框改为展示
- * 版本、来源与 SHA-512，并提供手动下载入口，避免静默执行第三方产物。
+ * 主进程下载完成并广播 `ready` 后，这里用自绘对话框展示版本、来源与 SHA-512，
+ * 并提供「立即安装 / 稍后」。未配置发布者签名时如实标注「仅摘要校验」，
+ * 但不再拦住安装——安装包在下载完成后已经按更新元数据校验过摘要与体积。
  */
 
 /** 当前更新状态。 */
 const status = ref<UpdateStatus | null>(null)
-/** 已经选择「稍后」的版本。 */
-let dismissedVersion: string | null = null
+/** 已经选择「稍后」的版本；必须是响应式，否则点按钮不会关闭对话框。 */
+const dismissedVersion = ref<string | null>(null)
 /** 是否正在触发安装。 */
 const installing = ref(false)
 /** 安装或打开下载地址失败时的提示。 */
@@ -34,17 +34,15 @@ const promptPhase = computed<UpdatePhase | null>(() =>
     status.value?.phase === 'ready' ? 'ready' : null,
 )
 
-/** 安装包是否已通过发布者签名校验。 */
+/** 安装包是否已通过发布者签名校验；未签名发行版恒为 false。 */
 const signed = computed<boolean>(() => status.value?.signatureVerified === true)
-
-/** 是否需要由用户到浏览器手动下载。 */
-const manualDownload = computed<boolean>(
-    () => !signed.value && typeof status.value?.releaseUrl === 'string',
-)
 
 /** 是否展示对话框。 */
 const open = computed<boolean>(
-    () => promptPhase.value !== null && version.value !== '' && version.value !== dismissedVersion,
+    () =>
+        promptPhase.value !== null &&
+        version.value !== '' &&
+        version.value !== dismissedVersion.value,
 )
 
 /** 展示用的安装包体积。 */
@@ -103,30 +101,12 @@ async function confirm(): Promise<void> {
 }
 
 /**
- * 打开官方 Release 下载地址。
- *
- * @returns 无
- */
-async function download(): Promise<void> {
-    const url = status.value?.releaseUrl
-    if (!url) {
-        return
-    }
-    error.value = null
-    try {
-        await window.picturex.app.openExternal(url)
-    } catch (caught) {
-        error.value = describeIpcError(caught, t('common.error'))
-    }
-}
-
-/**
  * 用户选择稍后：本次运行不再提示同一版本。
  *
  * @returns 无
  */
 function later(): void {
-    dismissedVersion = version.value
+    dismissedVersion.value = version.value
 }
 
 /**
@@ -155,13 +135,13 @@ onBeforeUnmount(() => {
 <template>
     <PxDialog
         :open="open"
-        :title="signed ? t('update.ready.title') : t('update.ready.manualTitle')"
-        :ok-text="signed ? t('update.install') : t('common.close')"
+        :title="t('update.ready.title', { version })"
+        :ok-text="t('update.install')"
         :cancel-text="t('update.ready.later')"
         :confirm-loading="installing"
         :error="error ?? statusError"
         @update:open="onOpenChange"
-        @confirm="signed ? confirm() : later()"
+        @confirm="confirm()"
         @cancel="later"
     >
         <div class="update-ready">
@@ -169,7 +149,7 @@ onBeforeUnmount(() => {
                 {{
                     signed
                         ? t('update.ready.body', { version })
-                        : t('update.ready.manualBody', { version })
+                        : t('update.ready.unsignedBody', { version })
                 }}
             </p>
             <dl class="update-ready__meta">
@@ -184,9 +164,6 @@ onBeforeUnmount(() => {
                 <dt v-if="shaText">{{ t('update.ready.sha512') }}</dt>
                 <dd v-if="shaText" class="update-ready__sha">{{ shaText }}</dd>
             </dl>
-            <PxButton v-if="manualDownload" class="update-ready__download" @click="download">
-                {{ t('update.ready.download') }}
-            </PxButton>
         </div>
     </PxDialog>
 </template>
@@ -227,9 +204,5 @@ onBeforeUnmount(() => {
 .update-ready__sha {
     font-variant-numeric: tabular-nums;
     word-break: break-all;
-}
-
-.update-ready__download {
-    align-self: flex-start;
 }
 </style>

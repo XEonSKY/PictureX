@@ -23,9 +23,9 @@ export interface UpdatePolicyTarget {
 /**
  * 发布者代码签名是否已可用。
  *
- * 目前既没有 Windows 代码签名证书，也没有 macOS 公证，安装包只能靠
- * 更新元数据（latest.yml）里的 SHA-512 与体积校验；两者都不满足时
- * 绝不进入安装流程，只把下载地址交给用户手动确认。
+ * 目前既没有 Windows 代码签名证书，也没有 macOS 公证，因此安装包的信任链
+ * 只有一层：更新元数据（latest.yml）里的 SHA-512 与体积必须和下载到的文件
+ * 完全一致。签名缺失不影响自动下载与安装，界面会把「仅摘要校验」如实标出。
  */
 const UPDATE_SIGNING_CONFIGURED = false
 
@@ -130,8 +130,8 @@ function releaseUrlOf(files: readonly { readonly url?: unknown }[] | undefined):
 /**
  * 安装已下载的更新。
  *
- * 安装会关闭并重启应用，因此只由渲染层自绘对话框在用户显式确认后调用；
- * 主进程不弹系统对话框，也不在退出时自动安装，且只允许安装通过摘要校验的版本。
+ * 安装会关闭并重启应用：用户点「立即安装」时走这里，退出应用时由
+ * electron-updater 的 autoInstallOnAppQuit 触发同一条路径。
  *
  * @returns 无
  */
@@ -159,8 +159,8 @@ export function applyUpdatePolicy(updater: UpdatePolicyTarget): void {
 /**
  * 启动自动更新：安装版启动即检查。
  *
- * 已配置发布者签名时后台自动下载；未配置时只检查并给出下载入口，
- * 由用户在浏览器里确认下载与安装，避免未签名产物被静默执行。
+ * 查到新版本即后台自动下载，下载完成后按更新元数据校验摘要与体积；
+ * 校验通过的包在用户确认或退出应用时安装。未配置发布者签名只影响信任说明。
  *
  * @returns 无
  */
@@ -179,10 +179,11 @@ export function setupAutoUpdates(
         return
     }
 
-    autoUpdater.autoDownload = UPDATE_SIGNING_CONFIGURED
-    // 安装会重启应用，必须由渲染层的自绘对话框在用户显式确认后触发；
-    // 退出时自动安装会让「稍后」失效，因此固定关闭。
-    autoUpdater.autoInstallOnAppQuit = false
+    // 查到新版本即后台下载；下载完成后先做摘要校验，通过才允许安装。
+    autoUpdater.autoDownload = true
+    // 已下载并校验通过的更新在退出应用时安装，用户不必停在设置页等待。
+    // 校验失败时会在 update-downloaded 里立刻把这一项关掉，避免装上坏包。
+    autoUpdater.autoInstallOnAppQuit = true
     // blockmap 随发行包一起上传：允许 electron-updater 优先走差量下载。
     autoUpdater.disableDifferentialDownload = false
     applyUpdatePolicy(autoUpdater)
@@ -195,9 +196,9 @@ export function setupAutoUpdates(
     autoUpdater.on('update-available', (info: UpdateStatusInfo) => {
         mainLogger.info(`[update] available ${info.version}`)
         publish({
-            phase: UPDATE_SIGNING_CONFIGURED ? 'downloading' : 'ready',
+            phase: 'downloading',
             version: info.version,
-            percent: UPDATE_SIGNING_CONFIGURED ? 0 : null,
+            percent: 0,
             error: null,
             releaseUrl: releaseUrlOf(info.files),
             packageSize: typeof info.files?.[0]?.size === 'number' ? info.files[0].size : null,
@@ -240,15 +241,17 @@ export function setupAutoUpdates(
         })
         void verifyDownloadedPackage(info).then((ok) => {
             if (!ok) {
-                // 保持 ready 阶段：界面据此把同一个对话框切到「手动下载」，
-                // 同时用 error 字段说明为什么不能安装。
+                // 校验不过就不能装：连同「退出时安装」一起关掉，再用 error 说明原因。
+                autoUpdater.autoInstallOnAppQuit = false
                 publish({
-                    error: '更新包校验失败，已取消安装，请手动下载最新版本',
+                    error: '更新包校验失败，已取消安装，请重新检查更新',
                     signatureVerified: false,
                 })
                 return
             }
             verifiedVersion = info.version
+            // 之前失败的下载可能把退出安装关掉了，校验通过后恢复。
+            autoUpdater.autoInstallOnAppQuit = true
         })
     })
 
@@ -327,6 +330,10 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (checking) {
         return
     }
+    // 下载中不重复检查：electron-updater 同一时刻只能挂一个下载。
+    if (status.phase === 'downloading') {
+        return
+    }
 
     checking = true
     manualCheck = manual
@@ -383,15 +390,12 @@ export async function checkForUpdatesForUi(): Promise<UpdateStatus> {
 /**
  * 安装已下载的更新。
  *
- * 未配置发布者签名时没有可安装的产物（不自动下载），直接返回 false；
- * 已配置时还必须先通过安装前摘要校验。
+ * 安装前必须确认：阶段为 ready，且当前版本正是通过摘要校验的那一个。
+ * 发布者签名缺失不阻止安装——它只影响界面上的信任说明。
  *
  * @returns 是否触发安装
  */
 export function installDownloadedUpdate(): boolean {
-    if (!UPDATE_SIGNING_CONFIGURED) {
-        return false
-    }
     if (
         status.phase !== 'ready' ||
         verifiedVersion === null ||

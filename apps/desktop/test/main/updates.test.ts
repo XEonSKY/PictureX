@@ -90,21 +90,71 @@ describe('effectiveChannelOf', () => {
     })
 })
 
+/**
+ * 取主进程注册的更新事件处理器。
+ *
+ * @param name 事件名
+ * @returns 处理器；未注册时为 undefined
+ */
+function handlerOf(name: string): ((info: unknown) => void) | undefined {
+    const call = mocks.autoUpdater.on.mock.calls.find((entry: unknown[]) => entry[0] === name) as
+        unknown[] | undefined
+    return call?.[1] as ((info: unknown) => void) | undefined
+}
+
 describe('setupAutoUpdates', () => {
-    it('未配置发布者签名时不自动下载，也不在退出时安装', () => {
+    it('查到新版本即自动下载，并在退出时自动安装', () => {
         setupAutoUpdates()
 
-        // 未签名发行版只做检查：交给用户手动下载，避免第三方产物被静默执行。
-        expect(mocks.autoUpdater.autoDownload).toBe(false)
-        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false)
+        // 未签名发行版也走自动下载：信任链由更新元数据的摘要与体积校验兜底。
+        expect(mocks.autoUpdater.autoDownload).toBe(true)
+        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(true)
         expect(mocks.autoUpdater.allowDowngrade).toBe(false)
         expect(getUpdateStatus().signatureVerified).toBe(false)
 
         stopAutoUpdates()
     })
 
-    it('没有通过校验的已下载更新时不允许触发安装', () => {
+    it('下载完成并通过校验后才允许安装', async () => {
+        const payload = 'picturex-installer-bytes'
+        const file = join(workDir, 'installer-verified.exe')
+        writeFileSync(file, payload)
+        const sha512 = createHash('sha512').update(payload).digest('base64')
+
+        setupAutoUpdates()
+        // 还没下载完成时不能安装。
         expect(installDownloadedUpdate()).toBe(false)
+
+        handlerOf('update-downloaded')?.({
+            version: '0.2.0',
+            files: [{ url: 'https://example.com/setup.exe', size: payload.length, sha512 }],
+            downloadedFile: file,
+        })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+
+        expect(installDownloadedUpdate()).toBe(true)
+        expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalled()
+        stopAutoUpdates()
+    })
+
+    it('摘要不一致时关闭退出安装并拒绝安装', async () => {
+        const payload = 'tampered-bytes'
+        const file = join(workDir, 'installer-tampered.exe')
+        writeFileSync(file, payload)
+        const wrong = createHash('sha512').update('other-bytes').digest('base64')
+
+        setupAutoUpdates()
+        handlerOf('update-downloaded')?.({
+            version: '0.2.1',
+            files: [{ url: 'https://example.com/setup.exe', size: payload.length, sha512: wrong }],
+            downloadedFile: file,
+        })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+
+        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false)
+        expect(installDownloadedUpdate()).toBe(false)
+        expect(getUpdateStatus().error).toContain('校验失败')
+        stopAutoUpdates()
     })
 })
 

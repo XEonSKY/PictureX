@@ -1020,20 +1020,18 @@ export const zhCN: Record<string, string> = {
     'update.downloaded': '已下载，可安装',
     'update.upToDate': '已是最新版本',
     'update.error': '更新检查失败',
-    'update.ready.title': '更新已下载',
+    'update.ready.title': '发现新版本 {version}',
     'update.ready.body':
-        'PictureX {version} 已下载完成并通过校验。安装会关闭并重启应用，是否现在安装？',
-    'update.ready.manualTitle': '发现新版本 {version}',
-    'update.ready.manualBody':
-        '当前发行版未配置发布者签名，不会自动下载与安装。请确认版本与校验值后到官方发布页手动下载。',
+        'PictureX {version} 已下载完成并通过校验。安装会关闭并重启应用；选择「稍后」则在退出应用时自动安装。',
+    'update.ready.unsignedBody':
+        'PictureX {version} 已下载完成，并已按更新元数据校验摘要与体积（当前发行版未配置发布者签名）。安装会关闭并重启应用；选择「稍后」则在退出应用时自动安装。',
     'update.ready.version': '版本',
     'update.ready.size': '体积',
     'update.ready.source': '来源',
     'update.ready.sourceSigned': '官方发布页（已通过发布者签名与摘要校验）',
     'update.ready.sourceManual': '官方发布页（未签名，仅校验摘要）',
     'update.ready.sha512': 'SHA-512（Base64）',
-    'update.manual': '发现新版本 {version}，请前往官方发布页手动下载',
-    'update.ready.download': '前往下载',
+
     'update.ready.notVerified': '安装包校验未通过，已取消安装',
     'update.ready.later': '稍后',
     'batch.selected': '已选 {count} 张',
