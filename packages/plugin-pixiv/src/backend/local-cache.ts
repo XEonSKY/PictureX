@@ -50,8 +50,9 @@ interface CachedIllustRow {
 /**
  * 把本地缓存行转换为可直接使用的作品详情。
  *
- * 只在作者、标签与分页原图都齐全且状态为 `ok` 时返回；收藏资料库早期写入的行
- * 缺作者 ID 或分页地址，仍会回上游补全，不能当作缓存命中。
+ * 作者、标签齐全且状态为 `ok` 时即视为可用；分页原图只有多页作品必需——
+ * 单页作品的原图地址来自 `meta_single_page`，早期版本写成 `[]` 的行依然可以
+ * 直接用于补链接，不必再回上游。收藏资料库早期写入的行缺作者 ID，仍要补全。
  *
  * @param row 本地作品缓存行
  * @returns 作品详情；缓存不完整时为 null
@@ -64,7 +65,13 @@ function toCachedDetail(row: CachedIllustRow): PixivIllustDetail | null {
     const userName = row.user_name ?? ''
     const tags = parseJsonStringArray(row.tags_json)
     const urls = parseJsonStringArray(row.page_urls_json)
-    if (userId.length === 0 || userName.length === 0 || tags.length === 0 || urls.length === 0) {
+    const multiPage = (row.page_count ?? 0) > 1
+    if (
+        userId.length === 0 ||
+        userName.length === 0 ||
+        tags.length === 0 ||
+        (multiPage && urls.length === 0)
+    ) {
         return null
     }
     return {

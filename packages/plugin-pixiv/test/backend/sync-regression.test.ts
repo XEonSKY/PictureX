@@ -285,6 +285,86 @@ describe('Pixiv 相册同步端到端', () => {
         ])
     })
 
+    it('单页作品用 meta_single_page 解析原图地址，不会永远停在待同步', async () => {
+        await seedAlbum(1)
+        const payload = {
+            illust: {
+                id: '12345678',
+                title: '单页',
+                type: 'illust',
+                user: { id: '77', name: '画师' },
+                page_count: 1,
+                image_urls: { square_medium: 'https://i.pximg.net/square.jpg' },
+                meta_pages: [],
+                meta_single_page: { original_image_url: 'https://i.pximg.net/single.jpg' },
+                tags: [{ name: '風景', translated_name: '风景' }],
+            },
+        }
+        const fetchStub = vi.fn(
+            async () =>
+                new Response(JSON.stringify(payload), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+        )
+        vi.stubGlobal('fetch', fetchStub)
+        let firstResult: TaskLike | null = null
+        try {
+            const started = await call<{ taskId: string }>(
+                `/albums/${albumId}/pixiv/sync`,
+                'POST',
+                { limit: 100, downloadMissingPages: false },
+            )
+            firstResult = await waitTask(started.taskId)
+        } finally {
+            vi.unstubAllGlobals()
+        }
+        expect(firstResult.status).toBe('completed')
+        expect(firstResult.result?.fetched).toBe(1)
+
+        const work = database!
+            .prepare('SELECT page_urls_json FROM pixiv_illusts WHERE id = ?')
+            .get('12345678') as { page_urls_json: string }
+        expect(JSON.parse(work.page_urls_json)).toEqual(['https://i.pximg.net/single.jpg'])
+
+        // 第二轮不该再有待同步资产：单页作品写回 [] 会让它每轮都被重新拉取。
+        const second = await call<{ taskId: string }>(`/albums/${albumId}/pixiv/sync`, 'POST', {
+            limit: 100,
+            downloadMissingPages: false,
+        })
+        const secondTask = await waitTask(second.taskId)
+        expect(secondTask.total).toBe(0)
+        expect(secondTask.result?.fetched).toBe(0)
+    })
+
+    it('单页作品的旧缓存（page_urls 为空）直接补链接，不再请求上游', async () => {
+        await seedAlbum(1)
+        const now = Date.now()
+        database!
+            .prepare(
+                `INSERT INTO pixiv_illusts (id, title, user_name, user_id, page_count,
+                    tags_json, page_urls_json, updated_at, fetched_at)
+                 VALUES ('12345678', '单页', '画师', '77', 1, '["風景"]', '[]', ?, ?)`,
+            )
+            .run(now, now)
+        const detail = vi.spyOn(PixivClient.prototype, 'illustDetail')
+
+        const started = await call<{ taskId: string }>(`/albums/${albumId}/pixiv/sync`, 'POST', {
+            limit: 100,
+            downloadMissingPages: false,
+        })
+        const task = await waitTask(started.taskId)
+
+        expect(task.status).toBe('completed')
+        expect(task.result?.linked).toBe(1)
+        expect(task.result?.fetched).toBe(0)
+        expect(detail).not.toHaveBeenCalled()
+        const link = database!
+            .prepare('SELECT illust_id FROM pixiv_links WHERE album_id = ? AND asset_seq = 1')
+            .get(albumId)
+        expect(link).toEqual({ illust_id: '12345678' })
+    })
+
     it('3 个资产（其中 1 个上游 404）跑完后落 completed，总数与计数正确', async () => {
         await seedAlbum(3)
         // 三个资产属于三件不同作品，其中第二件在上游已删除。

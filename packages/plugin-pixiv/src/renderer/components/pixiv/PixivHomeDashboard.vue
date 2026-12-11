@@ -117,13 +117,16 @@ const cacheText = computed<string>(() => (cache.value ? formatBytes(cache.value.
  * @param dimension 维度
  * @returns 展示文案
  */
-function countText(dimension: 'works' | 'authors' | 'tags'): string {
+function countText(dimension: 'works' | 'images' | 'authors' | 'tags'): string {
     const current = overview.value
     if (current !== null) {
-        return t('pixiv.home.localTotal', {
+        return t(dimension === 'images' ? 'pixiv.home.linkedTotal' : 'pixiv.home.localTotal', {
             local: current[dimension].local,
             total: current[dimension].total,
         })
+    }
+    if (dimension === 'images') {
+        return '—'
     }
     return String(counts.value[dimension] ?? '—')
 }
@@ -650,6 +653,13 @@ watch(
                         countText('works')
                     }}</span>
                 </button>
+                <div class="pixiv-home__stat-inline" role="listitem">
+                    <span class="pixiv-home__stat-label">{{ t('pixiv.home.images') }}</span>
+                    <span v-if="pending.counts" class="pixiv-home__value-placeholder"></span>
+                    <span v-else class="pixiv-home__stat-value px-num">{{
+                        countText('images')
+                    }}</span>
+                </div>
                 <button
                     type="button"
                     class="pixiv-home__stat-inline"

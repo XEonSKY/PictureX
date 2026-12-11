@@ -561,6 +561,14 @@ interface RawIllust {
         readonly medium?: unknown
         readonly large?: unknown
     }
+    /*
+     * 单页作品（page_count = 1）的原图只出现在这里：详情响应对单页作品给的是
+     * 空 meta_pages，而 image_urls 来自列表口径、没有 original。
+     */
+    readonly meta_single_page?: {
+        readonly original_image_url?: unknown
+        readonly large_image_url?: unknown
+    }
     readonly width?: unknown
     readonly height?: unknown
     readonly create_date?: unknown
@@ -977,7 +985,12 @@ export class PixivClient {
     private thumbOf(illust: RawIllust): string | null {
         const urls = illust.meta_pages?.[0]?.image_urls ?? illust.image_urls
         const cover = urls?.medium ?? urls?.large ?? urls?.square_medium
-        return typeof cover === 'string' ? cover : null
+        if (typeof cover === 'string') {
+            return cover
+        }
+        // 详情响应里单页作品可能只有 meta_single_page，缺这一支封面会退化成空。
+        const single = illust.meta_single_page?.large_image_url
+        return typeof single === 'string' && single.length > 0 ? single : null
     }
 
     /**
@@ -992,8 +1005,18 @@ export class PixivClient {
         const urls = pages
             .map((page) => page.image_urls?.original)
             .filter((url): url is string => typeof url === 'string')
-        if (urls.length === 0 && typeof illust.image_urls?.original === 'string') {
-            urls.push(illust.image_urls.original)
+        if (urls.length === 0) {
+            /*
+             * 单页作品在详情响应里 meta_pages 为空，原图地址只有 meta_single_page；
+             * 漏掉这一支会让单页作品永远被判定「缺分页原图」，每轮同步都重新拉详情，
+             * 也让原图下载直接以「没有可下载的分页地址」失败。
+             */
+            const single = illust.meta_single_page?.original_image_url
+            if (typeof single === 'string' && single.length > 0) {
+                urls.push(single)
+            } else if (typeof illust.image_urls?.original === 'string') {
+                urls.push(illust.image_urls.original)
+            }
         }
         const avatar =
             illust.user?.profile_image_urls?.px_170x170 ?? illust.user?.profile_image_urls?.medium

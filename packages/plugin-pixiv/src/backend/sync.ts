@@ -6,7 +6,7 @@ import { linkAuthorIds } from './author-link'
 import { PixivClient, getSharedPixivClient, type PixivIllustDetail } from './client'
 import { isPixivRateLimitError, pixivRateLimitRemainingMs, pixivRateLimitWaitMs } from './client'
 import { ensurePixivCredentials, savePixivCredentials } from './credentials'
-import { downloadPixivWorks, type PixivDownloadLogger } from './download'
+import type { PixivDownloadLogger } from './download'
 import {
     clearPixivLocalFileMark,
     isAssetFilePresent,
@@ -222,19 +222,6 @@ export interface PixivSyncOptions {
     readonly waitIfPaused?: () => Promise<void>
     /** 注入客户端工厂，省略时使用真实 Pixiv 客户端 */
     readonly clientFactory?: (accessToken: string) => PixivSyncClient
-    /**
-     * 同步中新发现作品的自动下载目标相册。
-     *
-     * 为 null 或省略时不自动下载；实际是否下载还要看 {@link autoDownloadBookmarked}。
-     */
-    readonly autoDownloadAlbumId?: string | null
-    /**
-     * 是否把「目标相册里还没有副本」的作品自动下载到 {@link autoDownloadAlbumId}。
-     *
-     * 判定以相册内是否已有该作品的本地资产为准，因此早先同步过元数据、
-     * 当时没开自动下载或下载失败的作品，会在后续同步里补上。
-     */
-    readonly autoDownloadBookmarked?: boolean
     /** 是否把本次同步中下载过分P 的作品顺手在 Pixiv 上补收藏 */
     readonly autoBookmarkAfterDownload?: boolean
     /** 日志；自动下载与自动收藏都是 best-effort，失败只记日志不影响同步结果 */
@@ -338,9 +325,19 @@ function pendingWhere(
                       work.id IS NULL
                       OR work.user_id IS NULL
                       OR work.user_id = ''
-                      OR work.page_urls_json IS NULL
-                      OR json_valid(work.page_urls_json) = 0
-                      OR json_array_length(work.page_urls_json) = 0
+                      /*
+                       * 分页原图只有多页作品必需：单页作品的原图地址在
+                       * meta_single_page，早期版本写成 [] 的行已经关联过本地文件，
+                       * 不该再因为它们把两万多件资产反复拉回队列。
+                       */
+                      OR (
+                          COALESCE(work.page_count, 0) > 1
+                          AND (
+                              work.page_urls_json IS NULL
+                              OR json_valid(work.page_urls_json) = 0
+                              OR json_array_length(work.page_urls_json) = 0
+                          )
+                      )
                       OR json_valid(work.tags_json) = 0
                       OR json_array_length(work.tags_json) = 0
                       ${staleCondition}
@@ -539,64 +536,6 @@ function markPixivWorkMissing(database: AppDatabase, illustId: string, fetchedAt
 }
 
 /**
- * 把本次同步新发现的作品自动下载到设置里指定的相册。
- *
- * best-effort：任何失败都只记一条警告，绝不影响同步本身的统计与终态。
- *
- * @param options 同步选项
- * @param client 同步客户端
- * @param illustId 作品 ID
- * @returns 无
- */
-async function autoDownloadNewWork(
-    options: PixivSyncOptions,
-    client: PixivSyncClient,
-    illustId: string,
-): Promise<void> {
-    const albumId = options.autoDownloadAlbumId
-    if (!albumId || options.autoDownloadBookmarked !== true) {
-        return
-    }
-    /*
-     * 以「目标相册里还没有这个作品」为准，而不是「本轮才第一次拉到详情」：
-     * 早先同步过元数据、但当时没开自动下载或下载失败的作品，重新同步时必须补上，
-     * 否则用户看到同步完成、相册却一直是空的。
-     */
-    const existing = options.database
-        .prepare(
-            `SELECT 1 FROM pixiv_links l
-             JOIN assets a ON a.album_id = l.album_id AND a.seq = l.asset_seq
-             WHERE l.album_id = ? AND l.illust_id = ? AND a.deleted_at IS NULL
-             LIMIT 1`,
-        )
-        .get(albumId, illustId)
-    if (existing) {
-        return
-    }
-    try {
-        await downloadPixivWorks({
-            database: options.database,
-            dataDir: options.dataDir,
-            client,
-            illustIds: [illustId],
-            target: { kind: 'album', albumId },
-            ugoiraToGif: true,
-            bookmarkAfter: false,
-            ...(options.deviceId === undefined ? {} : { deviceId: options.deviceId }),
-            ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
-            ...(options.logger === undefined ? {} : { logger: options.logger }),
-        })
-        options.logger?.info('Pixiv 自动下载完成', { illustId, albumId })
-    } catch (error) {
-        options.logger?.warn('Pixiv 自动下载失败', {
-            illustId,
-            albumId,
-            message: error instanceof Error ? error.message : String(error),
-        })
-    }
-}
-
-/**
  * 为本次下载过分P 的作品补一次收藏。
  *
  * best-effort：客户端没有收藏能力、或上游写入失败时只记警告。
@@ -725,16 +664,11 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
     const failures = new Map<string, unknown>()
     /** 本轮已做过缺页检查的作品，避免同一作品的多页反复查库。 */
     const checkedPages = new Set<string>()
-    /** 本轮已经尝试过自动下载的作品：同一作品多分P 只试一次。 */
-    const autoDownloadChecked = new Set<string>()
     /** 整轮级的本地文件存在性缓存：同一作品多分P 只 stat 一次。 */
     const filePresence = new Map<string, boolean>()
     /** 整轮已合并过标签的资产序号；多分P 各写一次。 */
     const taggedAssets = new Set<number>()
     const missingFreshAfter = Date.now() - WORK_STALE_MS
-    if (options.autoDownloadBookmarked === true && !options.autoDownloadAlbumId) {
-        options.logger?.warn('已开启自动下载，但没有选择目标相册，本轮不会入库任何作品')
-    }
     const wantDownload = options.downloadMissingPages !== false
     let deviceId = ''
     let linked = 0
@@ -1094,9 +1028,14 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                         assetTags = names
                     }
                     linked += 1
-                    // 记录与本地文件都在、也没有缺页要补：只剩关联要写，跳过缺页检查与自动下载。
+                    /*
+                     * 记录与本地文件都在、也没有缺页要补：只剩关联要写，跳过缺页检查与下载。
+                     * 单页作品可能没有已知原图地址（旧行 `page_urls_json` 为 `[]`），
+                     * 此时直接跳过下载，避免用空地址去请求必然失败。
+                     */
                     if (
                         wantDownload &&
+                        detail.urls.length > 0 &&
                         !checkedPages.has(parsed.illustId) &&
                         !(cached && present)
                     ) {
@@ -1131,11 +1070,6 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
                             done += pages.downloaded
                             await bookmarkDownloadedWork(options, client, parsed.illustId)
                         }
-                    }
-                    // 纯元数据同步（downloadMissingPages=false）时绝不下载原图，自动下载同样跳过。
-                    if (wantDownload && !autoDownloadChecked.has(parsed.illustId)) {
-                        autoDownloadChecked.add(parsed.illustId)
-                        await autoDownloadNewWork(options, client, parsed.illustId)
                     }
                 } catch {
                     failed += 1

@@ -316,7 +316,11 @@ function readFreshIllustIds(
              WHERE id IN (${placeholders})
                AND user_id IS NOT NULL AND user_id <> ''
                AND json_valid(tags_json) = 1 AND json_array_length(tags_json) > 0
-               AND json_valid(page_urls_json) = 1 AND json_array_length(page_urls_json) > 0
+               -- 单页作品的原图地址在 meta_single_page，旧行写成了 []，不参与完整性判断。
+               AND (
+                   COALESCE(page_count, 0) <= 1
+                   OR (json_valid(page_urls_json) = 1 AND json_array_length(page_urls_json) > 0)
+               )
                AND fetched_at >= ?`,
         )
         .all(...illustIds, freshAfter) as unknown as { id: string }[]

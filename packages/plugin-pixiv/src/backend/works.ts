@@ -1,5 +1,5 @@
 import { escapeLike } from '@picturex/core/utils'
-import { AppError } from '@picturex/contracts'
+import { AppError, parsePixivFilename } from '@picturex/contracts'
 import type {
     PixivAuthorPage,
     PixivAuthorsQuery,
@@ -18,6 +18,22 @@ import { authorKeyFilter, authorKeySql, isOnlineAuthorKey } from './author-key'
 import type { PixivIllustSearchPage } from './client'
 import type { PixivImageCache } from './image-cache'
 import { parseJsonStringArray } from './json-array'
+
+/**
+ * 相册内「像 Pixiv 图片文件名」的筛选条件。
+ *
+ * 与同步队列的判定保持一致：`12345678_p0.jpg` 形态，或纯作品号形态。
+ */
+const PIXIV_ASSET_FILENAME = `(
+    filename GLOB '*[0-9]_p[0-9]*'
+    OR filename GLOB '[0-9][0-9][0-9][0-9][0-9]*'
+)`
+
+/** 未关联作品统计的缓存时长：首页与任务事件都会读，避免每次刷新都扫全表。 */
+const UNLINKED_WORK_CACHE_MS = 30_000
+
+/** 未关联作品回查 `pixiv_illusts` 的单批大小，避免撞上 SQLite 的绑定变量上限。 */
+const UNLINKED_WORK_QUERY_CHUNK = 400
 
 /** 单页本地映射的来源行。 */
 interface WorkLinkRow {
@@ -1187,6 +1203,65 @@ export function listPixivTags(
     return queryTags(database, query, query.limit, view)
 }
 
+/** 未关联作品的聚合缓存：整表扫文件名较贵，首页与任务事件都会读它。 */
+const unlinkedWorkCache = new WeakMap<AppDatabase, { at: number; count: number }>()
+
+/**
+ * 统计相册里「能解析出作品号、但还没有关联」的作品数。
+ *
+ * 这批作品在 `pixiv_illusts` 里可能没有行，也可能只有元数据；它们同样是相册内容，
+ * 必须算进首页「全部」的分母，否则会出现「本地 29073 / 全部 29079」这种假满额的显示。
+ * 文件名解析走 `parsePixivFilename`，与同步队列同一套规则；结果按 30 秒缓存，
+ * 避免首页每次刷新都扫一遍三十多万个文件名。
+ *
+ * @param database 应用数据库
+ * @param now 当前时间戳（毫秒）
+ * @returns 尚未关联的作品数
+ */
+function countUnlinkedWorks(database: AppDatabase, now: number): number {
+    const cached = unlinkedWorkCache.get(database)
+    if (cached && now - cached.at < UNLINKED_WORK_CACHE_MS) {
+        return cached.count
+    }
+    const rows = database
+        .prepare(
+            `SELECT a.filename AS filename
+                 FROM assets AS a
+                 WHERE a.deleted_at IS NULL
+                   AND ${PIXIV_ASSET_FILENAME}
+                   AND NOT EXISTS (
+                       SELECT 1 FROM pixiv_links AS link
+                       WHERE link.album_id = a.album_id AND link.asset_seq = a.seq
+                   )`,
+        )
+        .all() as unknown as { filename: string }[]
+    const ids = new Set<string>()
+    for (const row of rows) {
+        const parsed = parsePixivFilename(row.filename)
+        if (parsed) {
+            ids.add(parsed.illustId)
+        }
+    }
+    let count = ids.size
+    if (count > 0) {
+        const list = [...ids]
+        const known = new Set<string>()
+        for (let start = 0; start < list.length; start += UNLINKED_WORK_QUERY_CHUNK) {
+            const chunk = list.slice(start, start + UNLINKED_WORK_QUERY_CHUNK)
+            const placeholders = chunk.map(() => '?').join(', ')
+            const found = database
+                .prepare(`SELECT id FROM pixiv_illusts WHERE id IN (${placeholders})`)
+                .all(...chunk) as unknown as { id: string }[]
+            for (const row of found) {
+                known.add(row.id)
+            }
+        }
+        count = Math.max(0, ids.size - known.size)
+    }
+    unlinkedWorkCache.set(database, { at: now, count })
+    return count
+}
+
 /**
  * 读取 Pixiv 总览计数。
  *
@@ -1195,15 +1270,31 @@ export function listPixivTags(
  * 不复用列表查询拼计数，避免分页与排序影响“全部”口径。
  *
  * @param database 应用数据库
- * @returns 作品、作者与标签的本地/全部计数
+ * @param now 当前时间戳（毫秒），用于未关联作品计数的缓存判定
+ * @returns 作品、图片、作者与标签的本地/全部计数
  * @throws {Error} 数据库查询失败时抛出
  */
-export function readPixivOverview(database: AppDatabase): PixivOverview {
+export function readPixivOverview(database: AppDatabase, now = Date.now()): PixivOverview {
     const works = database
         .prepare(
             `SELECT COUNT(*) AS total,
                     COALESCE(SUM(has_local_ever), 0) AS local
              FROM pixiv_illusts`,
+        )
+        .get() as { total: number; local: number } | undefined
+    const images = database
+        .prepare(
+            `SELECT COUNT(*) AS total,
+                    COALESCE(SUM(
+                        CASE WHEN EXISTS (
+                            SELECT 1 FROM pixiv_links AS link
+                            WHERE link.album_id = assets.album_id
+                              AND link.asset_seq = assets.seq
+                        ) THEN 1 ELSE 0 END
+                    ), 0) AS local
+             FROM assets
+             WHERE deleted_at IS NULL
+               AND ${PIXIV_ASSET_FILENAME}`,
         )
         .get() as { total: number; local: number } | undefined
     const authors = database
@@ -1224,8 +1315,15 @@ export function readPixivOverview(database: AppDatabase): PixivOverview {
              WHERE tag.value <> ''`,
         )
         .get() as { total: number; local: number } | undefined
+    const cachedWorks = works?.total ?? 0
+    const linkedWorks = works?.local ?? 0
     return {
-        works: { local: works?.local ?? 0, total: works?.total ?? 0 },
+        // 相册里还没关联的作品也要算进分母，否则「本地/全部」永远接近 100%。
+        works: {
+            local: linkedWorks,
+            total: cachedWorks + countUnlinkedWorks(database, now),
+        },
+        images: { local: images?.local ?? 0, total: images?.total ?? 0 },
         authors: { local: authors?.local ?? 0, total: authors?.total ?? 0 },
         tags: { local: tags?.local ?? 0, total: tags?.total ?? 0 },
     }

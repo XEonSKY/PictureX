@@ -75,6 +75,7 @@ export const enUS: Record<string, string> = {
     'message.task.type.pixivSync': 'Pixiv sync',
     'message.task.type.pixivRestore': 'Pixiv image restore',
     'message.task.type.pixivLibrarySync': 'Pixiv library sync',
+    'message.task.type.pixivFill': 'Pixiv local fill',
     'message.task.type.modelDownload': 'Model download',
     'message.task.status.completed': ' completed',
     'message.task.status.partial': ' partially completed (resumable)',
@@ -335,6 +336,8 @@ export const enUS: Record<string, string> = {
     'tasks.status.cancelled': 'Cancelled',
     'tasks.status.interrupted': 'Interrupted',
     'tasks.result.import': 'Imported {imported} · Duplicates {duplicated} · Failed {failed}',
+    'tasks.result.pixivFill':
+        'Downloaded {works} works ({pages} images) · {remaining} still missing',
     'tasks.result.pixivSync':
         'Linked {linked} · Missing {missing} · Failed {failed} · Skipped {skipped}',
     'tasks.result.truncated': 'Stopped early; sync again to continue',
@@ -356,6 +359,7 @@ export const enUS: Record<string, string> = {
     'tasks.type.model-download': 'Model download',
     'tasks.type.pixiv-sync': 'Pixiv sync',
     'tasks.type.pixiv-library-sync': 'Pixiv library sync',
+    'tasks.type.pixiv-fill': 'Pixiv local fill',
     'tasks.type.pixiv-download': 'Pixiv download',
     'tasks.batchManage': 'Batch',
     'tasks.batchExit': 'Exit batch',

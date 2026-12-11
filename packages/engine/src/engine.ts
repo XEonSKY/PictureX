@@ -724,6 +724,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         'pixiv-sync': 'message.task.type.pixivSync',
         'pixiv-restore': 'message.task.type.pixivRestore',
         'pixiv-library-sync': 'message.task.type.pixivLibrarySync',
+        'pixiv-fill': 'message.task.type.pixivFill',
         'model-download': 'message.task.type.modelDownload',
     }
 

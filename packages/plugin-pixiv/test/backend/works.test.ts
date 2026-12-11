@@ -969,9 +969,29 @@ describe('总览口径与本地过滤', () => {
 
         expect(readPixivOverview(db)).toEqual({
             works: { local: 2, total: 4 },
+            images: { local: 0, total: 0 },
             authors: { local: 2, total: 3 },
             tags: { local: 2, total: 3 },
         })
+    })
+
+    it('相册里还没关联的作品计入「全部」，已关联资产计入图片口径', () => {
+        const db = createFixture()
+        insertWork(db, { id: '130001', title: '本地', localEver: true })
+        // 已关联：1 张图算本地。
+        insertAsset(db, albumId, 1, '130001_p0.jpg')
+        db.prepare(
+            'INSERT INTO pixiv_links (album_id, asset_seq, illust_id, page_index) VALUES (?, ?, ?, ?)',
+        ).run(albumId, 1, '130001', 0)
+        // 未关联：两个分P 属于同一件从没拉到过详情的新作品。
+        insertAsset(db, albumId, 2, '130002_p0.jpg')
+        insertAsset(db, albumId, 3, '130002_p1.jpg')
+        // 普通照片不进 Pixiv 口径。
+        insertAsset(db, albumId, 4, 'IMG_0001.jpg')
+
+        const overview = readPixivOverview(db)
+        expect(overview.works).toEqual({ local: 1, total: 2 })
+        expect(overview.images).toEqual({ local: 1, total: 3 })
     })
 
     it('localOnly 只返回本地存在过的作品，总数与筛选一致', () => {

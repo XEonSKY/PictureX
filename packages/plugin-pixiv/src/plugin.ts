@@ -13,6 +13,7 @@ import { pixivPaceProfile } from './backend/pace'
 import { syncAlbumPixiv } from './backend/sync'
 import { refreshMissingPixivTagCovers, syncPixivProfileImages } from './backend/profile-images'
 import { syncPixivLibrary } from './backend/library'
+import { countMissingLibraryWorks, fillMissingLibraryWorks } from './backend/library-fill'
 import { restorePixivMissing } from './backend/restore'
 import { readPixivStatus } from './backend/status'
 import { ensurePixivCredentials, PixivClient } from './backend'
@@ -339,11 +340,6 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                                 deviceId: getOrCreateMachineId(dataDir),
                                 signal,
                                 waitIfPaused: () => taskCenter.waitIfPaused(taskId, signal),
-                                autoDownloadAlbumId:
-                                    settingsStore.get('pixiv.downloadAlbumId') || null,
-                                autoDownloadBookmarked: settingsStore.get(
-                                    'pixiv.autoDownloadBookmarked',
-                                ),
                                 autoBookmarkAfterDownload: settingsStore.get(
                                     'pixiv.autoBookmarkAfterDownload',
                                 ),
@@ -365,6 +361,11 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                                 return
                             }
                             taskCenter.complete(taskId, result)
+                            // 相册同步只补已有作品的元数据与缺页：同步的就是自动下载目标相册时，
+                            // 顺手把资料库里还没有本地副本的作品补进来，作品数才会真的增长。
+                            if (albumId === pixivDownloadAlbumId()) {
+                                startPixivLibraryFill()
+                            }
                         } catch (error) {
                             if (signal.aborted) {
                                 taskCenter.cancel(taskId)
@@ -499,6 +500,8 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                             taskCenter.complete(taskId, result)
                             // 资料库可能刚写入新的头像/推荐图地址，后台补一轮本地缓存。
                             syncProfileImages()
+                            // 元数据入库不等于本地有图：开了自动下载就把资料库里还缺副本的作品补进相册。
+                            startPixivLibraryFill()
                         })
                         .catch((error: unknown) => {
                             if (signal.aborted) {
@@ -511,6 +514,127 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                             )
                             taskCenter.fail(taskId, 'PIXIV_LIBRARY_SYNC_FAILED')
                         })
+                }
+
+                /** 自动下载的目标相册；未选择时为空串。 */
+                function pixivDownloadAlbumId(): string {
+                    const albumId = settingsStore.get('pixiv.downloadAlbumId')
+                    return typeof albumId === 'string' ? albumId.trim() : ''
+                }
+
+                /**
+                 * 判断是否需要补一轮本地作品。
+                 *
+                 * 只有打开「同步时自动下载新收藏」并选好目标相册才补图；除此之外
+                 * 同步只写元数据，绝不因为一次同步悄悄往相册里堆几百件原图。
+                 *
+                 * @returns 需要补图时返回 true
+                 */
+                function shouldFillLibrary(): boolean {
+                    return (
+                        settingsStore.get('pixiv.autoDownloadBookmarked') === true &&
+                        pixivDownloadAlbumId().length > 0
+                    )
+                }
+
+                /**
+                 * 在资料库同步之后补一轮本地作品。
+                 *
+                 * 独立成一个任务：补图要逐件下原图，耗时远大于翻页同步，塞进同步任务
+                 * 会让前端等待超时，也没法单独取消。
+                 *
+                 * @returns 无
+                 */
+                function startPixivLibraryFill(): void {
+                    if (!shouldFillLibrary()) {
+                        return
+                    }
+                    const albumId = pixivDownloadAlbumId()
+                    if (countMissingLibraryWorks(database, albumId) === 0) {
+                        return
+                    }
+                    // 已有在跑的补图任务就复用，避免连续同步堆出多个下载队列。
+                    const running = taskCenter
+                        .list()
+                        .items.find(
+                            (item) =>
+                                item.type === 'pixiv-fill' && !isTerminalTaskStatus(item.status),
+                        )
+                    if (running) {
+                        return
+                    }
+                    const task = taskCenter.create({ type: 'pixiv-fill', albumId })
+                    launchPixivLibraryFill(task.id)
+                }
+
+                /**
+                 * 后台把资料库里还没有本地副本的作品下载进相册。
+                 *
+                 * @param taskId 任务 ID
+                 * @returns 无
+                 */
+                function launchPixivLibraryFill(taskId: string): void {
+                    const albumId = pixivDownloadAlbumId()
+                    if (albumId.length === 0) {
+                        taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
+                        return
+                    }
+                    try {
+                        taskCenter.start(taskId)
+                    } catch (error) {
+                        logger.error(
+                            'Pixiv 本地补齐无法启动',
+                            error instanceof Error ? error.message : error,
+                        )
+                        taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
+                        return
+                    }
+                    logger.info(`Pixiv 请求代理：${describePixivRequestRoute()}`)
+                    const signal = taskCenter.signal(taskId)
+                    void (async () => {
+                        try {
+                            const result = await fillMissingLibraryWorks({
+                                database,
+                                dataDir,
+                                albumId,
+                                client: await pixivClientFor(dataDir),
+                                ugoiraToGif: settingsStore.get('pixiv.ugoiraToGif') !== false,
+                                bookmarkAfter: false,
+                                deviceId: getOrCreateMachineId(dataDir),
+                                signal,
+                                waitIfPaused: () => taskCenter.waitIfPaused(taskId, signal),
+                                logger,
+                                onProgress: (done, total, current) => {
+                                    taskCenter.progress(taskId, done, total)
+                                    if (current !== undefined) {
+                                        taskCenter.setCurrent(taskId, current)
+                                    }
+                                },
+                            })
+                            if (signal.aborted) {
+                                taskCenter.cancel(taskId)
+                                return
+                            }
+                            taskCenter.complete(taskId, result)
+                            emitPixivRefresh('library-fill', albumId)
+                            logger.info('Pixiv 本地补齐完成', { ...result })
+                        } catch (error) {
+                            if (signal.aborted) {
+                                taskCenter.cancel(taskId)
+                                return
+                            }
+                            logger.error(
+                                'Pixiv 本地补齐失败',
+                                error instanceof Error ? error.message : error,
+                            )
+                            taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
+                        } finally {
+                            const settled = taskCenter.get(taskId)
+                            if (settled && !isTerminalTaskStatus(settled.status)) {
+                                taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
+                            }
+                        }
+                    })()
                 }
 
                 /**
@@ -573,6 +697,9 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                     if (task.type === 'pixiv-library-sync') {
                         launchPixivLibrarySync(task.id)
                     }
+                    if (task.type === 'pixiv-fill') {
+                        launchPixivLibraryFill(task.id)
+                    }
                 }
                 const unregisterLauncher = registerTaskLauncher('pixiv-sync', relaunchTask)
                 ctx.effect(() => unregisterLauncher)
@@ -580,6 +707,8 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                 ctx.effect(() => unregisterRestore)
                 const unregisterLibrary = registerTaskLauncher('pixiv-library-sync', relaunchTask)
                 ctx.effect(() => unregisterLibrary)
+                const unregisterFill = registerTaskLauncher('pixiv-fill', relaunchTask)
+                ctx.effect(() => unregisterFill)
 
                 // 相册被删除或解除关联时清理插件自有表与不再被引用的本地缓存；
                 // 引擎不认识这些表，插件必须自己兜住孤儿行。

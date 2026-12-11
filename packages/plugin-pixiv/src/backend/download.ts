@@ -36,7 +36,7 @@ export interface PixivDownloadLogger {
 }
 
 /** 批量下载所需的客户端能力。 */
-interface PixivDownloadClient {
+export interface PixivDownloadClient {
     /**
      * 获取插画详情。
      *

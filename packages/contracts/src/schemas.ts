@@ -1849,10 +1849,17 @@ export const pixivOverviewCountSchema = z.object({
     total: z.number().int().nonnegative(),
 })
 
-/** Pixiv 总览：作品、作者与标签的本地/全部计数。 */
+/** Pixiv 总览：作品、图片、作者与标签的本地/全部计数。 */
 export const pixivOverviewSchema = z.object({
-    /** 作品计数 */
+    /**
+     * 作品计数。
+     *
+     * 总数口径是「相册里出现过的作品」：作品缓存行 ∪ 相册内还没关联、
+     * 但文件名能解析出作品号的资产，因此会比作品缓存行数大。
+     */
     works: pixivOverviewCountSchema,
+    /** 图片计数：本地为已关联作品的分页资产数，全部为相册里的 Pixiv 图片数 */
+    images: pixivOverviewCountSchema.default({ local: 0, total: 0 }),
     /** 作者计数，按作者键去重 */
     authors: pixivOverviewCountSchema,
     /** 标签计数，按标签原文去重 */

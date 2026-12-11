@@ -138,6 +138,13 @@ export function taskResultText(task: TaskSummary): string | null {
             failed: typeof record.failed === 'number' ? record.failed : 0,
         })
     }
+    if (task.type === 'pixiv-fill' && typeof record.works === 'number') {
+        return t('tasks.result.pixivFill', {
+            works: record.works,
+            pages: typeof record.pages === 'number' ? record.pages : 0,
+            remaining: typeof record.remaining === 'number' ? record.remaining : 0,
+        })
+    }
     if (task.type === 'pixiv-sync' && typeof record.linked === 'number') {
         const base = t('tasks.result.pixivSync', {
             linked: record.linked,
