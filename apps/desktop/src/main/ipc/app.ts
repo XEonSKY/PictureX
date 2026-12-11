@@ -20,6 +20,7 @@ import { verifyFileUrl } from '@picturex/contracts/signing'
 import { copyFile, writeFile } from 'node:fs/promises'
 import { parseSaveBytesRequest, parseSaveMediaRequest, type SaveFilter } from '../lib/save-as'
 import { applyStandaloneViewerAssociation } from '@picturex/plugin-viewer'
+import { resolveCachedImage } from '../protocols/cache'
 import type { MainIpcContext } from './context'
 
 /**
@@ -235,18 +236,37 @@ export function registerAppIpc(context: MainIpcContext): void {
         if (!context.isTrustedSender(event)) {
             throw new Error('Untrusted sender')
         }
-        const handle = context.mediaProtocol
-        if (!handle) {
-            throw new Error('媒体协议未就绪')
-        }
-        // 入参只能是带签名的 pxasset:// 地址，路径解析与越界校验都在协议层完成。
+        /*
+         * 三种入参：相册资产走 pxasset://，Pixiv 等插件的缓存图走 pxcache://，
+         * 只有本机缩略图时渲染层给的是 data: base64。签名校验与路径守卫都在协议层完成，
+         * 这里只负责拿到可解码的图片内容。
+         */
         const url = typeof payload === 'string' ? payload : ''
-        const path = await handle.resolveMediaPath(url)
-        if (!path) {
+        let image = null
+        if (url.startsWith('pxasset:')) {
+            const path = (await context.mediaProtocol?.resolveMediaPath(url)) ?? null
+            image = path === null ? null : nativeImage.createFromPath(path)
+        } else if (url.startsWith('pxcache:')) {
+            const cached = await resolveCachedImage(
+                context.resolveEngineDataDir(),
+                context.mediaSecret,
+                url,
+            )
+            // 资料 pack 里的条目只能拿到字节，单文件走路径解码。
+            image =
+                cached === null
+                    ? null
+                    : cached.path === undefined
+                      ? nativeImage.createFromBuffer(cached.bytes)
+                      : nativeImage.createFromPath(cached.path)
+        } else if (url.startsWith('data:image/') && url.includes(',')) {
+            image = nativeImage.createFromBuffer(
+                Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'),
+            )
+        } else {
             throw new Error('媒体地址非法')
         }
-        const image = nativeImage.createFromPath(path)
-        if (image.isEmpty()) {
+        if (image === null || image.isEmpty()) {
             // 视频与损坏文件都会解码失败，交给渲染层提示失败原因。
             throw new Error('无法解码该图片')
         }

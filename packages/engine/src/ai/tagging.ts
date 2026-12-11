@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import type { DeviceType } from '@huggingface/transformers'
 import { AppError } from '@picturex/contracts'
 import type { AppDatabase } from '@picturex/core/db'
+import { syncAlbumTags } from '@picturex/core/album'
 import { mergeAssetTags } from '@picturex/core/tags'
 import { loadSettings } from '@picturex/core/settings'
 import { probeInference, resolveInferenceTarget, toRuntimeDevice } from './device'
@@ -405,6 +406,11 @@ export async function tagAlbumAssets(input: TagAlbumOptions): Promise<TagAlbumRe
         } catch {
             failed += 1
         }
+    }
+
+    // 标签只写进 app.db；批量结束后落一次相册索引，避免 app.db 重建时整批丢失。
+    if (tagged > 0) {
+        syncAlbumTags(input.database, input.albumId)
     }
 
     return { tagged, skipped, failed }

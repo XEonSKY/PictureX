@@ -333,6 +333,34 @@ describe('Pixiv 客户端', () => {
         await expect(client.illustDetail('1')).rejects.toThrow('HTTP 503')
     })
 
+    it('请求间隔叠加随机抖动，不再均匀', async () => {
+        const waits: number[] = []
+        const randoms = [0, 0.5, 0.99]
+        let index = 0
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 1_000,
+            jitterMs: 1_000,
+            maxRetries: 0,
+            now: () => 0,
+            random: () => randoms[index++ % randoms.length] ?? 0,
+            sleep: async (ms: number) => {
+                waits.push(ms)
+            },
+            fetchImpl: (async () => jsonResponse(detailPayload)) as typeof fetch,
+        })
+
+        await client.illustDetail('1')
+        await client.illustDetail('1')
+        await client.illustDetail('1')
+
+        // 三次都从「上一次请求的时间」起算，因此等待分别落在基础间隔 + 抖动区间内。
+        expect(waits).toHaveLength(3)
+        expect(waits[0]).toBe(1_000)
+        expect(waits[1]).toBe(1_500)
+        expect(waits[2]).toBe(1_990)
+    })
+
     it('请求头包含客户端时间与哈希', async () => {
         let headers: Record<string, string> = {}
         const client = new PixivClient({

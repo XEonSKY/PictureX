@@ -21,8 +21,16 @@ function isAborted(signal: AbortSignal | undefined): boolean {
     return signal?.aborted === true
 }
 
-/** 单次同步最多拉取的页数。 */
-const MAX_PAGES = 5
+/**
+ * 单轮同步的翻页预算。
+ *
+ * 收藏可能有几千条，一次拉完会长时间占用请求配额；每轮最多翻这么多页，
+ * 未完成的部分由下一轮从已同步深度继续，作品数因此能持续增长而不是停在首页。
+ */
+const LIBRARY_PAGE_BUDGET = 60
+
+/** 资料库进度的固定键名：只有一条记录，与相册同步断点表分开。 */
+const CHECKPOINT_KIND = 'library'
 
 /** 作品缓存的新鲜窗口：24 小时内的完整缓存不再重复 UPSERT，翻页命中整页时提前结束。 */
 const FRESH_WINDOW_MS = 24 * 60 * 60 * 1000
@@ -47,6 +55,8 @@ export interface PixivLibraryOptions {
     readonly dataDir: string
     /** 注入客户端工厂，省略时使用真实 Pixiv 客户端 */
     readonly clientFactory?: (accessToken: string) => PixivLibraryClient
+    /** 单轮翻页预算；省略时用默认值，测试可调小以覆盖分批逻辑 */
+    readonly pageBudget?: number
     /** 取消信号：翻页与逐条写入之间检查 */
     readonly signal?: AbortSignal
     /** 暂停等待：任务暂停时挂起，不再继续翻页与写入 */
@@ -64,10 +74,61 @@ export interface PixivLibraryOptions {
     }
 }
 
+/** 资料库翻页进度。 */
+interface LibraryCheckpoint {
+    /** 已连续同步到的条数（等于已覆盖的前缀长度） */
+    readonly depth: number
+    /** 是否曾经完整覆盖过全部收藏 */
+    readonly complete: boolean
+}
+
+/**
+ * 读取资料库翻页进度。
+ *
+ * @param database 应用数据库
+ * @returns 进度；从未同步过时返回 depth 0 且未完成
+ */
+function readLibraryCheckpoint(database: AppDatabase): LibraryCheckpoint {
+    const row = database
+        .prepare('SELECT depth, complete FROM pixiv_library_checkpoint WHERE kind = ?')
+        .get(CHECKPOINT_KIND) as { depth: number; complete: number } | undefined
+    return {
+        depth: typeof row?.depth === 'number' ? row.depth : 0,
+        complete: row?.complete === 1,
+    }
+}
+
+/**
+ * 写入资料库翻页进度。
+ *
+ * @param database 应用数据库
+ * @param checkpoint 进度
+ * @returns 无
+ */
+function saveLibraryCheckpoint(database: AppDatabase, checkpoint: LibraryCheckpoint): void {
+    database
+        .prepare(
+            `INSERT INTO pixiv_library_checkpoint (kind, depth, complete, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (kind) DO UPDATE SET
+                 depth = excluded.depth,
+                 complete = excluded.complete,
+                 updated_at = excluded.updated_at`,
+        )
+        .run(
+            CHECKPOINT_KIND,
+            Math.max(0, Math.trunc(checkpoint.depth)),
+            checkpoint.complete ? 1 : 0,
+            Date.now(),
+        )
+}
+
 /** 收藏资料库同步结果。 */
 export interface PixivLibraryResult {
     /** 写入或更新的插画数 */
     readonly synced: number
+    /** 本轮是否已覆盖全部收藏；false 表示还有未拉取的页，再同步一次会继续 */
+    readonly complete: boolean
     /** 顺带按昵称唯一匹配自动补出的作者 ID 数量 */
     readonly authorsLinked: number
     /** 因本地已同步且新鲜而跳过的作品数 */
@@ -248,7 +309,8 @@ function readFreshIllustIds(
 /**
  * 同步 Pixiv 公开收藏到本地 `pixiv_illusts`。
  *
- * 凭据缺失或访问令牌过期时先刷新令牌；最多拉取 5 页，每页 30 条。
+ * 凭据缺失或访问令牌过期时先刷新令牌；每页 30 条，单轮最多翻 {@link LIBRARY_PAGE_BUDGET}
+ * 页并在进度表里记录已同步深度，未覆盖完整时下一轮继续往后翻。
  * 写入复用 {@link upsertPixivWork}：作品缓存的全部列（作者 ID、译名标签、
  * 分P 原图地址、动图标记、抓取时间与状态）一次写全，不再维护第二条 UPSERT。
  *
@@ -268,25 +330,33 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
 
     const updatedAt = Date.now()
     const freshAfter = updatedAt - FRESH_WINDOW_MS
+    const checkpoint = readLibraryCheckpoint(options.database)
     let offset = 0
     let synced = 0
     let skipped = 0
     let stoppedEarly = false
     let capturedAuthors = 0
     let capturedTags = 0
-    for (let page = 0; page < MAX_PAGES; page += 1) {
+    /** 本轮是否走到了收藏末尾；预算用尽时为 false，下一轮继续。 */
+    let reachedEnd = false
+    /** 本轮同步覆盖到的条数。 */
+    let covered = 0
+    const pageBudget = Math.max(1, Math.trunc(options.pageBudget ?? LIBRARY_PAGE_BUDGET))
+    for (let page = 0; page < pageBudget; page += 1) {
         await options.waitIfPaused?.()
         if (isAborted(options.signal)) {
             break
         }
         const result = await client.bookmarks(offset, PAGE_SIZE)
-        // 整页都是完整且新鲜的缓存：后面的页只会更旧，直接收尾，不再消耗配额。
         const fresh = readFreshIllustIds(
             options.database,
             result.illusts.map((illust) => illust.id),
             freshAfter,
         )
-        if (result.illusts.length > 0 && fresh.size === result.illusts.length) {
+        const allFresh = result.illusts.length > 0 && fresh.size === result.illusts.length
+        // 只有「曾经完整覆盖过」且已看到足够深，整页新鲜才说明后面的页也不用再拉；
+        // 首次补全或上次没跑完时，即使首页命中缓存也必须继续往后翻，否则作品数永远停在前 30 条。
+        if (allFresh && checkpoint.complete && offset + result.illusts.length <= checkpoint.depth) {
             skipped += result.illusts.length
             stoppedEarly = true
             break
@@ -307,11 +377,27 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
             upsertPixivWork(options.database, illust, updatedAt)
             synced += 1
         }
+        covered = offset + result.illusts.length
+        // 每翻完一页就落一次进度：中途被限流打断时，下一轮可以从已覆盖的深度继续，
+        // 不必从头再走一遍首页。
+        saveLibraryCheckpoint(options.database, {
+            depth: Math.max(checkpoint.depth, covered),
+            complete: checkpoint.complete,
+        })
         if (result.nextOffset === null) {
+            reachedEnd = true
             break
         }
         offset = result.nextOffset
     }
+
+    // 收藏只会往最前面追加：一旦完整覆盖过一次，后续新增都在头部，本轮也会顺带
+    // 同步到，因此「已完成」不会因为分页预算而回退；只有真正走到末尾才置为已完成。
+    const complete = reachedEnd || checkpoint.complete
+    saveLibraryCheckpoint(options.database, {
+        depth: reachedEnd ? covered : Math.max(checkpoint.depth, covered),
+        complete,
+    })
 
     // 作者 ID 自动关联是 best-effort：失败只记日志，不影响已写入的作品。
     let authorsLinked = 0
@@ -326,6 +412,7 @@ export async function syncPixivLibrary(options: PixivLibraryOptions): Promise<Pi
     savePixivCredentials(options.dataDir, { ...credentials, lastSyncAt: Date.now() })
     return {
         synced,
+        complete,
         authorsLinked,
         skipped,
         stoppedEarly,

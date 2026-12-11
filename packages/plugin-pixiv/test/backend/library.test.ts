@@ -93,6 +93,23 @@ function readTitle(db: AppDatabase, id: string): string | null {
 }
 
 /**
+ * 写入资料库翻页进度，模拟「之前已经同步过某一轮」。
+ *
+ * @param db 应用数据库
+ * @param checkpoint 进度
+ * @returns 无
+ */
+function seedLibraryCheckpoint(
+    db: AppDatabase,
+    checkpoint: { depth: number; complete: boolean },
+): void {
+    db.prepare(
+        `INSERT INTO pixiv_library_checkpoint (kind, depth, complete, updated_at)
+         VALUES ('library', ?, ?, ?)`,
+    ).run(checkpoint.depth, checkpoint.complete ? 1 : 0, Date.now())
+}
+
+/**
  * 创建临时数据目录与应用数据库，并写入可用的 Pixiv 凭据。
  *
  * @returns 应用数据库
@@ -243,6 +260,7 @@ describe('Pixiv 收藏资料库', () => {
         expect(requestedOffsets).toEqual([0, 30])
         expect(result).toEqual({
             synced: 3,
+            complete: true,
             authorsLinked: 0,
             skipped: 0,
             stoppedEarly: false,
@@ -275,11 +293,13 @@ describe('Pixiv 收藏资料库', () => {
         expect(rows[0]?.updated_at).toEqual(expect.any(Number))
     })
 
-    it('整页都是完整且新鲜的缓存时提前结束翻页', async () => {
+    it('完整覆盖过之后，整页新鲜时只请求首页就收尾', async () => {
         const db = createFixture()
         const freshAt = Date.now()
         insertCachedIllust(db, '2001', freshAt)
         insertCachedIllust(db, '2002', freshAt)
+        // 之前已经完整跑过一轮：首页整页命中即可说明没有新增收藏。
+        seedLibraryCheckpoint(db, { depth: 2, complete: true })
         const offsets: number[] = []
 
         const result = await syncPixivLibrary({
@@ -304,6 +324,7 @@ describe('Pixiv 收藏资料库', () => {
         // 整页命中直接收尾，这一页不再解码标签，入库计数保持 0。
         expect(result).toEqual({
             synced: 0,
+            complete: true,
             authorsLinked: 0,
             skipped: 2,
             stoppedEarly: true,
@@ -312,6 +333,74 @@ describe('Pixiv 收藏资料库', () => {
         })
         // 标题保持缓存值，证明跳过的作品没有被 UPSERT。
         expect(readTitle(db, '2001')).toBe('缓存标题 2001')
+    })
+
+    it('还没完整覆盖过时，首页整页命中缓存也要继续往后翻', async () => {
+        const db = createFixture()
+        const freshAt = Date.now()
+        insertCachedIllust(db, '2401', freshAt)
+        const offsets: number[] = []
+
+        const result = await syncPixivLibrary({
+            database: db,
+            dataDir: dataDir as string,
+            clientFactory: () => ({
+                bookmarks: async (offset = 0) => {
+                    offsets.push(offset)
+                    if (offset === 0) {
+                        return { illusts: [makeIllust('2401', '上游 2401')], nextOffset: 30 }
+                    }
+                    return { illusts: [makeIllust('2402', '上游 2402')], nextOffset: null }
+                },
+            }),
+        })
+
+        // 首页只是「已经见过」，不代表后面没有新收藏：必须翻到末尾才算完成。
+        expect(offsets).toEqual([0, 30])
+        expect(result).toMatchObject({ synced: 1, skipped: 1, complete: true, stoppedEarly: false })
+    })
+
+    it('单轮预算用尽时保留进度，下一轮继续把作品数拉满', async () => {
+        const db = createFixture()
+        const offsets: number[] = []
+        /** 上游共 3 页，第 3 页是最后一页。 */
+        const clientFactory = (): {
+            bookmarks: (offset?: number) => Promise<{
+                illusts: PixivIllustDetail[]
+                nextOffset: number | null
+            }>
+        } => ({
+            bookmarks: async (offset = 0) => {
+                offsets.push(offset)
+                const ids = [offset + 1, offset + 2]
+                return {
+                    illusts: ids.map((id) => makeIllust(String(2500 + id), `上游 25${String(id)}`)),
+                    nextOffset: offset >= 60 ? null : offset + 30,
+                }
+            },
+        })
+
+        const first = await syncPixivLibrary({
+            database: db,
+            dataDir: dataDir as string,
+            pageBudget: 1,
+            clientFactory,
+        })
+        expect(first).toMatchObject({ synced: 2, complete: false })
+
+        const second = await syncPixivLibrary({
+            database: db,
+            dataDir: dataDir as string,
+            pageBudget: 5,
+            clientFactory,
+        })
+        expect(second).toMatchObject({ complete: true })
+        // 第一轮写 2 条，第二轮把剩余 4 条补上，作品总数持续增长而不是停在前一页。
+        const total = db.prepare('SELECT COUNT(*) AS total FROM pixiv_illusts').get() as {
+            total: number
+        }
+        expect(total.total).toBe(6)
+        expect(offsets).toEqual([0, 0, 30, 60])
     })
 
     it('只有部分命中时继续翻页并统计 skipped', async () => {
@@ -342,6 +431,7 @@ describe('Pixiv 收藏资料库', () => {
         expect(offsets).toEqual([0, 30])
         expect(result).toEqual({
             synced: 2,
+            complete: true,
             authorsLinked: 1,
             skipped: 1,
             stoppedEarly: false,
@@ -367,6 +457,7 @@ describe('Pixiv 收藏资料库', () => {
 
         expect(result).toEqual({
             synced: 1,
+            complete: true,
             authorsLinked: 0,
             skipped: 0,
             stoppedEarly: false,
@@ -393,6 +484,7 @@ describe('Pixiv 收藏资料库', () => {
 
         expect(result).toEqual({
             synced: 1,
+            complete: true,
             authorsLinked: 0,
             skipped: 0,
             stoppedEarly: false,

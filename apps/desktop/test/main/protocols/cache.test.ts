@@ -1,8 +1,32 @@
-import { describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { signCacheUrl, verifyCacheUrl } from '@picturex/contracts/signing'
-import { parseProfileCacheKey } from '@picturex/plugin-pixiv/backend/profile-pack'
+import { parseProfileCacheKey, putProfileImage } from '@picturex/plugin-pixiv/backend/profile-pack'
+import { resolveCachedImage } from '../../../src/main/protocols/cache'
 
 const secret = 'test-secret'
+
+/** 临时数据目录；用例结束后清理。 */
+let dataDir: string | undefined
+
+afterEach(() => {
+    if (dataDir) {
+        rmSync(dataDir, { recursive: true, force: true })
+        dataDir = undefined
+    }
+})
+
+/**
+ * 建一个带缓存分区的临时数据目录。
+ *
+ * @returns 数据目录绝对路径
+ */
+function makeDataDir(): string {
+    dataDir = mkdtempSync(join(tmpdir(), 'picturex-cache-'))
+    return dataDir
+}
 
 describe('pxcache 资料图片 pack 键', () => {
     it('签名后能校验并拆出头像/封面种类与缓存键', () => {
@@ -32,5 +56,44 @@ describe('pxcache 资料图片 pack 键', () => {
         expect(parseProfileCacheKey('thumb/a.jpg')).toEqual({ kind: 'thumb', cacheKey: 'a.jpg' })
         expect(parseProfileCacheKey('thumb/')).toBeNull()
         expect(parseProfileCacheKey('abc.jpg')).toBeNull()
+    })
+})
+
+describe('pxcache 图片解析（剪贴板复制用）', () => {
+    it('单文件缓存（未分区）返回真实路径', async () => {
+        const root = makeDataDir()
+        const dir = join(root, 'cache', 'remote')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'b.png'), 'png')
+
+        const resolved = await resolveCachedImage(root, secret, signCacheUrl(secret, 'b.png'))
+        expect(resolved).toEqual({ path: join(dir, 'b.png') })
+    })
+
+    it('pack 分区返回解码后的字节', async () => {
+        const root = makeDataDir()
+        const profileDir = join(root, 'plugin-data', 'pixiv', 'thumbs')
+        const data = Buffer.from('webp-bytes')
+        putProfileImage({ profileDir, kind: 'thumb', key: 'k1', data, width: 8, height: 8 })
+
+        const resolved = await resolveCachedImage(root, secret, signCacheUrl(secret, 'thumb/k1'))
+        expect(resolved?.path).toBeUndefined()
+        expect(Buffer.from(resolved?.bytes ?? [])).toEqual(data)
+    })
+
+    it('文件不存在或签名非法时返回 null', async () => {
+        const root = makeDataDir()
+        expect(await resolveCachedImage(root, secret, signCacheUrl(secret, 'miss.jpg'))).toBeNull()
+        expect(await resolveCachedImage(root, secret, 'pxcache://file/thumb/a.jpg')).toBeNull()
+        expect(
+            await resolveCachedImage(root, secret, signCacheUrl('other-secret', 'thumb/a.jpg')),
+        ).toBeNull()
+        expect(await resolveCachedImage(root, secret, 'https://example.com/a.jpg')).toBeNull()
+    })
+
+    it('资料 pack 缺失时返回 null 而不是抛错', async () => {
+        const root = makeDataDir()
+        const url = signCacheUrl(secret, 'profile/avatar/0123456789abcdef')
+        expect(await resolveCachedImage(root, secret, url)).toBeNull()
     })
 })

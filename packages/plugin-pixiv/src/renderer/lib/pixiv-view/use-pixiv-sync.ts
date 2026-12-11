@@ -97,6 +97,10 @@ export function usePixivSync(options: UsePixivSyncOptions): PixivSyncState {
             skipped > 0
                 ? t('pixiv.syncedSkipped', { count: synced, skipped })
                 : t('pixiv.synced', { count: synced })
+        if (result?.complete === false) {
+            // 单轮只翻一部分页：明确告诉用户还会继续增长，避免以为同步坏了。
+            return `${text} ${t('pixiv.syncRemaining')}`
+        }
         return result?.stoppedEarly === true ? `${text} ${t('pixiv.syncStoppedEarly')}` : text
     }
 

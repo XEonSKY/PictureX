@@ -9,12 +9,15 @@ import PixivThumbRing from './PixivThumbRing.vue'
 import ViewerChrome from '@picturex/renderer/components/viewer/ViewerChrome.vue'
 import type { ViewerChromeCapability } from '@picturex/renderer/components/viewer/viewer-capabilities'
 import ViewerHelp from '@picturex/renderer/components/viewer/ViewerHelp.vue'
+import PxContextMenu from '@picturex/renderer/components/PxContextMenu.vue'
 import ViewerWindowControls from '@picturex/renderer/components/ViewerWindowControls.vue'
 import { getPixivWork } from '../../api/pixiv'
 import { t } from '@picturex/renderer/lib/i18n'
 import { clampKeybindingStepPx } from '@picturex/renderer/lib/keybinding-step'
 import { requestOpenAsset } from '@picturex/renderer/lib/navigation'
 import { requestOpenPixivAuthor } from '../../lib/pixiv-navigation'
+import { illustPageUrl } from '../../lib/pixiv-detect'
+import { buildViewerMenuItems } from '../../lib/pixiv-viewer/context-menu'
 import { usePreferences } from '@picturex/renderer/lib/preferences'
 import { VIEWER_ZOOM_FACTOR } from '@picturex/renderer/lib/viewer-zoom'
 import { useViewerKeys } from '@picturex/renderer/lib/viewer/keys'
@@ -113,6 +116,12 @@ const cursor = ref(-1)
 const queueLoading = ref(false)
 /** 舞台底部的提示文案（例如「已经到底了」）。 */
 const queueNotice = ref<string | null>(null)
+/** 右键菜单的屏幕坐标；null 表示未打开。 */
+const viewerMenu = ref<{ x: number; y: number } | null>(null)
+// 换页或换作品时收起菜单：菜单里的「复制」始终针对当前页。
+watch(pageIndex, () => {
+    viewerMenu.value = null
+})
 /** 提示消失定时器。 */
 let noticeTimer: number | undefined
 /** 切到上一件作品后是否要落到它的最后一页。 */
@@ -464,6 +473,8 @@ async function load(illustId: string): Promise<void> {
  * @returns 无
  */
 function flashNotice(message: string): void {
+    // 复制/打开的反馈与菜单互斥：菜单开着时闪提示会被遮住。
+    viewerMenu.value = null
     queueNotice.value = message
     if (noticeTimer !== undefined) {
         window.clearTimeout(noticeTimer)
@@ -631,6 +642,90 @@ function openAuthorPage(): void {
  */
 function requestDownload(): void {
     emit('download', [activeIllustId.value])
+}
+
+/**
+ * 把当前页图片复制到系统剪贴板。
+ *
+ * 地址可能是本机资产（pxasset）、代理缓存（pxcache）或上游原图；
+ * 桌面端由主进程解码后写入剪贴板，Web 端走浏览器剪贴板接口。
+ *
+ * @returns 无
+ */
+async function copyCurrentImage(): Promise<void> {
+    const url = pageUrl.value
+    if (url === null) {
+        return
+    }
+    try {
+        await window.picturex.app.copyImage(url)
+        flashNotice(t('viewer.copied'))
+    } catch (caught) {
+        const reason = describeIpcError(caught, t('common.error'))
+        flashNotice(t('viewer.copyFailed', { reason }))
+    }
+}
+
+/**
+ * 在浏览器里打开当前作品页。
+ *
+ * @returns 无
+ */
+async function openInBrowser(): Promise<void> {
+    const id = activeIllustId.value
+    if (id === '') {
+        return
+    }
+    try {
+        await window.picturex.app.openExternal(illustPageUrl(id))
+    } catch (caught) {
+        flashNotice(describeIpcError(caught, t('common.error')))
+    }
+}
+
+/** 右键菜单条目：有无图片、是否动图与是否本地模式共同决定可用入口。 */
+const viewerMenuItems = computed(() =>
+    buildViewerMenuItems({
+        hasImage: pageUrl.value !== null,
+        isUgoira: isUgoira.value,
+        offline: offline.value,
+        t: (key) => t(key),
+    }),
+)
+
+/**
+ * 在指针位置打开右键菜单。
+ *
+ * @param event 鼠标事件
+ * @returns 无
+ */
+function onCanvasContextMenu(event: MouseEvent): void {
+    // 没有图片时保留浏览器/系统默认菜单（如检查元素），不弹空菜单。
+    if (pageUrl.value === null) {
+        return
+    }
+    event.preventDefault()
+    viewerMenu.value = { x: event.clientX, y: event.clientY }
+}
+
+/**
+ * 处理右键菜单选择。
+ *
+ * @param key 菜单项键
+ * @returns 无
+ */
+function onMenuSelect(key: string): void {
+    if (key === 'copy') {
+        void copyCurrentImage()
+        return
+    }
+    if (key === 'browser') {
+        void openInBrowser()
+        return
+    }
+    if (key === 'download') {
+        requestDownload()
+    }
 }
 
 /**
@@ -1031,6 +1126,7 @@ onBeforeUnmount(() => {
                 @dblclick="onDoubleClick"
                 @click="onStageClick"
                 @pointerdown="onPointerDown"
+                @contextmenu="onCanvasContextMenu"
             >
                 <!-- 动图打开即转：封面先上屏，转换完成直接播放，失败给重试入口。 -->
                 <UgoiraPlayer
@@ -1152,6 +1248,16 @@ onBeforeUnmount(() => {
         </Transition>
 
         <ViewerHelp :open="helpOpen" :overrides="keybindings.overrides" @close="helpOpen = false" />
+
+        <!-- 右键菜单：复制当前页、去浏览器看作品页、下载到本地。 -->
+        <PxContextMenu
+            :open="viewerMenu !== null"
+            :x="viewerMenu?.x ?? 0"
+            :y="viewerMenu?.y ?? 0"
+            :items="viewerMenuItems"
+            @select="onMenuSelect"
+            @close="viewerMenu = null"
+        />
     </ViewerShell>
 </template>
 <style scoped>

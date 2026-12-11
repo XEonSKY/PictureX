@@ -1119,6 +1119,8 @@ export const pixivIllustPageSchema = z.object({
 export const pixivLibrarySyncSchema = z.object({
     /** 本次写入或更新的作品数 */
     synced: z.number().int().nonnegative(),
+    /** 是否已覆盖全部收藏；false 表示还有未拉取的页，再同步一次会继续往后翻 */
+    complete: z.boolean().default(true),
     /** 顺带按昵称唯一匹配自动补出的作者 ID 数量 */
     authorsLinked: z.number().int().nonnegative().default(0),
     /** 因本地已同步且新鲜而跳过的作品数 */

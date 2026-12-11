@@ -302,7 +302,9 @@ function createWebApi(): PictureXApi {
                 }
                 const response = await fetch(rewriteMediaUrl(url))
                 const blob = await response.blob()
-                await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
+                // 剪贴板只接受 PNG：缓存图多是 webp，先转码再写入，失败时回退原始字节。
+                const png = blob.type === 'image/png' ? blob : await toPngBlob(blob)
+                await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
             },
             getPathForFile: () => '',
         },
@@ -312,6 +314,36 @@ function createWebApi(): PictureXApi {
             step: async (): Promise<ViewerMediaState | null> => null,
             onMediaChanged: () => () => undefined,
         },
+    }
+}
+
+/**
+ * 把任意图片 Blob 转成 PNG。
+ *
+ * 浏览器剪贴板只认 PNG，而 Pixiv 缓存图是 webp；解码失败时原样返回，
+ * 让剪贴板层面报错，而不是在这里吞掉失败。
+ *
+ * @param blob 原始图片
+ * @returns PNG Blob；转码失败时为原始 Blob
+ */
+async function toPngBlob(blob: Blob): Promise<Blob> {
+    try {
+        const bitmap = await createImageBitmap(blob)
+        const canvas = document.createElement('canvas')
+        canvas.width = bitmap.width
+        canvas.height = bitmap.height
+        const context = canvas.getContext('2d')
+        if (context === null) {
+            return blob
+        }
+        context.drawImage(bitmap, 0, 0)
+        bitmap.close()
+        const encoded = await new Promise<Blob | null>((resolve) => {
+            canvas.toBlob(resolve, 'image/png')
+        })
+        return encoded ?? blob
+    } catch {
+        return blob
     }
 }
 

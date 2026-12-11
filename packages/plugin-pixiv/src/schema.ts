@@ -126,6 +126,15 @@ CREATE TABLE IF NOT EXISTS pixiv_sync_checkpoints (
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 
+-- 收藏资料库的翻页进度：offset 分页会随新增收藏整体后移，因此只记「已经连续同步
+-- 到第几条」与「是否完整覆盖过一次」，用来决定每轮从哪继续、何时可以提前收尾。
+CREATE TABLE IF NOT EXISTS pixiv_library_checkpoint (
+    kind TEXT PRIMARY KEY,
+    depth INTEGER NOT NULL DEFAULT 0,
+    complete INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS pixiv_download_pages (
     illust_id TEXT NOT NULL,
     page_index INTEGER NOT NULL,

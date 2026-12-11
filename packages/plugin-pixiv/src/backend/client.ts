@@ -67,6 +67,18 @@ let adaptiveIntervalMs = 0
 const MAX_ADAPTIVE_INTERVAL_MS = 8_000
 
 /**
+ * 默认基础间隔与抖动幅度。
+ *
+ * 固定间隔会让每个请求的到达节奏完全均匀，上游风控更容易识别；因此在基础
+ * 间隔上叠加随机抖动。1.5s 起跳已经比 0.8s 温和得多，配合余量自适应能明显
+ * 降低连续 429 的概率，代价是整册同步变慢（可接受，同步在后台任务里跑）。
+ */
+const DEFAULT_MIN_INTERVAL_MS = 1_500
+
+/** 默认抖动上限（毫秒）：实际间隔 = 基础间隔 + [0, 抖动)。 */
+const DEFAULT_JITTER_MS = 1_000
+
+/**
  * 按剩余配额主动放慢请求节奏。
  *
  * 上游会在响应头给出当窗口剩余次数；等到真正 429 才退避，用户看到的就是
@@ -155,8 +167,12 @@ export interface PixivClientOptions {
     readonly userId?: string | null
     /** API 基地址 */
     readonly baseUrl?: string
-    /** 最小请求间隔毫秒，默认 800 */
+    /** 基础请求间隔毫秒，默认 1500；实际间隔会再叠加随机抖动 */
     readonly minIntervalMs?: number
+    /** 随机抖动上限毫秒，默认 1000：实际间隔 = 基础间隔 + [0, 抖动) */
+    readonly jitterMs?: number
+    /** 注入随机源（0–1），测试里固定为 0 可取到最小间隔 */
+    readonly random?: () => number
     /** 最大重试次数，默认 3 */
     readonly maxRetries?: number
     /** 单次请求超时毫秒，默认 20000 */
@@ -654,6 +670,8 @@ export class PixivClient {
     private readonly userId: string | null
     private readonly baseUrl: string
     private readonly minIntervalMs: number
+    private readonly jitterMs: number
+    private readonly random: () => number
     private readonly maxRetries: number
     private readonly timeoutMs: number
     private readonly fetchImpl: typeof fetch | null
@@ -673,7 +691,9 @@ export class PixivClient {
         this.userId =
             typeof options.userId === 'string' && options.userId.length > 0 ? options.userId : null
         this.baseUrl = (options.baseUrl ?? 'https://app-api.pixiv.net').replace(/\/$/, '')
-        this.minIntervalMs = options.minIntervalMs ?? 800
+        this.minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS
+        this.jitterMs = Math.max(0, options.jitterMs ?? DEFAULT_JITTER_MS)
+        this.random = options.random ?? Math.random
         this.maxRetries = options.maxRetries ?? 3
         this.timeoutMs = options.timeoutMs ?? 20_000
         this.fetchImpl = options.fetchImpl ?? null
@@ -734,7 +754,9 @@ export class PixivClient {
      */
     private async send(path: string, init: RequestInit = {}): Promise<Response> {
         const now = this.now()
-        const intervalWait = this.minIntervalMs - (now - this.lastRequestAt)
+        // 每次请求重新掷一次抖动：均匀间隔会被上游当成爬虫节奏。
+        const interval = this.minIntervalMs + Math.round(this.random() * this.jitterMs)
+        const intervalWait = interval - (now - this.lastRequestAt)
         const cooldownWait = Math.max(0, rateLimitUntil - Date.now())
         const adaptiveWait = adaptiveIntervalMs - (now - this.lastRequestAt)
         if (cooldownWait > MAX_INLINE_COOLDOWN_WAIT_MS) {

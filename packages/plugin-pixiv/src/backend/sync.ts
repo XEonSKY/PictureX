@@ -1,5 +1,6 @@
 import { AppError, parsePixivFilename, type PixivWork } from '@picturex/contracts'
 import type { AppDatabase } from '@picturex/core/db'
+import { syncAlbumMeta, syncAlbumTags } from '@picturex/core/album'
 import { mergeAssetTags, normalizeTagKey } from '@picturex/core/tags'
 import { linkAuthorIds } from './author-link'
 import { PixivClient, getSharedPixivClient, type PixivIllustDetail } from './client'
@@ -1126,6 +1127,10 @@ export async function syncAlbumPixiv(options: PixivSyncOptions): Promise<PixivSy
             clearSyncCursor(options.database, options.albumId)
         }
     }
+    // 标签只写进了 app.db，相册索引要在这轮结束后统一落一次；漏掉这一步时
+    // app.db 一旦重建，同步得到的标签会整批丢失。计数同理。
+    syncAlbumTags(options.database, options.albumId)
+    syncAlbumMeta(options.database, options.albumId)
     // 整轮结束统一按昵称唯一匹配补一次作者 ID；失败只记日志，不中断同步。
     authorsLinked += linkAuthorIdsBestEffort(options.database, options.logger)
     options.logger?.info('Pixiv 同步完成', { fromCache, fetched, skipped, fileMissing })
