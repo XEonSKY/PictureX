@@ -17,6 +17,7 @@ import { PxAppProvider, PxButton, PxIcon, PxIconButton } from '@xeonsky/app-ui'
 import { AppShell } from '@xeonsky/app-shell'
 import type { AppViewContribution } from '@xeonsky/app-shell'
 import DebugLockOverlay from '@picturex/renderer/components/DebugLockOverlay.vue'
+import UpdateReadyDialog from '@picturex/renderer/components/UpdateReadyDialog.vue'
 import PxTitleBar from '@picturex/renderer/components/PxTitleBar.vue'
 import DashboardView from './views/DashboardView.vue'
 import HomeView from './views/HomeView.vue'
@@ -996,6 +997,7 @@ onBeforeUnmount(() => {
         </AppShell>
 
         <DebugLockOverlay v-if="debugLocked" @unlock="debugLocked = false" />
+        <UpdateReadyDialog />
 
         <TransitionGroup tag="div" name="px-notify" class="notify" role="status" aria-live="polite">
             <div

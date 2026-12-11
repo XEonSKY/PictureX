@@ -166,6 +166,13 @@ export interface PixivRouteDeps {
         body: { seqs?: readonly number[]; target: 'thumb' | 'original'; minIntervalMs?: number },
     ) => void
     requirePixivClient: () => Promise<PixivClient>
+    /**
+     * 丢弃共享客户端实例。
+     *
+     * 登录、换号与退出后才需要换一份令牌；实例本身承载限流状态，
+     * 这里由组合根做缓存失效，路由层不持有客户端生命周期。
+     */
+    resetPixivClient?: () => void
     toUserPage: (page: {
         users: readonly {
             userId: string
@@ -210,9 +217,15 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         imageFailureThrottle,
         launchPixivRestore,
         requirePixivClient,
+        resetPixivClient,
         toUserPage,
         userOffset,
     } = deps
+
+    /** 登录/换号/退出后让下一次请求重新构造客户端。 */
+    const recycleClient = (): void => {
+        resetPixivClient?.()
+    }
 
     // 缓存统计要扫整个缓存目录：首页与设置页短时间内重复读取时复用同一份结果，
     // 清理缓存后立即失效，避免刚清完还显示旧占用。
@@ -276,6 +289,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             pixivConnection: connection,
         })
         configurePixivConnection(saved.pixivConnection)
+        recycleClient()
         logger.info('Pixiv 登录成功')
         return readPixivStatus(options.dataDir)
     })
@@ -293,6 +307,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
             pixivConnection: connection,
         })
         configurePixivConnection(saved.pixivConnection)
+        recycleClient()
         logger.info('Pixiv 授权码登录成功')
         return readPixivStatus(options.dataDir)
     })
@@ -314,6 +329,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
 
     router.delete(logoutPixivRoute, () => {
         clearPixivCredentials(options.dataDir)
+        recycleClient()
         logger.info('Pixiv 已退出登录')
         return readPixivStatus(options.dataDir)
     })

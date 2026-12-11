@@ -1,14 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
     isPixivRateLimitError,
+    pixivRateLimitRemainingMs,
     PixivClient,
     resetPixivRateLimitState,
 } from '../../src/backend/client.ts'
 import {
     clearPixivCredentials,
+    ensurePixivCredentials,
     exchangeRefreshToken,
     readPixivCredentials,
     savePixivCredentials,
@@ -239,6 +241,87 @@ describe('Pixiv 客户端', () => {
         await expect(missing.illustDetail('1')).rejects.toThrow('不存在')
     })
 
+    it('400 OAuth 时按令牌失效处理并用续期令牌重放', async () => {
+        let calls = 0
+        const client = new PixivClient({
+            accessToken: 'old-token',
+            minIntervalMs: 0,
+            onUnauthorized: async () => 'new-token',
+            fetchImpl: (async () => {
+                calls += 1
+                if (calls === 1) {
+                    return new Response(JSON.stringify({ error: 'OAuth' }), { status: 400 })
+                }
+                return jsonResponse(detailPayload)
+            }) as typeof fetch,
+        })
+        const detail = await client.illustDetail('123456')
+        expect(calls).toBe(2)
+        expect(detail.id).toBe('123456')
+    })
+
+    it('400 invalid_grant 在无法续期时归为登录失效', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                new Response(JSON.stringify({ error: 'invalid_grant' }), {
+                    status: 400,
+                })) as typeof fetch,
+        })
+        await expect(client.illustDetail('1')).rejects.toThrow('登录已失效')
+    })
+
+    it('400 Limit 被判为限流，交给任务中心等待重试', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            sleep: async () => undefined,
+            fetchImpl: (async () =>
+                new Response(JSON.stringify({ error: 'Limit' }), { status: 400 })) as typeof fetch,
+        })
+        await expect(client.illustDetail('1')).rejects.toSatisfy((error: unknown) =>
+            isPixivRateLimitError(error),
+        )
+    })
+
+    it('400 Limit 按 Retry-After 秒数换算成毫秒冷却', async () => {
+        resetPixivRateLimitState()
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            sleep: async () => undefined,
+            fetchImpl: (async () =>
+                new Response(JSON.stringify({ error: 'Limit' }), {
+                    status: 400,
+                    headers: { 'retry-after': '2' },
+                })) as typeof fetch,
+        })
+        await expect(client.illustDetail('1')).rejects.toSatisfy((error: unknown) =>
+            isPixivRateLimitError(error),
+        )
+        // Retry-After 是秒：2 秒必须落成 2000ms 冷却，而不是 2ms。
+        const remaining = pixivRateLimitRemainingMs()
+        expect(remaining).toBeGreaterThan(1_500)
+        expect(remaining).toBeLessThanOrEqual(2_000)
+        resetPixivRateLimitState()
+    })
+
+    it('关注流命中 v2 端点', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                urls.push(String(input))
+                return jsonResponse({ illusts: [], next_url: null })
+            }) as typeof fetch,
+        })
+        await client.illustFollow(0, 30)
+        expect(urls[0]).toContain('/v2/illust/follow?')
+        expect(urls[0]).not.toContain('/v1/illust/follow')
+    })
+
     it('重试耗尽后抛出', async () => {
         const client = new PixivClient({
             accessToken: 'token',
@@ -430,8 +513,10 @@ describe('Pixiv 客户端', () => {
 
     it('评论、推荐画师、特辑与收藏标签解析上游结构', async () => {
         const urls: string[] = []
+        // 收藏标签端点要求本人 user_id：客户端必须带上登录账号。
         const client = new PixivClient({
             accessToken: 'token',
+            userId: '42',
             minIntervalMs: 0,
             fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
                 const url = String(input)
@@ -514,6 +599,11 @@ describe('Pixiv 客户端', () => {
 
         const tags = await client.bookmarkTags()
         expect(tags).toEqual([{ name: '風景', count: 3 }])
+        // 缺少 user_id 时上游返回空列表，必须按本人账号与 restrict 查询。
+        const tagsUrl = urls.find((url) => url.includes('/v1/user/bookmark-tags/illust')) ?? ''
+        expect(tagsUrl).toContain('user_id=42')
+        expect(tagsUrl).toContain('restrict=public')
+        expect(tagsUrl).not.toContain('publicity=')
 
         const spots = await client.spotlight()
         expect(spots.items[0]).toMatchObject({
@@ -627,6 +717,81 @@ describe('Pixiv 凭据', () => {
             if (previous === undefined) {
                 delete process.env['PX_CREDENTIAL_KEY']
             } else {
+                process.env['PX_CREDENTIAL_KEY'] = previous
+            }
+        }
+    })
+
+    it('覆盖写入不留下临时文件，原文件始终保持完整', () => {
+        dataDir = mkdtempSync(join(tmpdir(), 'picturex-pixiv-'))
+        const previous = process.env['PX_CREDENTIAL_KEY']
+        delete process.env['PX_CREDENTIAL_KEY']
+        try {
+            const path = pixivCredentialsFile(dataDir)
+            savePixivCredentials(dataDir, {
+                refreshToken: 'first-refresh',
+                accessToken: 'first-access',
+                accessTokenExpiresAt: Date.now() + 3600_000,
+                lastSyncAt: null,
+            })
+            // 连续覆盖：模拟刷新令牌轮换，任意时刻磁盘上只有一份完整文件。
+            savePixivCredentials(dataDir, {
+                refreshToken: 'second-refresh',
+                accessToken: 'second-access',
+                accessTokenExpiresAt: Date.now() + 3600_000,
+                lastSyncAt: null,
+            })
+            const leftovers = readdirSync(dirname(path)).filter((name) => name.endsWith('.tmp'))
+            expect(leftovers).toEqual([])
+            expect(readPixivCredentials(dataDir)).toMatchObject({
+                refreshToken: 'second-refresh',
+            })
+        } finally {
+            if (previous !== undefined) {
+                process.env['PX_CREDENTIAL_KEY'] = previous
+            }
+        }
+    })
+
+    it('并发强制续期只换发一次刷新令牌', async () => {
+        dataDir = mkdtempSync(join(tmpdir(), 'picturex-pixiv-'))
+        const previous = process.env['PX_CREDENTIAL_KEY']
+        delete process.env['PX_CREDENTIAL_KEY']
+        try {
+            savePixivCredentials(dataDir, {
+                refreshToken: 'refresh-1',
+                accessToken: 'access-1',
+                accessTokenExpiresAt: Date.now() + 3600_000,
+                lastSyncAt: null,
+                userId: '42',
+                userName: '账号',
+            })
+            let calls = 0
+            const fetchImpl = (async () => {
+                calls += 1
+                await new Promise((resolveWait) => setTimeout(resolveWait, 20))
+                return jsonResponse({
+                    response: {
+                        access_token: 'access-2',
+                        refresh_token: 'refresh-2',
+                        expires_in: 3600,
+                    },
+                })
+            }) as typeof fetch
+            const results = await Promise.all(
+                Array.from({ length: 5 }, () =>
+                    ensurePixivCredentials(dataDir as string, {
+                        forceRefresh: true,
+                        fetchImpl,
+                    }),
+                ),
+            )
+            // Pixiv 每换发一次就作废旧令牌：五路并发必须收敛到同一次请求。
+            expect(calls).toBe(1)
+            expect(new Set(results.map((item) => item.accessToken))).toEqual(new Set(['access-2']))
+            expect(readPixivCredentials(dataDir)?.refreshToken).toBe('refresh-2')
+        } finally {
+            if (previous !== undefined) {
                 process.env['PX_CREDENTIAL_KEY'] = previous
             }
         }

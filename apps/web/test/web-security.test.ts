@@ -47,6 +47,8 @@ describe('Web 访问控制', () => {
         expect(tokenFromCookie('theme=dark')).toBeUndefined()
         expect(tokenFromCookie(undefined)).toBeUndefined()
         expect(accessTokenCookie('t1')).toContain('SameSite=Strict')
+        // 页面脚本读不到令牌：杜绝同源插件或注入脚本窃取引擎令牌。
+        expect(accessTokenCookie('t1')).toContain('HttpOnly')
     })
 
     it('拒绝跨源与跨站请求', () => {

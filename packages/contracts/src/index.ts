@@ -34,6 +34,7 @@ export type {
     WindowBehaviorSettings,
 } from './window-api'
 export type { PictureXUpdateApi, UpdateChannel, UpdatePhase, UpdateStatus } from './update-api'
+export { isAllowedExternalUrl, normalizeExternalUrl } from './external-link'
 
 /** 应用错误码。 */
 export type AppErrorCode =

@@ -1,25 +1,20 @@
-import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 // updates 模块在导入时就会读取 app 与 autoUpdater，因此先整体替换这两个依赖。
 const mocks = vi.hoisted(() => {
-    let signature: unknown = undefined
     const autoUpdater = {
-        autoDownload: false,
-        autoInstallOnAppQuit: false,
+        autoDownload: true,
+        autoInstallOnAppQuit: true,
         allowDowngrade: true,
+        disableDifferentialDownload: true,
         setFeedURL: vi.fn(),
         on: vi.fn(),
         checkForUpdates: vi.fn(async () => null),
         quitAndInstall: vi.fn(),
-        get verifyUpdateCodeSignature(): unknown {
-            return signature
-        },
-        set verifyUpdateCodeSignature(value: unknown) {
-            if (typeof value !== 'function') {
-                throw new TypeError('verifyUpdateCodeSignature 必须是函数')
-            }
-            signature = value
-        },
     }
     const app = { isPackaged: true, getVersion: (): string => '0.2.0' }
     return { autoUpdater, app }
@@ -33,8 +28,23 @@ vi.mock('electron', () => ({
 
 vi.mock('electron-updater', () => ({ autoUpdater: mocks.autoUpdater }))
 
-const { applyUpdatePolicy, effectiveChannelOf, setupAutoUpdates, stopAutoUpdates } =
-    await import('../../src/main/updates.ts')
+// 更新策略要读 electron/electron-updater；安装包摘要与元数据比对是纯逻辑，单独成模块。
+const {
+    applyUpdatePolicy,
+    effectiveChannelOf,
+    getUpdateStatus,
+    installDownloadedUpdate,
+    setupAutoUpdates,
+    stopAutoUpdates,
+} = await import('../../src/main/updates.ts')
+const { digestUpdatePackage, packageMatchesMetadata } =
+    await import('../../src/main/lib/update-package.ts')
+
+const workDir = mkdtempSync(join(tmpdir(), 'picturex-update-'))
+
+afterAll(() => {
+    rmSync(workDir, { recursive: true, force: true })
+})
 
 describe('applyUpdatePolicy', () => {
     it('只关闭降级，不向签名校验写入非函数值', () => {
@@ -81,20 +91,72 @@ describe('effectiveChannelOf', () => {
 })
 
 describe('setupAutoUpdates', () => {
-    it('未配置签名证书时仍自动下载，但跳过发布者签名校验', () => {
+    it('未配置发布者签名时不自动下载，也不在退出时安装', () => {
         setupAutoUpdates()
 
-        // 未签名发行版允许直接更新：写入 no-op 校验，自动下载与差量下载保持开启。
-        expect(typeof mocks.autoUpdater.verifyUpdateCodeSignature).toBe('function')
-        expect(mocks.autoUpdater.autoDownload).toBe(true)
-        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(true)
+        // 未签名发行版只做检查：交给用户手动下载，避免第三方产物被静默执行。
+        expect(mocks.autoUpdater.autoDownload).toBe(false)
+        expect(mocks.autoUpdater.autoInstallOnAppQuit).toBe(false)
         expect(mocks.autoUpdater.allowDowngrade).toBe(false)
+        expect(getUpdateStatus().signatureVerified).toBe(false)
 
         stopAutoUpdates()
     })
 
-    it('没有已下载的更新时不允许触发安装', async () => {
-        const { installDownloadedUpdate } = await import('../../src/main/updates.ts')
+    it('没有通过校验的已下载更新时不允许触发安装', () => {
         expect(installDownloadedUpdate()).toBe(false)
+    })
+})
+
+describe('安装包校验', () => {
+    const payload = 'picturex-installer-bytes'
+    const file = join(workDir, 'setup.exe')
+    writeFileSync(file, payload)
+    // 更新元数据（latest.yml）写的是 Base64；十六进制只用于人工核对。
+    const sha512Base64 = createHash('sha512').update(payload).digest('base64')
+    const sha512 = createHash('sha512').update(payload).digest('hex')
+
+    it('摘要与体积一致时通过', async () => {
+        const actual = await digestUpdatePackage(file)
+        expect(actual).toEqual({
+            sha512: sha512Base64,
+            sha512Hex: sha512,
+            size: Buffer.byteLength(payload),
+        })
+        // 与真实 latest.yml 一致：Base64 摘要必须能匹配（此前按十六进制比较会永远失败）。
+        expect(
+            packageMatchesMetadata(
+                { sha512: sha512Base64, size: Buffer.byteLength(payload) },
+                actual,
+            ),
+        ).toBe(true)
+        // 手写元数据给十六进制时同样接受；大小写不影响比对。
+        expect(packageMatchesMetadata({ sha512, size: actual.size }, actual)).toBe(true)
+        expect(
+            packageMatchesMetadata(
+                { sha512: sha512Base64.toUpperCase(), size: actual.size },
+                actual,
+            ),
+        ).toBe(true)
+    })
+
+    it('摘要或体积不符、元数据缺失时一律拒绝', async () => {
+        const actual = await digestUpdatePackage(file)
+        const wrongDigest = sha512Base64.replace(/^./, sha512Base64[0] === 'a' ? 'b' : 'a')
+        expect(packageMatchesMetadata({ sha512: wrongDigest, size: actual.size }, actual)).toBe(
+            false,
+        )
+        // 截断的摘要不能因为前缀相同就算通过。
+        expect(
+            packageMatchesMetadata(
+                { sha512: sha512Base64.slice(0, 20), size: actual.size },
+                actual,
+            ),
+        ).toBe(false)
+        expect(
+            packageMatchesMetadata({ sha512: sha512Base64, size: actual.size + 1 }, actual),
+        ).toBe(false)
+        expect(packageMatchesMetadata({}, actual)).toBe(false)
+        expect(packageMatchesMetadata({ sha512: sha512Base64, size: 0 }, actual)).toBe(false)
     })
 })

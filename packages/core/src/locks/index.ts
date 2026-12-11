@@ -1,12 +1,18 @@
 export {
     acquireAlbumLock,
     cleanupStaleLocks,
+    heartbeatAlbumLock,
     listAlbumLocks,
     readAlbumLock,
     releaseAlbumLock,
     withAlbumLock,
 } from './locks'
-export type { AcquireLockInput, AlbumLock, CleanupLocksOptions } from './locks'
+export type {
+    AcquireLockInput,
+    AlbumLock,
+    CleanupLocksOptions,
+    LockHeartbeatOptions,
+} from './locks'
 export {
     acquireFileLock,
     albumWriteLockPath,

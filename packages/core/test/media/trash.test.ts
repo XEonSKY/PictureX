@@ -146,6 +146,43 @@ describe('回收站移动', () => {
         ).toBeNull()
     })
 
+    it('先提交删除记录、再移动文件：移动失败时文件留在原位仍可恢复', async () => {
+        const { album, db } = setupAlbum()
+        const key = addAsset(album, db, 2)
+        const mediaPath = join(album.mediaRootPath, key)
+        const trashPath = join(albumTrashDir(album.dataDir), albumTrashFileName(2, key))
+        // 用同名目录占住回收站目标，让移动必然失败（rename 到非空目录）。
+        mkdirSync(trashPath, { recursive: true })
+        writeFileSync(join(trashPath, 'occupied'), 'x')
+
+        const deleted = await deleteAssets({ database: db, albumId: album.manifest.id, seqs: [2] })
+        // 删除记录已提交，但文件因为回收站目标被占用而留在原位。
+        expect(deleted.deleted).toBe(1)
+        expect(deleted.moved).toBe(0)
+        expect(existsSync(mediaPath)).toBe(true)
+        const row = db
+            .prepare('SELECT deleted_at FROM assets WHERE album_id = ? AND seq = 2')
+            .get(album.manifest.id) as { deleted_at: number | null }
+        expect(row.deleted_at).toBeGreaterThan(0)
+
+        rmSync(trashPath, { recursive: true, force: true })
+        // 恢复必须能从原位找回这条记录，而不是把状态改回来却留下孤儿文件。
+        const restored = await restoreAssets({
+            database: db,
+            albumId: album.manifest.id,
+            seqs: [2],
+        })
+        expect(restored.restored).toBe(1)
+        expect(existsSync(mediaPath)).toBe(true)
+        expect(
+            (
+                db
+                    .prepare('SELECT deleted_at FROM assets WHERE album_id = ? AND seq = 2')
+                    .get(album.manifest.id) as { deleted_at: number | null }
+            ).deleted_at,
+        ).toBeNull()
+    })
+
     it('恢复时目标位置被占用则追加下划线后缀', async () => {
         const { album, db } = setupAlbum()
         const key = addAsset(album, db, 1)

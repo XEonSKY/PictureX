@@ -1070,6 +1070,23 @@ export const enUS: Record<string, string> = {
     'update.downloaded': 'Downloaded and ready',
     'update.upToDate': 'Up to date',
     'update.error': 'Update check failed',
+    'update.ready.title': 'Update downloaded',
+    'update.ready.body':
+        'PictureX {version} has been downloaded. Installing will close and restart the app. Install now?',
+    'update.ready.manualTitle': 'Version {version} available',
+    'update.ready.manualBody':
+        'This build has no publisher signature, so the update is not downloaded or installed automatically. Check the version and digest, then download it manually from the official release page.',
+    'update.ready.version': 'Version',
+    'update.ready.size': 'Size',
+    'update.ready.source': 'Source',
+    'update.ready.sourceSigned': 'Official release page (publisher signature and digest verified)',
+    'update.ready.sourceManual': 'Official release page (unsigned, digest only)',
+    'update.ready.sha512': 'SHA-512 (base64)',
+    'update.manual':
+        'Version {version} is available; download it manually from the official release page',
+    'update.ready.download': 'Open download page',
+    'update.ready.notVerified': 'Package verification failed; install cancelled',
+    'update.ready.later': 'Later',
     'batch.selected': '{count} selected',
     'batch.clear': 'Clear selection',
     'batch.selectAll': 'Select all loaded',

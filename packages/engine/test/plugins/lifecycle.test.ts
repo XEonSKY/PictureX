@@ -144,7 +144,7 @@ afterEach(async () => {
 })
 
 describe('插件生命周期钩子', () => {
-    it('安装时执行 install 钩子', async () => {
+    it('安装只登记文件，首次启用时才执行 install 钩子', async () => {
         const dataDir = await createTempDir('px-plugin-hook-install-')
         const sourceRoot = await createTempDir('px-plugin-src-')
         const source = await writePlugin(sourceRoot, 'hooky', {
@@ -159,13 +159,27 @@ describe('插件生命周期钩子', () => {
 
         await manager.install({ source: 'directory', acknowledgeRisk: true, path: source })
 
+        // 用户点「启用」之前不执行任何插件代码。
+        expect(existsSync(join(dataDir, 'plugins', 'hooky@1.0.0'))).toBe(true)
+        expect(existsSync(join(dataDir, 'plugin-data', 'hooky', 'settings.json'))).toBe(false)
+
+        await manager.setEnabled('hooky', true)
+
         const settings = JSON.parse(
             await readFile(join(dataDir, 'plugin-data', 'hooky', 'settings.json'), 'utf8'),
         ) as { installed?: string }
         expect(settings.installed).toBe('1.0.0')
+
+        // 只跑一次：重新启用不会重复执行安装钩子。
+        await manager.setEnabled('hooky', false)
+        await manager.setEnabled('hooky', true)
+        const again = JSON.parse(
+            await readFile(join(dataDir, 'plugin-data', 'hooky', 'settings.json'), 'utf8'),
+        ) as { installed?: string }
+        expect(again.installed).toBe('1.0.0')
     })
 
-    it('install 钩子失败时回滚插件目录', async () => {
+    it('install 钩子失败时保持已安装未启用，可以重新启用', async () => {
         const dataDir = await createTempDir('px-plugin-hook-rollback-')
         const sourceRoot = await createTempDir('px-plugin-src-')
         const source = await writePlugin(sourceRoot, 'badhook', {
@@ -174,11 +188,14 @@ describe('插件生命周期钩子', () => {
         const { manager } = createManager(dataDir)
         await manager.start()
 
-        await expect(
-            manager.install({ source: 'directory', acknowledgeRisk: true, path: source }),
-        ).rejects.toThrow('插件安装钩子失败')
-        expect(existsSync(join(dataDir, 'plugins', 'badhook@1.0.0'))).toBe(false)
-        expect(manager.list()).toHaveLength(0)
+        await manager.install({ source: 'directory', acknowledgeRisk: true, path: source })
+
+        await expect(manager.setEnabled('badhook', true)).rejects.toThrow('插件安装钩子失败')
+        // 插件目录仍在（用户可卸载或修复后重试），但状态是未启用。
+        expect(existsSync(join(dataDir, 'plugins', 'badhook@1.0.0'))).toBe(true)
+        const listed = manager.list()
+        expect(listed).toHaveLength(1)
+        expect(listed[0]?.enabled).toBe(false)
     })
 
     it('卸载时执行 uninstall 钩子，且不阻断删除', async () => {

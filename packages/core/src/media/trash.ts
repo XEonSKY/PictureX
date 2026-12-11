@@ -203,10 +203,35 @@ function availablePath(target: string): string {
 }
 
 /**
+ * 定位待恢复资产的现存文件。
+ *
+ * 先看回收站，再看媒体根：删除是「先改数据库、后移文件」，移动失败时
+ * 记录已删除但文件仍在原位，恢复必须能把这种行找回并继续使用原存储键。
+ *
+ * @param layout 相册布局
+ * @param trashDir 回收站目录
+ * @param row 待恢复的资产行
+ * @returns 现存文件路径；两处都不存在时返回 null
+ */
+function resolveTrashSource(
+    layout: AlbumLayout,
+    trashDir: string,
+    row: TrashAssetRow,
+): string | null {
+    const trashed = join(trashDir, albumTrashFileName(row.seq, row.storage_key))
+    if (existsSync(trashed)) {
+        return trashed
+    }
+    const original = resolve(layout.mediaRoot, row.storage_key)
+    return isPathInside(layout.mediaRoot, original) && existsSync(original) ? original : null
+}
+
+/**
  * 把资产软删除：标记删除时间，普通相册的媒体文件移入回收站。
  *
  * 关联相册只在本地解绑，源目录里的文件一个字节都不动。整批操作在相册写入锁内
- * 串行执行，文件移动失败只记入回收站缺失，不会让数据库停在半删状态。
+ * 串行执行：先提交删除标记，再把文件移入回收站；事务失败时文件原封不动，
+ * 移动失败时文件留在原位且恢复流程仍能找到它。
  *
  * @param options 操作参数
  * @returns 删除与移动数量
@@ -266,25 +291,8 @@ async function deleteAssetsLocked(
             )
             return { deleted, moved: 0, seqs: rows.map((row) => row.seq) }
         }
-        let moved = 0
-        if (layout.kind === 'owned') {
-            const trashDir = albumTrashDir(layout.dataDir)
-            for (const row of rows) {
-                const source = resolve(layout.mediaRoot, row.storage_key)
-                if (!isPathInside(layout.mediaRoot, source) || !existsSync(source)) {
-                    continue
-                }
-                try {
-                    await moveFile(
-                        source,
-                        join(trashDir, albumTrashFileName(row.seq, row.storage_key)),
-                    )
-                    moved += 1
-                } catch {
-                    // 移动失败保持文件在原位：恢复时按「文件仍在媒体根」处理即可。
-                }
-            }
-        }
+        // 先提交数据库、再移动文件：事务失败时文件仍留在原位，界面报失败也不会
+        // 出现「记录还在、文件却已经进了回收站」的半删除状态。
         const deleted = options.database.transaction(() => {
             const update = options.database.prepare(
                 `UPDATE assets SET deleted_at = ?
@@ -304,6 +312,26 @@ async function deleteAssetsLocked(
             options.albumId,
             rows.map((row) => row.seq),
         )
+        let moved = 0
+        if (layout.kind === 'owned') {
+            const trashDir = albumTrashDir(layout.dataDir)
+            for (const row of rows) {
+                const source = resolve(layout.mediaRoot, row.storage_key)
+                if (!isPathInside(layout.mediaRoot, source) || !existsSync(source)) {
+                    continue
+                }
+                try {
+                    await moveFile(
+                        source,
+                        join(trashDir, albumTrashFileName(row.seq, row.storage_key)),
+                    )
+                    moved += 1
+                } catch {
+                    // 移动失败时记录已经是删除状态：恢复流程先看回收站、再看原位，
+                    // 文件留在原位的行会被原位找回并重新绑定同一存储键。
+                }
+            }
+        }
         return { deleted, moved, seqs: rows.map((row) => row.seq) }
     }
 }
@@ -362,8 +390,9 @@ export async function restoreAssets(options: TrashOperationOptions): Promise<Res
         if (layout.kind === 'owned') {
             const trashDir = albumTrashDir(layout.dataDir)
             for (const row of rows) {
-                const source = join(trashDir, albumTrashFileName(row.seq, row.storage_key))
-                if (!existsSync(source)) {
+                /** 回收站里的文件；删除后移动失败时文件仍在媒体根。 */
+                const source = resolveTrashSource(layout, trashDir, row)
+                if (source === null) {
                     continue
                 }
                 const target = resolve(layout.mediaRoot, row.storage_key)
@@ -372,8 +401,11 @@ export async function restoreAssets(options: TrashOperationOptions): Promise<Res
                 }
                 try {
                     const destination = availablePath(target)
-                    await moveFile(source, destination)
-                    moved += 1
+                    // 文件本来就在原位（删除时移动失败）时无需再搬，直接恢复记录。
+                    if (source !== target) {
+                        await moveFile(source, destination)
+                        moved += 1
+                    }
                     if (destination !== target) {
                         renamed.set(row.seq, {
                             storageKey: relative(layout.mediaRoot, destination)

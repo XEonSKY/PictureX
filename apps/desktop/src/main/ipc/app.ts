@@ -9,21 +9,18 @@ import {
     session,
     shell,
 } from 'electron'
-import { buildProxyUrl, windowIpcChannels, windowIpcPayloads } from '@picturex/contracts'
+import {
+    buildProxyUrl,
+    normalizeExternalUrl,
+    windowIpcChannels,
+    windowIpcPayloads,
+} from '@picturex/contracts'
 import type { NetworkSettings } from '@picturex/contracts'
 import { verifyFileUrl } from '@picturex/contracts/signing'
 import { copyFile, writeFile } from 'node:fs/promises'
 import { parseSaveBytesRequest, parseSaveMediaRequest, type SaveFilter } from '../lib/save-as'
 import { applyStandaloneViewerAssociation } from '@picturex/plugin-viewer'
 import type { MainIpcContext } from './context'
-
-/** 允许由渲染层直接交给系统浏览器的主机白名单。 */
-const allowedExternalHosts = new Set([
-    'www.pixiv.net',
-    'pixiv.net',
-    'accounts.pixiv.net',
-    'picturex.xeonsky.com',
-])
 
 /**
  * 读取整个应用的实时占用：CPU 百分比与工作集内存。
@@ -225,21 +222,13 @@ export function registerAppIpc(context: MainIpcContext): void {
         if (!context.isTrustedSender(event)) {
             throw new Error('Untrusted sender')
         }
-        const url = typeof payload === 'string' ? payload : ''
-        let parsed: URL
-        try {
-            parsed = new URL(url)
-        } catch {
+        // 只放行白名单主机的 https 地址，避免渲染层被注入后打开任意站点；
+        // 白名单与 Web 端共用 {@link normalizeExternalUrl}，两端不会漂移。
+        const url = normalizeExternalUrl(typeof payload === 'string' ? payload : '')
+        if (url === null) {
             throw new Error('链接非法')
         }
-        // 只放行白名单主机的 https 地址，避免渲染层被注入后打开任意站点。
-        if (
-            parsed.protocol !== 'https:' ||
-            !allowedExternalHosts.has(parsed.hostname.toLowerCase())
-        ) {
-            throw new Error('链接非法')
-        }
-        await shell.openExternal(parsed.toString())
+        await shell.openExternal(url)
     })
 
     ipcMain.handle(windowIpcChannels.appCopyImage, async (event, payload: unknown) => {

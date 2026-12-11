@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, resolve, sep } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import vue from '@vitejs/plugin-vue'
+import { pluginRuntimeDevEntry } from '../web/vite-plugins/plugin-runtime-dev'
 
 const repoRoot = resolve(__dirname, '../..')
 const webRoot = resolve(__dirname, '../web')
@@ -134,7 +135,7 @@ export default defineConfig({
     renderer: {
         // 前端宿主在 apps/web，桌面与浏览器共用同一份 Vue 代码。
         root: webRoot,
-        plugins: [vue()],
+        plugins: [vue(), pluginRuntimeDevEntry()],
         resolve: { alias: workspaceAlias },
         server: {
             configureServer(server) {
@@ -177,16 +178,20 @@ export default defineConfig({
         },
         build: {
             outDir: resolve(repoRoot, 'dist/out/desktop/renderer'),
+            // 渲染产物每次重建：旧版遗留的根目录 plugin-runtime.js 会让外部插件
+            // 解析到另一份运行时副本，必须随构建清掉。
+            emptyOutDir: true,
             rollupOptions: {
                 input: {
                     index: resolve(webRoot, 'index.html'),
-                    'plugin-runtime': resolve(webRoot, 'plugin-runtime.ts'),
+                    // import map 的目标文件名必须稳定，只能作为独立入口构建。
+                    'plugin-sdk-entry': resolve(webRoot, 'plugin-runtime.ts'),
                 },
                 preserveEntrySignatures: 'strict',
                 output: {
                     entryFileNames: (chunk) =>
-                        chunk.name === 'plugin-runtime'
-                            ? 'plugin-runtime.js'
+                        chunk.name === 'plugin-sdk-entry'
+                            ? 'assets/plugin-sdk-entry.js'
                             : 'assets/[name]-[hash].js',
                     chunkFileNames: 'assets/[name]-[hash].js',
                     assetFileNames: 'assets/[name]-[hash][extname]',

@@ -414,6 +414,12 @@ let engineState: EngineConnectionState = 'connecting'
 let engineRestartAttempt = 0
 /** 连续重启上限：超过后停止自动重启，避免坏数据或缺失运行库导致无限崩溃循环。 */
 const maxEngineRestartAttempt = 5
+/**
+ * 引擎稳定运行窗口：连续运行超过这个时间才算「启动成功」，崩溃计数才清零。
+ *
+ * 只按 ready 事件清零会让「启动成功→数秒后崩溃」的循环永远触发不了熔断。
+ */
+const engineStableWindowMs = 60_000
 let rendererReady = false
 /** 渲染层是否已请求引擎端口；引擎未就绪时保留，就绪后交付。 */
 let enginePortRequested = false
@@ -567,7 +573,7 @@ async function startEngine(dataDir: string = resolveEngineDataDir()): Promise<vo
         if (message.kind !== 'ready') {
             return
         }
-        engineRestartAttempt = 0
+        // 就绪不代表成功：只有稳定运行超过窗口才清零崩溃计数，否则继续累加。
         engineReadyAt = Date.now()
         setEngineState('ready')
         // 媒体协议使用独立控制通道，不占用渲染层直连端口。
@@ -585,6 +591,14 @@ async function startEngine(dataDir: string = resolveEngineDataDir()): Promise<vo
             return
         }
         mainLogger.warn(`[engine] utilityProcess exited code=${String(code ?? 'null')}`)
+        // 只记一次：退出后 ready 时间戳失效，下一次崩溃不再误判为「稳定过」。
+        const exitedAt = Date.now()
+        const ranStably = engineReadyAt > 0 && exitedAt - engineReadyAt >= engineStableWindowMs
+        engineReadyAt = 0
+        // 稳定运行过就重新计数，短命崩溃继续累加，直到触发熔断。
+        if (ranStably) {
+            engineRestartAttempt = 0
+        }
         engineRestartAttempt += 1
         if (engineRestartAttempt > maxEngineRestartAttempt) {
             // 连续启动失败通常意味着数据损坏或运行库缺失，继续重启只会刷屏并拖慢整机。

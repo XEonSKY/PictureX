@@ -29,6 +29,22 @@ export interface AcquireLockInput {
     readonly now?: number
 }
 
+/** 锁心跳参数。 */
+export interface LockHeartbeatOptions {
+    /** 心跳间隔毫秒，必须小于锁超时；默认 30 秒 */
+    readonly intervalMs?: number
+    /** 锁超时毫秒，默认 30 分钟 */
+    readonly ttlMs?: number
+    /** 当前时间，便于测试 */
+    readonly now?: number
+}
+
+/** 默认锁超时：30 分钟。 */
+const DEFAULT_LOCK_TTL_MS = 30 * 60_000
+
+/** 默认心跳间隔：与相册文件锁一致。 */
+const DEFAULT_LOCK_HEARTBEAT_MS = 30_000
+
 /** 清理参数。 */
 export interface CleanupLocksOptions {
     /** 锁超时毫秒，默认 30 分钟 */
@@ -103,7 +119,7 @@ export function acquireAlbumLock(
     input: AcquireLockInput,
 ): AlbumLock {
     const now = input.now ?? Date.now()
-    const ttlMs = input.ttlMs ?? 30 * 60_000
+    const ttlMs = input.ttlMs ?? DEFAULT_LOCK_TTL_MS
     const existing = readAlbumLock(database, albumId)
     if (existing && existing.acquiredAt + ttlMs > now) {
         if (existing.taskId === (input.taskId ?? null) && existing.kind === input.kind) {
@@ -127,6 +143,37 @@ export function acquireAlbumLock(
         pid: input.pid ?? process.pid,
         acquiredAt: now,
     }
+}
+
+/**
+ * 刷新相册锁的获取时间，把超时计时重新拨回当前。
+ *
+ * 长任务（例如整册导入）必须按周期调用，否则超过锁超时后会被判为陈旧锁，
+ * 另一个任务可以并行写同一相册。只有仍持锁的任务才能刷新。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param taskId 指定任务 ID 时只刷新该任务的锁
+ * @param now 当前时间，默认取系统时间
+ * @returns 是否刷新成功（锁不存在或不是该任务的锁时返回 false）
+ */
+export function heartbeatAlbumLock(
+    database: AppDatabase,
+    albumId: string,
+    taskId?: string,
+    now: number = Date.now(),
+): boolean {
+    const existing = readAlbumLock(database, albumId)
+    if (!existing) {
+        return false
+    }
+    if (taskId !== undefined && existing.taskId !== taskId) {
+        return false
+    }
+    const result = database
+        .prepare('UPDATE album_locks SET acquired_at = ? WHERE album_id = ?')
+        .run(now, albumId) as { changes: number | bigint }
+    return Number(result.changes) > 0
 }
 
 /**
@@ -161,7 +208,7 @@ export function cleanupStaleLocks(
     options: CleanupLocksOptions = {},
 ): number {
     const now = options.now ?? Date.now()
-    const ttlMs = options.ttlMs ?? 30 * 60_000
+    const ttlMs = options.ttlMs ?? DEFAULT_LOCK_TTL_MS
     const result = database
         .prepare('DELETE FROM album_locks WHERE acquired_at < ?')
         .run(now - ttlMs) as { changes: number }
@@ -171,10 +218,16 @@ export function cleanupStaleLocks(
 /**
  * 在相册锁保护下执行异步操作，结束时自动释放。
  *
+ * 执行期间按心跳周期刷新获取时间：整册导入这类长任务不会因为超过锁超时
+ * 被别的任务判成陈旧锁而并行写入。刷新失败（锁被清理或易主）只会停止心跳，
+ * 不会中断正在执行的操作。
+ *
+ * @typeParam T 操作返回值类型
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @param input 获取参数
  * @param action 操作体
+ * @param options 心跳参数
  * @returns 操作结果
  */
 export async function withAlbumLock<T>(
@@ -182,11 +235,35 @@ export async function withAlbumLock<T>(
     albumId: string,
     input: AcquireLockInput,
     action: () => Promise<T> | T,
+    options: LockHeartbeatOptions = {},
 ): Promise<T> {
+    const taskId = input.taskId ?? undefined
     acquireAlbumLock(database, albumId, input)
+    // 间隔必须早于超时至少一倍，否则刷新还没发生锁就过期了。
+    const intervalMs = Math.max(
+        100,
+        Math.min(
+            options.intervalMs ?? DEFAULT_LOCK_HEARTBEAT_MS,
+            (input.ttlMs ?? DEFAULT_LOCK_TTL_MS) / 2,
+        ),
+    )
+    let expired = false
+    const timer = setInterval(() => {
+        try {
+            expired = !heartbeatAlbumLock(database, albumId, taskId, options.now ?? Date.now())
+        } catch {
+            // 数据库已关闭等异常只停止心跳，交给 finally 释放。
+            expired = true
+        }
+        if (expired) {
+            clearInterval(timer)
+        }
+    }, intervalMs)
+    timer.unref()
     try {
         return await action()
     } finally {
-        releaseAlbumLock(database, albumId, input.taskId ?? undefined)
+        clearInterval(timer)
+        releaseAlbumLock(database, albumId, taskId)
     }
 }

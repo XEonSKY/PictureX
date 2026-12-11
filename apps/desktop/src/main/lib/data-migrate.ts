@@ -21,6 +21,13 @@ export interface CopyDataTreeResult {
     readonly copied: number
     /** 最终被跳过的相对路径（占用或不可读） */
     readonly skipped: readonly string[]
+    /**
+     * 本次复制在目标根目录下创建的顶级条目名。
+     *
+     * 回滚只按这份清单删除，绝不递归清空整个目标目录：迁移失败后用户可能
+     * 已经往目标里放了别的文件，那些文件没有出现在清单里，必须原样保留。
+     */
+    readonly createdRoots: readonly string[]
 }
 
 /** 可以硬跳过的锁文件名（整名匹配，小写）。 */
@@ -110,7 +117,22 @@ export async function copyDataTree(options: CopyDataTreeOptions): Promise<CopyDa
     const retries = Math.max(0, Math.trunc(options.retries ?? 3))
     const retryDelayMs = Math.max(0, options.retryDelayMs ?? 150)
     const skipped: string[] = []
+    /** 目标根目录下由本次复制创建的条目。 */
+    const createdRoots = new Set<string>()
     let copied = 0
+
+    /**
+     * 登记一个已创建条目：只记第一段路径。
+     *
+     * @param relativePath 相对源目录的路径
+     * @returns 无
+     */
+    const markRoot = (relativePath: string): void => {
+        const root = relativePath.split('/')[0]
+        if (root !== undefined && root.length > 0) {
+            createdRoots.add(root)
+        }
+    }
 
     /**
      * 复制单个文件，占用类错误按配置重试。
@@ -160,12 +182,14 @@ export async function copyDataTree(options: CopyDataTreeOptions): Promise<CopyDa
             }
             if (entry.isDirectory()) {
                 await mkdir(join(options.target, relativePath), { recursive: true })
+                markRoot(relativePath)
                 await walk(relativePath)
                 continue
             }
             // 符号链接按文件处理，复制其指向的内容。
             if (await copySingleFile(relativePath)) {
                 copied += 1
+                markRoot(relativePath)
             } else {
                 skipped.push(relativePath)
             }
@@ -174,5 +198,5 @@ export async function copyDataTree(options: CopyDataTreeOptions): Promise<CopyDa
 
     await mkdir(options.target, { recursive: true })
     await walk('')
-    return { copied, skipped }
+    return { copied, skipped, createdRoots: [...createdRoots] }
 }

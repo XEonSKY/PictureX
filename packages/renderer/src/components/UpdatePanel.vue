@@ -47,7 +47,16 @@ async function onChannelChange(value: string): Promise<void> {
     }
 }
 
-const canInstall = computed(() => status.value?.phase === 'ready')
+/** 只有通过发布者签名校验的已下载安装包才显示「安装」。 */
+const canInstall = computed(() => status.value?.phase === 'ready' && status.value.signatureVerified)
+
+/** 未签名发行版：给出官方发布页，由用户手动下载确认。 */
+const canDownload = computed(
+    () =>
+        status.value?.phase === 'ready' &&
+        !status.value.signatureVerified &&
+        status.value.releaseUrl !== null,
+)
 
 const statusText = computed(() => {
     const current = status.value
@@ -71,7 +80,9 @@ const statusText = computed(() => {
             }
             return t('update.downloading', { percent: current.percent })
         case 'ready':
-            return t('update.downloaded')
+            return current.signatureVerified
+                ? t('update.downloaded')
+                : t('update.manual', { version: current.version ?? '' })
         case 'up-to-date':
             return t('update.upToDate')
         case 'error':
@@ -121,9 +132,9 @@ async function check(): Promise<void> {
 }
 
 /**
- * Install the downloaded update.
+ * 安装已下载并通过校验的更新。
  *
- * @returns Nothing
+ * @returns 无
  */
 async function install(): Promise<void> {
     if (installing.value) {
@@ -132,11 +143,32 @@ async function install(): Promise<void> {
     installing.value = true
     error.value = null
     try {
-        await window.picturex.updates.install()
+        const started = await window.picturex.updates.install()
+        if (!started) {
+            error.value = t('update.ready.notVerified')
+        }
     } catch (caught) {
         error.value = describeIpcError(caught, t('common.error'))
     } finally {
         installing.value = false
+    }
+}
+
+/**
+ * 打开官方发布页手动下载（未签名发行版专用）。
+ *
+ * @returns 无
+ */
+async function openReleasePage(): Promise<void> {
+    const url = status.value?.releaseUrl
+    if (!url) {
+        return
+    }
+    error.value = null
+    try {
+        await window.picturex.app.openExternal(url)
+    } catch (caught) {
+        error.value = describeIpcError(caught, t('common.error'))
     }
 }
 
@@ -179,6 +211,9 @@ onBeforeUnmount(() => {
             </PxIconButton>
             <PxButton v-if="canInstall" type="primary" :loading="installing" @click="install">
                 {{ t('update.install') }}
+            </PxButton>
+            <PxButton v-else-if="canDownload" type="primary" @click="openReleasePage">
+                {{ t('update.ready.download') }}
             </PxButton>
         </div>
     </section>

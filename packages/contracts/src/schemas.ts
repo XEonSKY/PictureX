@@ -815,7 +815,7 @@ export const mergeTagBodySchema = z.object({
 
 /** 分组清理请求。 */
 export const cleanupGroupBodySchema = z.object({
-    seqs: z.array(z.number().int().nonnegative()).min(2),
+    seqs: z.array(z.number().int().nonnegative()).min(2).max(5000),
     keepSeq: z.number().int().nonnegative(),
 })
 
@@ -830,7 +830,8 @@ export const exportFormatSchema = z.enum(['original', 'jpeg', 'png', 'webp'])
 /** 导出媒体请求。 */
 export const exportAssetsBodySchema = z.object({
     targetDir: z.string().min(1),
-    seqs: z.array(z.number().int().nonnegative()).optional(),
+    // 上限与其它批量接口一致：请求体本身 8MB 封顶，但数组无上限仍会放大内存占用。
+    seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
     /** 导出格式，视频始终按原始文件复制 */
     format: exportFormatSchema.default('original'),
 })
@@ -923,7 +924,7 @@ export const benchmarkInferenceResultSchema = z.object({
 
 /** AI 索引请求。 */
 export const tagAssetsBodySchema = z.object({
-    seqs: z.array(z.number().int().nonnegative()).optional(),
+    seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
     limit: z.number().int().min(1).max(1000).default(200),
     mode: z.enum(['zero-shot', 'generative']).default('zero-shot'),
     /** 只补向量，不重算标签 */
@@ -1480,8 +1481,8 @@ export const pixivConnectionTestSchema = z.object({
 
 /** Pixiv 同步请求。 */
 export const pixivSyncBodySchema = z.object({
-    /** 只处理这些资产序号；省略时处理相册内全部待同步资产 */
-    seqs: z.array(z.number().int().nonnegative()).optional(),
+    /** 只处理这些资产序号（最多 5000）；省略时处理相册内全部待同步资产 */
+    seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
     /**
      * 单批大小：每处理多少个资产后重新查询一次待同步集合，默认 100，最大 500。
      *
@@ -2222,7 +2223,7 @@ export const pixivOnlineWorksQuerySchema = z.object({
  * 在线推荐流来源。
  *
  * - recommend：`/v1/illust/recommended`，需要登录，个性化推荐
- * - follow：`/v1/illust/follow`，需要登录，关注作者的新作
+ * - follow：`/v2/illust/follow`，需要登录，关注作者的新作
  * - ranking：`/v1/illust/ranking`，热门榜
  * - new：`/v1/illust/new`，最新作品
  */

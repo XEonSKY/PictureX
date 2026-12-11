@@ -74,6 +74,8 @@ const mediaSecret = process.env['PX_MEDIA_SECRET'] ?? randomBytes(32).toString('
 const dev = process.argv.includes('--dev')
 /** SSE 连接集合。 */
 const sseClients = new Set<ServerResponse>()
+/** SSE 并发上限：超出后拒绝新连接，避免慢客户端把事件广播拖成 O(n)。 */
+const maxSseClients = 32
 /** 是否允许自动生成访问令牌（仅回环地址）。 */
 let accessToken = ''
 try {
@@ -152,17 +154,6 @@ function requestToken(request: IncomingMessage): string | undefined {
         return fromHeader
     }
     return tokenFromCookie(request.headers.cookie)
-}
-
-/**
- * 读取查询参数里的令牌，供无法自定义请求头的 EventSource 使用。
- *
- * @param request 请求
- * @returns 令牌或 undefined
- */
-function queryToken(request: IncomingMessage): string | undefined {
-    const url = new URL(request.url ?? '/', `http://${host}`)
-    return url.searchParams.get('token') ?? undefined
 }
 
 /**
@@ -549,12 +540,19 @@ const server = createServer((request, response) => {
         return
     }
     if (pathname === '/api/events' && request.method === 'GET') {
+        // 同源 EventSource 自动带 HttpOnly Cookie；查询串里不接受令牌，
+        // 避免令牌进浏览器历史、代理日志与 Referer。
         if (
             !isTrustedRequestOrigin(request.headers) ||
-            !tokensMatch(accessToken, requestToken(request) ?? queryToken(request))
+            !tokensMatch(accessToken, requestToken(request))
         ) {
             response.statusCode = 401
             response.end('Unauthorized')
+            return
+        }
+        if (sseClients.size >= maxSseClients) {
+            response.statusCode = 429
+            response.end('Too Many Connections')
             return
         }
         response.writeHead(200, {
@@ -570,6 +568,13 @@ const server = createServer((request, response) => {
         return
     }
     if (pathname === '/api/media' && request.method === 'GET') {
+        // 媒体地址只有签名一条凭证，但仍拒绝跨源页面发起的请求：
+        // 签名可能出现在页面文本里，<img> 跨源加载与直接读取同样要挡住。
+        if (!isTrustedRequestOrigin(request.headers)) {
+            response.statusCode = 403
+            response.end('Forbidden')
+            return
+        }
         const url = new URL(request.url ?? '/', `http://${host}`).searchParams.get('url')
         if (!url) {
             response.statusCode = 400

@@ -879,6 +879,34 @@ export class PixivClient {
                 }
                 throw new AppError('UNAUTHORIZED', 'Pixiv 登录已失效，请重新登录')
             }
+            if (response.status === 400) {
+                // Pixiv 用 400 + 响应体错误码表达两类情况：
+                // error=invalid_grant/invalid_request 表示令牌失效（OAuth），
+                // error=Limit 表示限流。按状态码一刀切会把这两种当成不可恢复失败。
+                const code = await this.peekErrorCode(response)
+                if (code === 'OAuth' || code.startsWith('invalid_')) {
+                    if (!renewed && this.onUnauthorized) {
+                        renewed = true
+                        const next = await this.onUnauthorized()
+                        if (next) {
+                            this.accessToken = next
+                            continue
+                        }
+                    }
+                    throw new AppError('UNAUTHORIZED', 'Pixiv 登录已失效，请重新登录')
+                }
+                if (code === 'Limit') {
+                    // Retry-After 的单位是秒，registerRateLimit 收的是毫秒。
+                    const retryAfterSeconds = Number(response.headers.get('retry-after') ?? 0)
+                    const waitMs = registerRateLimit(
+                        Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+                            ? retryAfterSeconds * 1000
+                            : 0,
+                    )
+                    throw new RetryableError('Pixiv 接口限流：HTTP 400 Limit', waitMs, true)
+                }
+                throw new AppError('BAD_REQUEST', 'Pixiv 请求参数被上游拒绝')
+            }
             if (response.status === 404) {
                 // 这条 404 覆盖作品、作者与图片等多类端点，文案不能只写作品。
                 throw new AppError('NOT_FOUND', 'Pixiv 请求的内容不存在或已删除')
@@ -887,6 +915,30 @@ export class PixivClient {
                 throw new AppError('UNAVAILABLE', `Pixiv 请求失败：HTTP ${String(response.status)}`)
             }
             return response
+        }
+    }
+
+    /**
+     * 读取错误响应体里的错误码，不消耗正文。
+     *
+     * 优先读 JSON 的 `error` 字段；Pixiv 的 OAuth 错误也可能是
+     *「OAuth」常量字符串或 `invalid_grant` 一类标准值。
+     *
+     * @param response 错误响应
+     * @returns 错误码；无法解析时返回空字符串
+     */
+    private async peekErrorCode(response: Response): Promise<string> {
+        try {
+            const text = (await response.clone().text()).slice(0, 2048)
+            try {
+                const parsed = JSON.parse(text) as { error?: unknown; message?: unknown }
+                const value = parsed.error ?? parsed.message
+                return typeof value === 'string' ? value : ''
+            } catch {
+                return text.includes('OAuth') ? 'OAuth' : ''
+            }
+        } catch {
+            return ''
         }
     }
 
@@ -1388,12 +1440,18 @@ export class PixivClient {
     /**
      * 读取当前账号的收藏标签。
      *
-     * 官方端点 `/v1/user/bookmark-tags/illust`，需要登录。
+     * 官方端点 `/v1/user/bookmark-tags/illust`，需要登录，并且必须带本人
+     * `user_id` 与 `restrict`：只传 `publicity` 时上游返回空列表，
+     * 「我的」收藏标签筛选条会一直是空的。
      *
      * @returns 收藏标签列表
      */
     async bookmarkTags(): Promise<PixivBookmarkTag[]> {
-        const response = await this.request('/v1/user/bookmark-tags/illust?publicity=public')
+        if (this.userId === null) {
+            throw new AppError('UNAUTHORIZED', '缺少账号信息，请重新登录 Pixiv')
+        }
+        const query = new URLSearchParams({ user_id: this.userId, restrict: 'public' })
+        const response = await this.request(`/v1/user/bookmark-tags/illust?${query.toString()}`)
         const payload = await this.readJson<{
             bookmark_tags?: readonly { readonly name?: unknown; readonly count?: unknown }[]
         }>(response)
@@ -1565,7 +1623,8 @@ export class PixivClient {
     /**
      * 读取关注作者的新作。
      *
-     * 官方端点 `/v1/illust/follow`，需要登录并带 `restrict`；响应结构与推荐流一致。
+     * 官方端点 `/v2/illust/follow`（v1 已不返回新作），需要登录并带 `restrict`；
+     * 响应结构与推荐流一致。
      *
      * @param offset 起始偏移，默认 0
      * @param limit 单页数量，默认 30
@@ -1579,7 +1638,7 @@ export class PixivClient {
             offset: String(offset),
             limit: String(limit),
         })
-        const response = await this.request(`/v1/illust/follow?${query.toString()}`)
+        const response = await this.request(`/v2/illust/follow?${query.toString()}`)
         const payload = await this.readJson<RawIllustListPayload>(response)
         return this.readIllustList(payload, offset, limit)
     }

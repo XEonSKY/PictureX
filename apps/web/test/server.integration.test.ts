@@ -145,12 +145,45 @@ describe('Web 模式 HTTP 防护', () => {
         expect(response.headers.get('x-content-type-options')).toBe('nosniff')
         expect(response.headers.get('referrer-policy')).toBe('no-referrer')
         expect(response.headers.get('set-cookie')).toContain('px_web_token=')
+        // 令牌不能被页面脚本读取：同源插件或被注入的代码拿不到引擎令牌。
+        expect(response.headers.get('set-cookie')).toContain('HttpOnly')
     })
 
-    it('SSE 需要令牌', async () => {
+    it('浏览器凭 Cookie 即可访问引擎，页面拿不到令牌本身', async () => {
+        const envelope = JSON.stringify({
+            id: 'it-cookie',
+            method: 'GET',
+            path: '/health',
+            params: {},
+            query: {},
+            body: null,
+        })
+        // 只带 Cookie、不带请求头：浏览器路径就是这样工作的。
+        const response = await fetch(localURL('/api/engine'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', cookie: 'px_web_token=' + testToken },
+            body: envelope,
+        })
+        expect(response.status).toBe(200)
+        const payload = (await response.json()) as { ok: boolean }
+        expect(payload.ok).toBe(true)
+
+        // 令牌不再通过任何接口回传给页面脚本。
+        const session = await fetch(localURL('/api/session'), {
+            headers: { cookie: 'px_web_token=' + testToken },
+        })
+        expect(session.status).toBe(405)
+    })
+
+    it('SSE 只接受 Cookie 鉴权，URL 里的令牌无效', async () => {
         const anonymous = await fetch(localURL('/api/events'))
         expect(anonymous.status).toBe(401)
-        const authorized = await fetch(localURL('/api/events?token=' + testToken))
+        // 令牌不再允许出现在 URL：避免进浏览器历史、代理日志与 Referer。
+        const inUrl = await fetch(localURL('/api/events?token=' + testToken))
+        expect(inUrl.status).toBe(401)
+        const authorized = await fetch(localURL('/api/events'), {
+            headers: { cookie: 'px_web_token=' + testToken },
+        })
         expect(authorized.status).toBe(200)
         await authorized.body?.cancel()
     })
@@ -170,6 +203,13 @@ describe('Web 模式 HTTP 防护', () => {
 
     it('未签名的媒体地址被拒绝', async () => {
         const response = await fetch(localURL('/api/media?url=pxcache%3Aprofile%2Favatar%2Fabc'))
+        expect(response.status).toBe(403)
+    })
+
+    it('拒绝跨源页面发起的媒体请求', async () => {
+        const response = await fetch(localURL('/api/media?url=pxcache%3Aprofile%2Favatar%2Fabc'), {
+            headers: { origin: 'http://evil.example' },
+        })
         expect(response.status).toBe(403)
     })
 })

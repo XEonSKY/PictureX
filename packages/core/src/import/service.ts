@@ -10,6 +10,7 @@ import {
     acquireAlbumLock,
     acquireFileLock,
     albumWriteLockPath,
+    heartbeatAlbumLock,
     releaseAlbumLock,
 } from '@picturex/core/locks'
 import type { TaskCenter } from '@picturex/core/jobs'
@@ -437,7 +438,8 @@ export async function runImport(
     let total = 0
     const importedSeqs: number[] = []
     let writeLock: Awaited<ReturnType<typeof acquireFileLock>> | undefined
-    let writeLockHeartbeat: NodeJS.Timeout | undefined
+    /** 两把锁共用的心跳计时器：相册写入锁与相册数据库锁同时刷新。 */
+    let lockHeartbeat: NodeJS.Timeout | undefined
 
     try {
         // 锁冲突也要走统一收尾，否则任务会永远停在 running。
@@ -448,14 +450,20 @@ export async function runImport(
             now: startedAt,
         })
         // 导入全程持有相册写入锁：导入、回收站、标签、同步与压缩在同一相册内串行，
-        // 这也是各库可以关闭 WAL 的前提。心跳由锁句柄按周期刷新。
+        // 这也是各库可以关闭 WAL 的前提。两把锁都按 30 秒心跳刷新，
+        // 整册导入超过 30 分钟也不会被判成陈旧锁而让第二个任务并行写入。
         writeLock = await acquireFileLock(albumWriteLockPath(dataDir), {
             now: startedAt,
             timeoutMs: 30_000,
         })
         const locked = writeLock
-        writeLockHeartbeat = setInterval(() => locked.heartbeat(), 30_000)
-        writeLockHeartbeat.unref()
+        const albumTaskId = taskId
+        lockHeartbeat = setInterval(() => {
+            locked.heartbeat()
+            // 文件锁与数据库锁都要刷新：任一超时都会让同一相册被第二个任务并行写入。
+            heartbeatAlbumLock(database, albumId, albumTaskId)
+        }, 30_000)
+        lockHeartbeat.unref()
         const files = await (async (): Promise<MediaFile[]> => {
             const collected: MediaFile[] = []
             // 多源按给定顺序扫描，relativePath 各自相对自己的根，避免不同根的同名文件互相覆盖。
@@ -955,9 +963,9 @@ export async function runImport(
             throw error
         }
     } finally {
-        if (writeLockHeartbeat) {
-            clearInterval(writeLockHeartbeat)
-            writeLockHeartbeat = undefined
+        if (lockHeartbeat) {
+            clearInterval(lockHeartbeat)
+            lockHeartbeat = undefined
         }
         writeLock?.release()
         releaseAlbumLock(database, albumId, taskId)

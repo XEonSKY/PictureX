@@ -1,13 +1,13 @@
-import type {
-    EngineConnectionState,
-    EngineEvent,
-    PictureXApi,
-    RequestEnvelope,
-    ResponseEnvelope,
-    UpdateStatus,
-    ViewerMediaState,
+import {
+    normalizeExternalUrl,
+    type EngineConnectionState,
+    type EngineEvent,
+    type PictureXApi,
+    type RequestEnvelope,
+    type ResponseEnvelope,
+    type UpdateStatus,
+    type ViewerMediaState,
 } from '@picturex/contracts'
-import { WEB_TOKEN_COOKIE, WEB_TOKEN_HEADER } from './web-token'
 
 /**
  * 浏览器模式下的引擎桥。
@@ -27,6 +27,10 @@ const unsupportedUpdateStatus: UpdateStatus = {
     percent: null,
     checkedAt: null,
     error: null,
+    releaseUrl: null,
+    packageSize: null,
+    packageSha512: null,
+    signatureVerified: false,
 }
 
 /**
@@ -73,18 +77,12 @@ function rewriteDeep<T>(value: T, depth = 0): T {
 }
 
 /**
- * 读取同源页面拿到的访问令牌。
+ * 浏览器端的会话凭据。
  *
- * 服务端在页面请求时下发 SameSite=Strict 的令牌 Cookie；跨源页面读不到它，
- * 也无法在缺少令牌时调用引擎接口。
- *
- * @returns 令牌；缺失时返回空字符串
+ * 页面脚本完全拿不到引擎令牌：令牌只以 HttpOnly + SameSite=Strict 的 Cookie
+ * 形式存在，同源 fetch 与 EventSource 会自动携带，服务端据此鉴权。
+ * 页面被注入或插件越权时，既读不到 Cookie，也取不到可外带的令牌。
  */
-function accessToken(): string {
-    const match = new RegExp(`(?:^|;\\s*)${WEB_TOKEN_COOKIE}=([^;]*)`).exec(document.cookie)
-    const value = match?.[1]
-    return value ? decodeURIComponent(value) : ''
-}
 
 /** 事件订阅者集合。 */
 const eventListeners = new Set<(event: EngineEvent) => void>()
@@ -117,10 +115,8 @@ function ensureEventSource(): EventSource {
     if (eventSource) {
         return eventSource
     }
-    const token = accessToken()
-    const source = new EventSource(
-        token === '' ? '/api/events' : `/api/events?token=${encodeURIComponent(token)}`,
-    )
+    // 同源 EventSource 会自动携带 HttpOnly Cookie，令牌不必出现在 URL 里。
+    const source = new EventSource('/api/events')
     source.onopen = () => {
         setConnectionState('ready')
     }
@@ -149,9 +145,10 @@ function ensureEventSource(): EventSource {
  * @throws {Error} 网络或解析失败时抛出
  */
 async function invoke<T>(envelope: RequestEnvelope): Promise<ResponseEnvelope<T>> {
+    // 凭据由同源 Cookie 携带；请求头里不再出现任何令牌。
     const response = await fetch('/api/engine', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [WEB_TOKEN_HEADER]: accessToken() },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify(envelope),
     })
     if (!response.ok) {
@@ -292,7 +289,12 @@ function createWebApi(): PictureXApi {
             migrateDataDirectory: async () => undefined,
             getDebugApiStatus: async () => ({ enabled: false, port: null, url: null }),
             openExternal: async (url) => {
-                window.open(url, '_blank', 'noopener,noreferrer')
+                // 与桌面端共用同一份白名单：渲染层被注入或插件越权时不能打开任意站点。
+                const safe = normalizeExternalUrl(url)
+                if (safe === null) {
+                    throw new Error('链接非法')
+                }
+                window.open(safe, '_blank', 'noopener,noreferrer')
             },
             copyImage: async (url) => {
                 if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {

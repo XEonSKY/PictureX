@@ -308,7 +308,7 @@ function isAllowedHost(host: string, suffixes: readonly string[]): boolean {
  * @param raw 原始地址
  * @param suffixes 允许的域名后缀
  * @returns 规范化后的地址
- * @throws {Error} 地址非法、非 http(s) 或域名不在白名单时抛出
+ * @throws {Error} 地址非法、非 https 或域名不在白名单时抛出
  */
 function normalizeUrl(raw: string, suffixes: readonly string[]): string {
     let parsed: URL
@@ -317,7 +317,9 @@ function normalizeUrl(raw: string, suffixes: readonly string[]): string {
     } catch {
         throw new Error('远程地址非法')
     }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    // 只接受 https：代理路由与桌面协议都只认 https，缓存层放行 http 会让
+    // 同一份图在不同路径上出现可被中间人替换的明文副本。
+    if (parsed.protocol !== 'https:') {
         throw new Error('远程地址协议不受支持')
     }
     if (!isAllowedHost(parsed.hostname, suffixes)) {
@@ -898,9 +900,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             const headers = { ...pixivAppHeaders(), Referer: PIXIV_REFERER, ...request.headers }
             let response: Response | null = null
             let lastError: unknown = null
-            let lastUrl = url
             for (const candidate of pixivImageCandidates(url, options.imageHost?.() ?? '')) {
-                lastUrl = candidate
                 try {
                     const attempt = await fetcher(candidate, {
                         headers,
@@ -917,7 +917,6 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
                     // 原图文件名可能不是 jpg：详情偶尔给出旧地址，按常见扩展名再试一次。
                     if (attempt.status === 404 && partition === 'original') {
                         for (const alternative of alternativeExtensions(candidate)) {
-                            lastUrl = alternative
                             const retry = await fetcher(alternative, {
                                 headers,
                                 signal: AbortSignal.timeout(timeoutMs),
@@ -939,8 +938,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
                     lastError = error
                 }
             }
-            void lastUrl
             if (!response) {
+                // 每个候选失败时都已把地址与状态码写进 lastError，这里直接抛它。
                 throw lastError instanceof Error ? lastError : new Error('图片下载失败')
             }
             let receivedBytes = 0

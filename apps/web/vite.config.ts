@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { pluginRuntimeDevEntry } from './vite-plugins/plugin-runtime-dev'
 
 const repoRoot = resolve(import.meta.dirname, '../..')
 const packagesDir = resolve(repoRoot, 'packages')
@@ -132,7 +133,7 @@ function chunkOf(id: string): string | undefined {
 
 export default defineConfig({
     root: import.meta.dirname,
-    plugins: [vue()],
+    plugins: [vue(), pluginRuntimeDevEntry()],
     resolve: { alias: workspaceAlias },
     build: {
         outDir: resolve(repoRoot, 'dist/out/web'),
@@ -143,14 +144,16 @@ export default defineConfig({
         rollupOptions: {
             input: {
                 index: resolve(import.meta.dirname, 'index.html'),
-                'plugin-runtime': resolve(import.meta.dirname, 'plugin-runtime.ts'),
+                // import map 的目标文件名必须稳定，只能作为独立入口构建。
+                'plugin-sdk-entry': resolve(import.meta.dirname, 'plugin-runtime.ts'),
             },
             preserveEntrySignatures: 'strict',
             output: {
                 manualChunks: chunkOf,
+                // 插件运行时入口不参与共享依赖拆块：同一份 Vue 实例必须只有一份。
                 entryFileNames: (chunk) =>
-                    chunk.name === 'plugin-runtime'
-                        ? 'plugin-runtime.js'
+                    chunk.name === 'plugin-sdk-entry'
+                        ? 'assets/plugin-sdk-entry.js'
                         : 'assets/[name]-[hash].js',
                 chunkFileNames: 'assets/[name]-[hash].js',
                 assetFileNames: 'assets/[name]-[hash][extname]',

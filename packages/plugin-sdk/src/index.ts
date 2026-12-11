@@ -1,3 +1,4 @@
+import * as Vue from 'vue'
 import { hasPluginPermission } from '@picturex/contracts'
 import type {
     EngineEvent,
@@ -11,6 +12,14 @@ import type { RendererPluginContribution } from '@picturex/plugin-api'
 
 export * from 'vue'
 export * from '@xeonsky/app-ui'
+
+/**
+ * Vue 命名空间作为默认导出。
+ *
+ * `vue` 的 ESM 入口没有默认导出，外部插件写 `import Vue from 'vue'` 会在运行时
+ * 拿到 undefined；这里把命名空间本身作为默认导出，让两种写法都能用。
+ */
+export { Vue as default }
 
 export type {
     EnginePluginContext,

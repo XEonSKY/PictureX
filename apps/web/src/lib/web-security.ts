@@ -2,10 +2,12 @@
  * Web 模式的访问控制与响应硬化。
  *
  * 浏览器与引擎共用同源 HTTP：没有 preload 边界，因此所有状态变更都要求
- * 启动期随机生成的访问令牌，并叠加 Origin/Sec-Fetch-Site 与 Content-Type 校验；
- * 令牌同时写入数据目录（权限 0600）与同一来源页面的 Cookie，跨源页面读不到。
+ * 启动期随机生成的访问令牌，并叠加 Origin/Sec-Fetch-Site 与 Content-Type 校验。
+ * 浏览器的令牌只存在于 HttpOnly + SameSite=Strict 的 Cookie 里：页面脚本读不到，
+ * 也无法把它写进 URL 或请求头带出同源；非浏览器客户端从数据目录的令牌文件读取。
  */
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { INLINE_IMPORT_MAP } from './web-inline-script'
 import { WEB_TOKEN_COOKIE } from './web-token'
 
 export { WEB_TOKEN_COOKIE, WEB_TOKEN_HEADER } from './web-token'
@@ -125,14 +127,15 @@ export function tokenFromCookie(cookieHeader: string | string[] | undefined): st
 /**
  * 生成下发页面令牌的 Set-Cookie 值。
  *
- * 令牌需要被同源脚本读取后放进请求头，因此不设 HttpOnly；
- * SameSite=Strict 阻断跨站请求携带，Path=/ 覆盖全部接口。
+ * 令牌只在服务端校验：浏览器脚本既读不到它（HttpOnly），也不能把它带出同源
+ * （SameSite=Strict）。引擎请求与 SSE 都由浏览器自动携带 Cookie，页面拿不到
+ * 令牌本身，也无法把它写进 URL 或请求头。
  *
  * @param token 访问令牌
  * @returns Set-Cookie 值
  */
 export function accessTokenCookie(token: string): string {
-    return `${WEB_TOKEN_COOKIE}=${encodeURIComponent(token)}; Path=/; SameSite=Strict`
+    return `${WEB_TOKEN_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict`
 }
 
 /**
@@ -189,7 +192,10 @@ export function isJsonContentType(headers: RequestHeaders): boolean {
  * @returns 响应头
  */
 export function securityHeaders(dev: boolean): Record<string, string> {
-    const scriptSrc = dev ? "'self' 'unsafe-inline'" : "'self'"
+    // 生产构建的 index.html 带一条静态内联 import map（外部插件的裸模块名映射），
+    // 按内容哈希放行；其它内联脚本仍被拒绝，不使用 'unsafe-inline'。
+    const importMapHash = createHash('sha256').update(INLINE_IMPORT_MAP, 'utf8').digest('base64')
+    const scriptSrc = dev ? "'self' 'unsafe-inline'" : `'self' 'sha256-${importMapHash}'`
     const connectSrc = dev ? "'self' ws: wss:" : "'self'"
     const csp = [
         "default-src 'self'",

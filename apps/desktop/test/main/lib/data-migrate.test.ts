@@ -101,6 +101,8 @@ describe('copyDataTree', () => {
 
         expect(result.copied).toBe(4)
         expect(result.skipped).toEqual([])
+        // 回滚清单只记目标根目录下的顶级条目，供迁移失败时精准清理。
+        expect([...result.createdRoots].sort()).toEqual(['Network', 'config.json', 'data'])
         expect(readFileSync(join(target, 'data', 'nested', 'note.txt'), 'utf8')).toBe('note')
         expect(readFileSync(join(target, 'Network', 'Cookies'), 'utf8')).toBe('cookie')
     })

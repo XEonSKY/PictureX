@@ -65,6 +65,12 @@ interface RegistryEntry {
     enabled: boolean
     /** 最近一次成功装载的插件版本；用于判断是否需要跑升级钩子 */
     version?: string | null
+    /**
+     * 安装钩子是否已执行。
+     *
+     * 安装只登记文件，钩子延后到首次启用：用户点「启用」之前不执行任何插件代码。
+     */
+    installHookDone?: boolean
 }
 
 /** 插件注册表文件。 */
@@ -338,20 +344,14 @@ export class PluginManager {
                 installedAt,
                 enabled: false,
             }
-            try {
-                await this.runHook(plugin, 'install', { from: null, to: manifest.version })
-            } catch (hookError) {
-                // 安装钩子失败不能留下半个插件目录，否则下次扫描会把它当成已安装。
-                await rm(targetDir, { recursive: true, force: true })
-                const message = hookError instanceof Error ? hookError.message : String(hookError)
-                throw new AppError('BAD_REQUEST', `插件安装钩子失败：${message}`)
-            }
             const entry: RegistryEntry = {
                 dirName: targetName,
                 source: body.source,
                 installedAt,
                 enabled: false,
                 version: null,
+                // 安装只登记文件，install 钩子留到用户首次启用时再执行。
+                installHookDone: false,
             }
             this.registry.plugins[manifest.id] = entry
             await this.saveRegistry()
@@ -432,6 +432,9 @@ export class PluginManager {
         }
         await this.saveRegistry()
         if (enabled) {
+            // 用户明确启用时才执行第三方代码；钩子失败这里会抛出，
+            // 注册表已回滚为「已安装未启用」，界面按失败展示。
+            await this.ensureInstallHook(plugin)
             await this.load(plugin)
         } else {
             await this.host.remove(pluginId)
@@ -616,6 +619,56 @@ export class PluginManager {
             registerTaskLauncher: this.registerTaskLauncher,
             services: this.services,
         })
+    }
+
+    /**
+     * 首次启用前执行安装钩子。
+     *
+     * 安装只登记文件与注册表，第三方代码在用户显式启用之前不运行；
+     * 钩子失败时撤销启用并回滚注册表，插件保持「已安装未启用」。
+     *
+     * @param plugin 已安装插件
+     * @returns 无
+     */
+    private async ensureInstallHook(plugin: InstalledPlugin): Promise<void> {
+        if (this.registry.plugins[plugin.manifest.id]?.installHookDone !== false) {
+            return
+        }
+        if (!plugin.manifest.hooks.install) {
+            this.markInstallHookDone(plugin.manifest.id)
+            await this.saveRegistry()
+            return
+        }
+        try {
+            await this.runHook(plugin, 'install', {
+                from: null,
+                to: plugin.manifest.version,
+            })
+        } catch (error) {
+            plugin.enabled = false
+            const entry = this.registry.plugins[plugin.manifest.id]
+            if (entry) {
+                entry.enabled = false
+            }
+            await this.saveRegistry()
+            const message = error instanceof Error ? error.message : String(error)
+            throw new AppError('BAD_REQUEST', `插件安装钩子失败：${message}`)
+        }
+        this.markInstallHookDone(plugin.manifest.id)
+        await this.saveRegistry()
+    }
+
+    /**
+     * 记录安装钩子已完成。
+     *
+     * @param pluginId 插件标识
+     * @returns 无
+     */
+    private markInstallHookDone(pluginId: string): void {
+        const entry = this.registry.plugins[pluginId]
+        if (entry) {
+            entry.installHookDone = true
+        }
     }
 
     /**

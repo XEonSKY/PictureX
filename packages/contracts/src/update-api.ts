@@ -23,6 +23,14 @@ export interface UpdateStatus {
     checkedAt: string | null
     /** 最近一次错误信息。 */
     error: string | null
+    /** 官方 Release 安装包的下载地址；没有可用地址时为 null。 */
+    releaseUrl: string | null
+    /** 安装包字节数（来自更新元数据或本地校验）；未知为 null。 */
+    packageSize: number | null
+    /** 安装包 SHA-512（Base64，与 latest.yml 同编码）；校验完成后为本地实测值。 */
+    packageSha512: string | null
+    /** 安装包是否已通过发布者签名校验；未签名发行版恒为 false。 */
+    signatureVerified: boolean
 }
 
 /** preload 暴露的更新 API。 */

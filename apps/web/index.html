@@ -5,6 +5,21 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="color-scheme" content="light dark" />
         <title>PictureX</title>
+        <!--
+            import map 必须是 head 里第一个 module 之前的静态内联块：运行期再插入
+            会被 CSP（script-src 'self'）拦截，也违反 HTML 规范。目标文件由
+            构建配置钉死为具体名字，地址不随哈希变化。
+        -->
+        <script type="importmap">
+            {
+                "imports": {
+                    "@picturex/plugin-sdk": "/assets/plugin-sdk-entry.js",
+                    "@xeonsky/app-ui": "/assets/plugin-sdk-entry.js",
+                    "@picturex/ui": "/assets/plugin-sdk-entry.js",
+                    "vue": "/assets/plugin-sdk-entry.js"
+                }
+            }
+        </script>
     </head>
     <body>
         <div id="app"></div>

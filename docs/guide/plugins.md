@@ -115,6 +115,8 @@ export default function activate(host) {
 
 渲染层通过 import map 复用宿主的 Vue 与 `Px*` 组件，插件构建时把 `@picturex/plugin-sdk` 保持为 external 即可，不要打包第二份 Vue。
 
+import map 固定写在 `apps/web/index.html` 的 head 里（必须是首个 module 之前的静态内联块），目标为固定文件名 `/assets/plugin-sdk-entry.js`；桌面与 Web 两端由 CSP 按内容哈希放行这一条内联脚本。
+
 可用宿主能力：
 
 - `host.t`：读取语言包。

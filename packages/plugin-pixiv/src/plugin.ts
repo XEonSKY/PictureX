@@ -31,22 +31,55 @@ import { pixivSchema, upgradePixivSchema } from './schema'
 const mediaUrlTtl = 7 * 24 * 60 * 60 * 1000
 
 /**
- * 构造带自动续期的 Pixiv 客户端。
+ * 进程内共享的 Pixiv 客户端。
+ *
+ * 限流间隔（`lastRequestAt`）与自适应间隔都是客户端实例字段：每次请求新建
+ * 一个客户端会让首页并发请求全部立刻发出，形成突发流量触发 429/403。
+ * 因此每个数据目录只保留一个实例，访问令牌随凭据续期就地更新。
+ */
+const clients = new Map<string, Promise<PixivClient>>()
+
+/**
+ * 取得带自动续期的 Pixiv 客户端。
  *
  * @param dataDir 数据目录
- * @returns Pixiv 客户端
+ * @returns Pixiv 客户端（同一数据目录始终是同一个实例）
  * @throws {AppError} 未登录或令牌失效时抛出
  */
-async function createPixivClient(dataDir: string): Promise<PixivClient> {
-    const credentials = await ensurePixivCredentials(dataDir)
-    return new PixivClient({
-        accessToken: credentials.accessToken,
-        userId: credentials.userId ?? null,
-        onUnauthorized: async () => {
-            const renewed = await ensurePixivCredentials(dataDir, { forceRefresh: true })
-            return renewed.accessToken
-        },
-    })
+async function pixivClientFor(dataDir: string): Promise<PixivClient> {
+    const existing = clients.get(dataDir)
+    if (existing) {
+        try {
+            return await existing
+        } catch {
+            // 首次构造失败（未登录）时清掉缓存，登录后重新构造。
+            clients.delete(dataDir)
+        }
+    }
+    const created = (async (): Promise<PixivClient> => {
+        const credentials = await ensurePixivCredentials(dataDir)
+        return new PixivClient({
+            accessToken: credentials.accessToken,
+            userId: credentials.userId ?? null,
+            onUnauthorized: async () => {
+                const renewed = await ensurePixivCredentials(dataDir, { forceRefresh: true })
+                // 续期可能补齐了 user_id：原地更新，客户端实例保持不变。
+                return renewed.accessToken
+            },
+        })
+    })()
+    clients.set(dataDir, created)
+    return created
+}
+
+/**
+ * 释放客户端实例；插件卸载或退出登录后重新构造，避免携带旧令牌。
+ *
+ * @param dataDir 数据目录
+ * @returns 无
+ */
+export function resetPixivClient(dataDir: string): void {
+    clients.delete(dataDir)
 }
 
 /**
@@ -143,7 +176,7 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                     })
                         .then(async () => {
                             try {
-                                const client = await createPixivClient(dataDir)
+                                const client = await pixivClientFor(dataDir)
                                 await refreshMissingPixivTagCovers({
                                     database,
                                     client,
@@ -170,6 +203,7 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                 }
                 ctx.effect(() => () => {
                     clearPixivOnlineCache()
+                    resetPixivClient(dataDir)
                 })
 
                 // 同一资产在进程内复用同一签名地址，渲染层才能命中磁盘缓存。
@@ -573,7 +607,8 @@ export function createPixivPlugin(pluginContext: EnginePluginContext): PluginDef
                     mediaSecret,
                     imageFailureThrottle: createFailureThrottle(60_000),
                     launchPixivRestore,
-                    requirePixivClient: () => createPixivClient(dataDir),
+                    requirePixivClient: () => pixivClientFor(dataDir),
+                    resetPixivClient: () => resetPixivClient(dataDir),
                     toUserPage,
                     userOffset,
                 })

@@ -124,6 +124,34 @@ async function readCappedBody(response: Response): Promise<Buffer> {
     return Buffer.concat(chunks)
 }
 
+/**
+ * 可被取消信号中断的等待。
+ *
+ * @param ms 等待毫秒
+ * @param signal 取消信号
+ * @returns 无
+ * @throws {Error} 信号已取消或中途取消时抛出 AbortError
+ */
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    if (!signal) {
+        return sleep(ms)
+    }
+    if (signal.aborted) {
+        return Promise.reject(new DOMException('已取消', 'AbortError'))
+    }
+    return new Promise<void>((resolveWait, reject) => {
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort)
+            resolveWait()
+        }, ms)
+        const onAbort = (): void => {
+            clearTimeout(timer)
+            reject(new DOMException('已取消', 'AbortError'))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+    })
+}
+
 /** 单页下载可注入的依赖。 */
 export interface PageFetchOptions {
     /** 注入 fetch，省略时走带代理与限流的模块化网络请求 */
@@ -171,10 +199,11 @@ export async function fetchPageBytes(
             break
         }
         // 图床限流：按 Retry-After 或指数退避后重试，最多三次。
+        // 最长可能等 60 秒，必须可取消：否则用户取消下载后连接仍在睡觉。
         const retryAfter = Number(current.headers.get('retry-after') ?? 0)
         const wait = Math.min(60_000, retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt)
         await current.body?.cancel().catch(() => undefined)
-        await sleep(wait)
+        await waitAbortable(wait, options.signal)
     }
     if (!response) {
         throw new AppError('UNAVAILABLE', 'Pixiv 分页下载被限流，重试后仍失败')

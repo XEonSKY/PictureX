@@ -2,7 +2,8 @@ import { app, dialog, ipcMain } from 'electron'
 import { mainLogger } from '../lib/logger'
 import { windowIpcChannels, windowIpcPayloads } from '@picturex/contracts'
 import { constants as fsConstants, existsSync } from 'node:fs'
-import { access, mkdir, readdir, rename, rm } from 'node:fs/promises'
+import { access, mkdir, readdir, rename, rm, rmdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { copyDataTree } from '../lib/data-migrate'
 import { looksLikeChromiumProfile } from '../lib/data-dirs'
 import {
@@ -83,6 +84,29 @@ async function chooseDataDirectory(context: MainIpcContext): Promise<string | nu
         return null
     }
     return normalizeDataDir(result.filePaths[0] ?? '')
+}
+
+/**
+ * 回滚跨卷复制：只删除本次复制在目标根目录创建的条目。
+ *
+ * 按 `createdRoots` 白名单删除；用户复制失败后往目标里另放的文件不在清单里，
+ * 一律保留。绝不递归清空整个目标目录。
+ *
+ * @param target 复制目标目录
+ * @param createdRoots 复制过程创建的顶级条目名
+ * @returns 无
+ */
+async function removeCreatedRoots(target: string, createdRoots: readonly string[]): Promise<void> {
+    for (const name of createdRoots) {
+        // 只允许单段名字：给出 '..' 或带分隔符的值时宁可不删。
+        if (name === '' || name === '.' || name === '..' || /[\\/]/.test(name)) {
+            mainLogger.warn('[data] migration rollback skipped an unsafe entry name')
+            continue
+        }
+        await rm(join(target, name), { recursive: true, force: true }).catch(() => {
+            mainLogger.warn('[data] migration rollback could not remove a copied entry')
+        })
+    }
 }
 
 /**
@@ -186,12 +210,15 @@ async function migrateDataDirectory(context: MainIpcContext, targetDir: string):
     // 引擎持有 app.db 句柄，迁移前必须先停掉，否则目录改名可能失败。
     context.setQuitting(true)
     let renamed = false
+    /** 跨卷复制创建的目标顶级条目；失败回滚只按它删除。 */
+    let copiedRoots: readonly string[] = []
     try {
         await context.shutdownEngine()
         renamed = await tryMoveDirectory(currentDir, target)
         if (!renamed) {
             // 跨卷复制：数据目录里仍可能有被占用的日志与缓存文件，逐文件容错复制。
             const result = await copyDataTree({ source: currentDir, target })
+            copiedRoots = result.createdRoots
             if (result.skipped.length > 0) {
                 mainLogger.warn(
                     `[data] 迁移跳过 ${String(result.skipped.length)} 个被占用的文件，可在重启后重新迁移`,
@@ -219,7 +246,9 @@ async function migrateDataDirectory(context: MainIpcContext, targetDir: string):
         if (renamed) {
             await rename(target, currentDir).catch(() => undefined)
         } else {
-            await rm(target, { recursive: true, force: true }).catch(() => undefined)
+            // 跨卷复制失败：只移除本次复制创建的内容，目标里的其它文件一律保留。
+            // 直接递归删除整个目标目录会把用户在我们复制之后放进来的文件一起删掉。
+            await removeCreatedRoots(target, copiedRoots)
         }
         context.setQuitting(false)
         // 显式指定数据目录，避免重启时依赖刚恢复的指针。
@@ -231,20 +260,46 @@ async function migrateDataDirectory(context: MainIpcContext, targetDir: string):
 }
 
 /**
+ * 确认目录为空。
+ *
+ * @param path 目录路径
+ * @returns 目录不存在或没有任何条目时返回 true；读取失败按「非空」处理
+ */
+async function isDirectoryEmpty(path: string): Promise<boolean> {
+    try {
+        return (await readdir(path)).length === 0
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    }
+}
+
+/**
  * 尝试同卷改名迁移。
+ *
+ * 校验与改名之间用户可能往目标目录放回文件，因此删除目标前必须再确认一次
+ * 它是空的；只会用 `rmdir` 删除空目录，绝不递归删除。
  *
  * @param source 源目录
  * @param target 目标目录
- * @returns 改名成功返回 true；跨卷或占用时返回 false
+ * @returns 改名成功返回 true；跨卷、目标非空或占用时返回 false
  */
 async function tryMoveDirectory(source: string, target: string): Promise<boolean> {
+    if (existsSync(target)) {
+        if (!(await isDirectoryEmpty(target))) {
+            // 目标在两次检查之间被写入了内容：按失败处理，交给调用方回滚。
+            return false
+        }
+        try {
+            await rmdir(target)
+        } catch {
+            return false
+        }
+    }
     try {
-        // 目标可能已存在且为空目录，先移除才能整体改名
-        await rm(target, { recursive: true, force: true })
         await rename(source, target)
         return true
     } catch {
-        await mkdir(target, { recursive: true })
+        await mkdir(target, { recursive: true }).catch(() => undefined)
         return false
     }
 }

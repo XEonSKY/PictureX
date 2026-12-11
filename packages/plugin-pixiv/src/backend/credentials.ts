@@ -1,5 +1,13 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    unlinkSync,
+    writeFileSync,
+} from 'node:fs'
 import { dirname } from 'node:path'
 import { pixivCredentialsFile } from './paths'
 import { AppError } from '@picturex/contracts'
@@ -290,7 +298,43 @@ export function savePixivCredentials(dataDir: string, credentials: PixivCredenti
     mkdirSync(dirname(path), { recursive: true })
     const key = credentialKey()
     const payload = key ? sealCredentials(credentials, key) : credentials
-    writeFileSync(path, `${JSON.stringify(payload, null, 4)}\n`, { mode: 0o600 })
+    writeCredentialFile(path, payload)
+}
+
+/**
+ * 原子写入凭据文件。
+ *
+ * 刷新令牌时会用新 refresh token 覆盖旧文件，且 Pixiv 会作废旧令牌：
+ * 直接覆盖写一旦在进程被杀或磁盘满时中断，文件损坏会让用户被迫重新登录。
+ * 这里先写同目录临时文件并 fsync，再改名替换，任何时刻磁盘上都有一份完整文件。
+ *
+ * @param path 目标文件路径
+ * @param payload 待序列化的内容
+ * @returns 无
+ * @throws {Error} 写入或替换失败时抛出（原文件保持不变）
+ */
+function writeCredentialFile(path: string, payload: unknown): void {
+    const temp = `${path}.${randomBytes(6).toString('hex')}.tmp`
+    const body = `${JSON.stringify(payload, null, 4)}\n`
+    try {
+        writeFileSync(temp, body, { mode: 0o600 })
+        try {
+            renameSync(temp, path)
+            return
+        } catch {
+            // Windows 上目标被另一个句柄持有（例如同时读取）时改名会失败：
+            // 退化为覆盖写，但仍比直接覆盖原文件多一层临时文件的完整副本。
+            writeFileSync(path, body, { mode: 0o600 })
+        }
+    } finally {
+        try {
+            if (existsSync(temp)) {
+                unlinkSync(temp)
+            }
+        } catch {
+            // 清理失败不影响主流程。
+        }
+    }
 }
 
 /**
@@ -328,6 +372,14 @@ export function readPixivCredentials(dataDir: string): PixivCredentials | null {
 export function clearPixivCredentials(dataDir: string): void {
     rmSync(pixivCredentialsFile(dataDir), { force: true })
 }
+
+/**
+ * 正在进行令牌换发的 Promise，按数据目录区分。
+ *
+ * Pixiv 每换发一次就作废旧 refresh token：并发 401 同时换发会让后写者拿到
+ * 已作废的令牌，表现为「刚登录又失效」。单飞保证一个进程内只有一次换发。
+ */
+const refreshInFlight = new Map<string, Promise<PixivCredentials>>()
 
 /** 读取可用凭据的参数。 */
 export interface EnsureCredentialsOptions {
@@ -368,20 +420,48 @@ export async function ensurePixivCredentials(
     if (usable) {
         return stored
     }
-    const refreshed = await exchangeRefreshToken(
-        stored.refreshToken,
-        options.fetchImpl ?? pixivFetch(),
-        now,
-    )
-    if (refreshed.accessToken.length === 0) {
-        throw new AppError('UNAVAILABLE', '请先登录 Pixiv')
+    /** 正在进行的换发；并发调用者共用同一次请求。 */
+    const inFlight = refreshInFlight.get(dataDir)
+    if (inFlight) {
+        return inFlight
     }
-    const next: PixivCredentials = {
-        ...refreshed,
-        lastSyncAt: stored.lastSyncAt,
-        userId: refreshed.userId ?? stored.userId ?? null,
-        userName: refreshed.userName ?? stored.userName ?? null,
+    const task = (async (): Promise<PixivCredentials> => {
+        // 等锁期间别的调用可能已经换发成功：重新读一次文件，仍然可用就直接复用，
+        // 避免对已经作废的 refresh token 再发一次必然失败的请求。
+        const latest = readPixivCredentials(dataDir)
+        if (!latest) {
+            throw new AppError('UNAVAILABLE', '请先登录 Pixiv')
+        }
+        const stillUsable =
+            latest.accessToken.length > 0 &&
+            latest.accessTokenExpiresAt > now &&
+            typeof latest.userId === 'string' &&
+            latest.userId.length > 0
+        // 强制续期（上游判定 401）必须真的换发：复用一个刚被判失效的令牌会形成死循环。
+        if (stillUsable && !options.forceRefresh) {
+            return latest
+        }
+        const refreshed = await exchangeRefreshToken(
+            latest.refreshToken,
+            options.fetchImpl ?? pixivFetch(),
+            now,
+        )
+        if (refreshed.accessToken.length === 0) {
+            throw new AppError('UNAVAILABLE', '请先登录 Pixiv')
+        }
+        const next: PixivCredentials = {
+            ...refreshed,
+            lastSyncAt: latest.lastSyncAt,
+            userId: refreshed.userId ?? latest.userId ?? null,
+            userName: refreshed.userName ?? latest.userName ?? null,
+        }
+        savePixivCredentials(dataDir, next)
+        return next
+    })()
+    refreshInFlight.set(dataDir, task)
+    try {
+        return await task
+    } finally {
+        refreshInFlight.delete(dataDir)
     }
-    savePixivCredentials(dataDir, next)
-    return next
 }
