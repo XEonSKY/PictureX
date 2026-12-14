@@ -23,6 +23,6 @@
     "devDependencies": {
         "@picturex/engine": "workspace:*",
         "@types/node": "^26.6.11",
-        "electron": "^45.6.2"
+        "electron": "^45.7.0"
     }
 }
