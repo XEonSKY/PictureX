@@ -1,0 +1,249 @@
+import type { AppDatabase } from '@picturex/core/db'
+
+/**
+ * Pixiv 自有表结构。
+ *
+ * 所有语句都是 `IF NOT EXISTS`，插件每次加载都直接执行；已有库新增的列由
+ * {@link upgradePixivSchema} 以幂等 `ALTER TABLE` 补齐。
+ */
+export const pixivSchema = `
+CREATE TABLE IF NOT EXISTS pixiv_links (
+    album_id TEXT NOT NULL,
+    asset_seq INTEGER NOT NULL,
+    illust_id TEXT NOT NULL,
+    page_index INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (album_id, asset_seq)
+);
+
+CREATE TABLE IF NOT EXISTS pixiv_marks (
+    album_id TEXT NOT NULL,
+    illust_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    checked_at INTEGER,
+    PRIMARY KEY (album_id, illust_id)
+);
+
+CREATE TABLE IF NOT EXISTS pixiv_illusts (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    user_name TEXT NOT NULL DEFAULT '',
+    page_count INTEGER NOT NULL DEFAULT 1,
+    thumb_url TEXT,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL,
+    user_id TEXT,
+    page_urls_json TEXT,
+    translated_tags_json TEXT NOT NULL DEFAULT '[]',
+    is_ugoira INTEGER NOT NULL DEFAULT 0,
+    fetched_at INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ok',
+    illust_type TEXT NOT NULL DEFAULT 'illust',
+    create_date TEXT,
+    width INTEGER,
+    height INTEGER,
+    x_restrict INTEGER NOT NULL DEFAULT 0,
+    sanity_level INTEGER NOT NULL DEFAULT 1,
+    stats_json TEXT NOT NULL DEFAULT '{}',
+    description TEXT NOT NULL DEFAULT '',
+    series_id TEXT,
+    series_title TEXT,
+    series_order INTEGER,
+    origin TEXT NOT NULL DEFAULT 'local',
+    has_local_ever INTEGER NOT NULL DEFAULT 0,
+    local_first_seen_at INTEGER,
+    local_last_seen_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS pixiv_links_illust_page_idx ON pixiv_links (illust_id, page_index);
+CREATE INDEX IF NOT EXISTS pixiv_links_illust_idx ON pixiv_links (illust_id);
+
+/*
+ * assets 表由核心创建；这里只补一个覆盖同步队列排序与文件名过滤的索引。
+ * 同步游标按 (added_at DESC, seq DESC) 单向下行，把 filename 一并放进索引后，
+ * 判断「像不像 Pixiv 文件名」不再需要回表。
+ */
+CREATE INDEX IF NOT EXISTS pixiv_assets_sync_idx
+    ON assets (album_id, deleted_at, added_at DESC, seq DESC, filename);
+CREATE INDEX IF NOT EXISTS pixiv_illusts_fetched_idx ON pixiv_illusts (fetched_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS pixiv_illusts_user_present_idx
+    ON pixiv_illusts (user_id)
+    WHERE user_id IS NOT NULL AND user_id <> '';
+CREATE INDEX IF NOT EXISTS pixiv_illusts_series_idx ON pixiv_illusts (series_id, series_order);
+
+CREATE TABLE IF NOT EXISTS pixiv_authors (
+    user_id TEXT PRIMARY KEY,
+    user_name TEXT NOT NULL DEFAULT '',
+    account TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT,
+    following INTEGER NOT NULL DEFAULT 0,
+    total_works INTEGER NOT NULL DEFAULT 0,
+    fetched_at INTEGER NOT NULL DEFAULT 0,
+    cover_url TEXT,
+    cover_local_key TEXT,
+    cover_fetched_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS pixiv_tags (
+    tag TEXT PRIMARY KEY,
+    translated_name TEXT NOT NULL DEFAULT '',
+    fetched_at INTEGER NOT NULL DEFAULT 0,
+    cover_url TEXT,
+    cover_local_key TEXT,
+    cover_fetched_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS pixiv_image_cache (
+    cache_key  TEXT PRIMARY KEY,
+    url        TEXT NOT NULL,
+    partition  TEXT NOT NULL,
+    ext        TEXT NOT NULL,
+    bytes      INTEGER NOT NULL DEFAULT 0,
+    width      INTEGER,
+    height     INTEGER,
+    fetched_at INTEGER NOT NULL,
+    last_access INTEGER NOT NULL DEFAULT 0,
+    source     TEXT NOT NULL DEFAULT 'online'
+);
+
+CREATE INDEX IF NOT EXISTS pixiv_image_cache_partition_idx
+    ON pixiv_image_cache (partition, last_access DESC);
+
+CREATE TABLE IF NOT EXISTS pixiv_custom_tags (
+    illust_id TEXT NOT NULL,
+    tag_key TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (illust_id, tag_key)
+);
+
+CREATE INDEX IF NOT EXISTS pixiv_custom_tags_illust_idx ON pixiv_custom_tags (illust_id);
+
+CREATE TABLE IF NOT EXISTS pixiv_sync_checkpoints (
+    album_id TEXT PRIMARY KEY,
+    added_at INTEGER NOT NULL DEFAULT 0,
+    seq INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+-- 收藏资料库的翻页进度：offset 分页会随新增收藏整体后移，因此只记「已经连续同步
+-- 到第几条」与「是否完整覆盖过一次」，用来决定每轮从哪继续、何时可以提前收尾。
+CREATE TABLE IF NOT EXISTS pixiv_library_checkpoint (
+    kind TEXT PRIMARY KEY,
+    depth INTEGER NOT NULL DEFAULT 0,
+    complete INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS pixiv_download_pages (
+    illust_id TEXT NOT NULL,
+    page_index INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'failed',
+    bytes INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (illust_id, page_index)
+);
+
+CREATE INDEX IF NOT EXISTS pixiv_download_pages_status_idx
+    ON pixiv_download_pages (illust_id, status);
+`
+
+/** `pixiv_illusts` 升级时需要补齐的本地来源列。 */
+const localOriginColumns = [
+    {
+        name: 'origin',
+        ddl: "origin TEXT NOT NULL DEFAULT 'local'",
+    },
+    {
+        name: 'has_local_ever',
+        ddl: 'has_local_ever INTEGER NOT NULL DEFAULT 0',
+    },
+    {
+        name: 'local_first_seen_at',
+        ddl: 'local_first_seen_at INTEGER',
+    },
+    {
+        name: 'local_last_seen_at',
+        ddl: 'local_last_seen_at INTEGER',
+    },
+] as const
+
+/**
+ * 幂等补齐 `pixiv_illusts` 的本地来源列。
+ *
+ * 按 `PRAGMA table_info` 逐列检查，缺哪列补哪列；首次新增 `has_local_ever`
+ * 时把当时仍存在 `pixiv_links` 关联的作品回填为 1。重复执行不会重复回填，
+ * 也不会重置运行期已经写入的标记。
+ *
+ * @param database 应用数据库
+ * @returns 无
+ * @throws {Error} 数据库结构升级失败时抛出
+ */
+export function upgradePixivSchema(database: AppDatabase): void {
+    const columns = database.handle
+        .prepare('PRAGMA table_info(pixiv_illusts)')
+        .all() as unknown as { name: string }[]
+    if (columns.length === 0) {
+        return
+    }
+    const existing = new Set(columns.map((column) => column.name))
+    for (const column of localOriginColumns) {
+        if (existing.has(column.name)) {
+            continue
+        }
+        database.handle.exec(`ALTER TABLE pixiv_illusts ADD COLUMN ${column.ddl}`)
+    }
+    backfillLocalOrigin(database)
+}
+
+/**
+ * 把「本地已有资产」的作品补写为本地存在过。
+ *
+ * 每次启动都执行：早期版本下载与补页只写 `pixiv_links` 而没有写标记，
+ * 这类库的列已经存在、升级分支不会重复回填，用户会看到本地作品库不增长。
+ * 语句只命中 `has_local_ever = 0` 且有链接的行，按 `illust_id` 走索引，重复执行无副作用。
+ *
+ * @param database 应用数据库
+ * @returns 无
+ * @throws {Error} 回填失败时抛出
+ */
+export function backfillLocalOrigin(database: AppDatabase): void {
+    // 极早期或残缺库可能还没有 assets 表：此时只补标记，不补时间字段。
+    const hasAssets =
+        database.handle
+            .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'assets'")
+            .get() !== undefined
+    if (!hasAssets) {
+        database.handle.exec(`UPDATE pixiv_illusts
+            SET has_local_ever = 1
+            WHERE has_local_ever = 0
+              AND EXISTS (
+                  SELECT 1 FROM pixiv_links AS link
+                  WHERE link.illust_id = pixiv_illusts.id
+              )`)
+        return
+    }
+    database.handle.exec(`UPDATE pixiv_illusts
+        SET has_local_ever = 1,
+            local_first_seen_at = COALESCE(
+                local_first_seen_at,
+                (SELECT MIN(asset.added_at)
+                 FROM pixiv_links AS link
+                 JOIN assets AS asset
+                   ON asset.album_id = link.album_id AND asset.seq = link.asset_seq
+                 WHERE link.illust_id = pixiv_illusts.id)
+            ),
+            local_last_seen_at = COALESCE(
+                local_last_seen_at,
+                (SELECT MAX(asset.added_at)
+                 FROM pixiv_links AS link
+                 JOIN assets AS asset
+                   ON asset.album_id = link.album_id AND asset.seq = link.asset_seq
+                 WHERE link.illust_id = pixiv_illusts.id)
+            )
+        WHERE has_local_ever = 0
+          AND EXISTS (
+              SELECT 1 FROM pixiv_links AS link
+              WHERE link.illust_id = pixiv_illusts.id
+          )`)
+}

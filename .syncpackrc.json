@@ -1,0 +1,17 @@
+{
+    "$schema": "https://syncpack.dev/schema.json",
+    "source": ["package.json", "apps/*/package.json", "packages/*/package.json"],
+    "versionGroups": [
+        {
+            "label": "Vue 工具链锁定 TypeScript 6.x",
+            "packages": [
+                "@picturex/web",
+                "@picturex/renderer",
+                "@xeonsky/app-ui",
+                "@xeonsky/app-shell"
+            ],
+            "dependencies": ["typescript"],
+            "isIgnored": true
+        }
+    ]
+}

@@ -1,0 +1,19 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "rootDir": "src",
+        "outDir": "../../dist/out/types/engine",
+        "emitDeclarationOnly": true,
+        "tsBuildInfoFile": "../../dist/out/types/engine/.tsbuildinfo"
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["src/**/*.test.ts"],
+    "references": [
+        { "path": "../contracts" },
+        { "path": "../runtime" },
+        { "path": "../core" },
+        { "path": "../plugin-api" },
+        { "path": "../plugin-sdk" }
+    ]
+}

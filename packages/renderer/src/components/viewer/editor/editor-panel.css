@@ -1,0 +1,118 @@
+/*
+ * 编辑器子面板共用部件。
+ *
+ * 帧条、图层、工具与输出面板各自拥有专属样式；这里只放它们共用的
+ * 托盘、计数/标签、文字按钮、分隔线与键盘焦点环。以 scoped 方式分别
+ * 引入子组件，父级不再穿透面板内部类。
+ */
+
+/* 帧条 / 图层面板：面板内的两条横向托盘，与工具栏同一行宽。 */
+.editor__tray {
+    display: flex;
+    flex-direction: column;
+    gap: var(--px-space-4);
+    padding-bottom: var(--px-space-4);
+    border-bottom: 1px solid var(--px-color-media-line-subtle);
+}
+
+.editor__tray-head {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    min-height: var(--px-space-24);
+    overflow: hidden;
+}
+
+.editor__count {
+    overflow: hidden;
+    color: var(--px-color-media-ink-3);
+    font-size: var(--px-font-size-12);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.editor__count--warn {
+    color: var(--px-color-warning-fg);
+}
+
+.editor__tag {
+    height: var(--px-space-16);
+    padding: 0 var(--px-space-4);
+    border-radius: var(--px-radius-4);
+    background: var(--px-color-brand);
+    color: var(--px-color-text-on-accent);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-space-16);
+}
+
+/* 文字按钮：无描边无底色，只靠字色与悬停填充表达层级。 */
+.editor__ghost {
+    height: var(--px-space-24);
+    padding: 0 var(--px-space-8);
+    border: 0;
+    border-radius: var(--px-radius-8);
+    background: transparent;
+    color: var(--px-color-media-ink-2);
+    font-family: inherit;
+    font-size: var(--px-font-size-12);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background var(--px-motion-fast) var(--px-ease-standard),
+        color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.editor__ghost:hover:not(:disabled) {
+    background: var(--px-color-media-fill-hover);
+    color: var(--px-color-media-ink-1);
+}
+
+.editor__ghost:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.editor__ghost--on {
+    background: var(--px-color-media-fill-selected);
+    color: var(--px-color-media-ink-1);
+}
+
+.editor__ghost--icon {
+    display: inline-flex;
+    width: var(--px-space-24);
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: var(--px-radius-full);
+}
+
+.editor__divider {
+    width: 1px;
+    height: var(--px-space-16);
+    background: var(--px-color-media-line-strong);
+}
+
+.editor__label {
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-12);
+}
+
+/* 键盘焦点：深色面板上用品牌色描边环，避免默认 outline 在媒体层不可见。 */
+.editor__tool:focus-visible,
+.editor__ghost:focus-visible,
+.editor__color:focus-visible,
+.editor__eye:focus-visible,
+.editor__layer-name:focus-visible,
+.editor__layer-remove:focus-visible,
+.editor__layer-add:focus-visible,
+.editor__frame:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
+}
+
+@media (max-width: 839px) {
+    .editor__ghost {
+        padding: 0 var(--px-space-4);
+    }
+}
