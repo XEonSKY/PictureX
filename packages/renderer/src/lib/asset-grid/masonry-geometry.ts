@@ -1,0 +1,166 @@
+import type { PositionedAsset } from './types'
+
+/** 最小列宽；列数按容器宽度整除。 */
+const minColumnWidth = 200
+
+/** 瀑布流固定列间距。 */
+const columnGap = 12
+
+/** 瀑布流几何参数。 */
+export interface MasonryMetrics {
+    /** 列数 */
+    readonly columns: number
+    /** 列间距 */
+    readonly gap: number
+    /** 列宽 */
+    readonly columnWidth: number
+    /** 瓦片圆角 */
+    readonly radius: number
+}
+
+/** 瀑布流几何计算结果。 */
+export interface MasonryGeometry {
+    /** 全部已加载瓦片 */
+    readonly tiles: PositionedAsset[]
+    /** 按纵向位置排好序的瓦片，供可见区间二分查找直接使用 */
+    readonly orderedTiles: PositionedAsset[]
+    /** 已加载部分的高度 */
+    readonly loadedHeight: number
+    /** 单张瓦片的平均占位高度（含间距），用于估算未加载部分 */
+    readonly averageHeight: number
+}
+
+/**
+ * 计算瀑布流列数与列宽。
+ *
+ * @param input 视口宽度与页面边距
+ * @returns 几何参数
+ */
+export function resolveMasonryMetrics(input: {
+    viewportWidth: number
+    gutter: number
+}): MasonryMetrics {
+    const available = Math.max(0, input.viewportWidth - input.gutter * 2)
+    const columns = Math.max(1, Math.floor((available + columnGap) / (minColumnWidth + columnGap)))
+    const columnWidth = Math.max(0, Math.floor((available - columnGap * (columns - 1)) / columns))
+    return { columns, gap: columnGap, columnWidth, radius: 12 }
+}
+
+/**
+ * 把资产依次放进最短的列，得到瀑布流几何。
+ *
+ * 宽高比按 0.5–2.2 夹紧：极端长图在瀑布流里会铺满一整屏，夹紧后仍保留比例感。
+ *
+ * @param items 已加载资产
+ * @param metrics 几何参数
+ * @param gutter 页面边距
+ * @param topOffset 窗口之前已跳过的内容高度（像素）
+ * @returns 瓦片、已加载高度与平均高度
+ */
+export function buildMasonryGeometry(
+    items: readonly PositionedAsset['item'][],
+    metrics: MasonryMetrics,
+    gutter: number,
+    topOffset = 0,
+): MasonryGeometry {
+    const heights = Array.from({ length: metrics.columns }, () => gutter + topOffset)
+    const tiles: PositionedAsset[] = []
+    for (let index = 0; index < items.length; index += 1) {
+        const item = items[index]
+        if (!item) {
+            continue
+        }
+        const ratio = item.width > 0 && item.height > 0 ? item.width / item.height : 1
+        const height = Math.round(metrics.columnWidth / Math.min(2.2, Math.max(0.5, ratio)))
+        let target = 0
+        for (let column = 1; column < heights.length; column += 1) {
+            if ((heights[column] ?? 0) < (heights[target] ?? 0)) {
+                target = column
+            }
+        }
+        const y = heights[target] ?? gutter
+        tiles.push({
+            item,
+            index,
+            x: gutter + target * (metrics.columnWidth + metrics.gap),
+            y,
+            width: metrics.columnWidth,
+            height,
+        })
+        heights[target] = y + height + metrics.gap
+    }
+    const maxHeight = heights.reduce((max, value) => Math.max(max, value), 0)
+    const loadedHeight = maxHeight > 0 ? maxHeight - metrics.gap + gutter : gutter * 2
+    const averageHeight =
+        tiles.length > 0
+            ? tiles.reduce((sum, tile) => sum + tile.height + metrics.gap, 0) / tiles.length
+            : (metrics.columnWidth + metrics.gap) * 1.2
+    // 排一次序，滚动帧内的可见裁剪直接二分，不用每帧重排上千个瓦片。
+    const orderedTiles = [...tiles].sort((left, right) => left.y - right.y)
+    return { tiles, orderedTiles, loadedHeight, averageHeight }
+}
+
+/**
+ * 估算瀑布流画布总高度：已加载部分按实际高度，其余按平均高度换算。
+ *
+ * @param input 几何结果、列数与剩余数量
+ * @returns 画布高度
+ */
+export function masonryContentHeight(input: {
+    loadedHeight: number
+    averageHeight: number
+    columns: number
+    remaining: number
+}): number {
+    if (input.remaining <= 0) {
+        return input.loadedHeight
+    }
+    return input.loadedHeight + (input.remaining * input.averageHeight) / Math.max(1, input.columns)
+}
+
+/**
+ * 按纵向位置裁剪可见瓦片。
+ *
+ * 先按 y 排序再二分，滚到列表中部时只遍历视口内的一小段，不做全量比较。
+ *
+ * @param tiles 全部已加载瓦片
+ * @param scrollTop 滚动位置
+ * @param viewportHeight 视口高度
+ * @param overscan 上下缓冲
+ * @param sorted 传入的瓦片是否已按 y 排序（几何结果里的 orderedTiles）
+ * @returns 可见瓦片
+ */
+export function masonryVisibleTiles(
+    tiles: readonly PositionedAsset[],
+    scrollTop: number,
+    viewportHeight: number,
+    overscan: number,
+    sorted = false,
+): PositionedAsset[] {
+    if (tiles.length === 0) {
+        return []
+    }
+    const ordered = sorted ? tiles : [...tiles].sort((left, right) => left.y - right.y)
+    const top = scrollTop - overscan
+    let low = 0
+    let high = ordered.length
+    while (low < high) {
+        const middle = (low + high) >> 1
+        const tile = ordered[middle]
+        if (tile && tile.y + tile.height < top) {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    const bottom = scrollTop + viewportHeight + overscan
+    const result: PositionedAsset[] = []
+    for (let index = low; index < ordered.length; index += 1) {
+        const tile = ordered[index]
+        if (!tile || tile.y > bottom) {
+            break
+        }
+        result.push(tile)
+    }
+    return result
+}

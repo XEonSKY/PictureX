@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="PictureX">
+    <defs>
+        <clipPath id="px-logo-window">
+            <rect x="62" y="82" width="132" height="92" rx="14" />
+        </clipPath>
+    </defs>
+    <rect width="256" height="256" rx="56" fill="#0A59F7" />
+    <rect x="46" y="66" width="164" height="124" rx="26" fill="#FFFFFF" />
+    <rect x="62" y="82" width="132" height="92" rx="14" fill="#0630AC" />
+    <g clip-path="url(#px-logo-window)">
+        <circle cx="150" cy="108" r="12" fill="#FFFFFF" />
+        <path
+            d="M62 174 L62 154 L100 114 L132 148 L156 134 L194 164 L194 174 Z"
+            fill="#FFFFFF"
+            stroke="#FFFFFF"
+            stroke-width="8"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+        />
+    </g>
+</svg>

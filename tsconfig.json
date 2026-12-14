@@ -1,0 +1,17 @@
+{
+    "files": [],
+    "references": [
+        { "path": "./packages/contracts" },
+        { "path": "./packages/runtime" },
+        { "path": "./packages/core" },
+        { "path": "./packages/plugin-api" },
+        { "path": "./packages/plugin-sdk" },
+        { "path": "./packages/engine" },
+        { "path": "./packages/plugin-pixiv" },
+        { "path": "./packages/plugin-viewer" },
+        { "path": "./packages/app-ui" },
+        { "path": "./packages/app-shell" },
+        { "path": "./packages/renderer" },
+        { "path": "./apps/desktop" }
+    ]
+}
