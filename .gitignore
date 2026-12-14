@@ -9,8 +9,9 @@ AGENTS.md
 # 开发期产物与数据
 .dev/
 
-# 本地 npm 镜像配置（含 Electron 二进制镜像）
+# 本地 npm/bun 镜像配置（含 Electron 二进制镜像）
 .npmrc
+bunfig.toml
 
 # 构建产物与类型缓存
 dist/
