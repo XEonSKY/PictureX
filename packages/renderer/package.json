@@ -13,7 +13,7 @@
         "@picturex/contracts": "workspace:*",
         "@picturex/plugin-api": "workspace:*",
         "@xeonsky/app-ui": "workspace:*",
-        "es-toolkit": "^1.53.2",
+        "es-toolkit": "^1.54.0",
         "gifenc": "^1.0.3",
         "scroll-into-view-if-needed": "^3.2.1",
         "vue": "^3.5.47"
