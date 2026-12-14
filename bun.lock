@@ -43,7 +43,7 @@
         "@picturex/plugin-viewer": "workspace:*",
         "@picturex/runtime": "workspace:*",
         "electron-updater": "^6.8.11",
-        "es-toolkit": "^1.53.2",
+        "es-toolkit": "^1.54.0",
         "exifr": "^7.1.3",
         "ffmpeg-static": "^5.3.0",
         "heic-convert": "^2.1.0",
@@ -235,7 +235,7 @@
         "@picturex/contracts": "workspace:*",
         "@picturex/plugin-api": "workspace:*",
         "@xeonsky/app-ui": "workspace:*",
-        "es-toolkit": "^1.53.2",
+        "es-toolkit": "^1.54.0",
         "gifenc": "^1.0.3",
         "scroll-into-view-if-needed": "^3.2.1",
         "vue": "^3.5.47",
@@ -1299,7 +1299,7 @@
 
     "es-set-tostringtag": ["es-set-tostringtag@2.1.0", "", { "dependencies": { "es-errors": "^1.3.0", "get-intrinsic": "^1.2.6", "has-tostringtag": "^1.0.2", "hasown": "^2.0.2" } }, "sha512-j6vWzfrGVfyXxge+O0x5sh6cvxAog0a/4Rdd2K36zCMV5eJ+/+tOAngRO8cODMNWbVRdVlmGZQL2YS3yR8bIUA=="],
 
-    "es-toolkit": ["es-toolkit@1.53.2", "", {}, "sha512-iUqZ+NlwH4jUgRmXZUxFBsV/9762TQEa1O4IXLFBmDEjVHScBytKuseX23I0+v9ShZ5MYxEx6WKNzm6IPnex8g=="],
+    "es-toolkit": ["es-toolkit@1.54.0", "", {}, "sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ=="],
 
     "es6-error": ["es6-error@4.1.1", "", {}, "sha512-Um/+FxMr9CISWh0bi5Zv0iOD+4cFh5qLeks1qhAopKVAJw3drgKbKySikp7wGhDL0HPeaja0P5ULZrxLkniUVg=="],
 
