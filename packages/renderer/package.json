@@ -19,7 +19,7 @@
         "vue": "^3.5.47"
     },
     "devDependencies": {
-        "@types/node": "^26.6.11",
+        "@types/node": "^26.6.12",
         "vue-tsc": "^3.4.1",
         "typescript": "^6.0.3"
     }

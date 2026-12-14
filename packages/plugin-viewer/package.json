@@ -17,7 +17,7 @@
         "@xeonsky/app-ui": "workspace:*"
     },
     "devDependencies": {
-        "@types/node": "^26.6.11",
+        "@types/node": "^26.6.12",
         "electron": "^45.7.0"
     }
 }
