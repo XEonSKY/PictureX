@@ -7,4 +7,3 @@ coverage/
 .vitepress/cache/
 .vitepress/.temp/
 package-lock.json
-bun.lock

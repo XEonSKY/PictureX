@@ -1,11 +1,15 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import {
+    collectFiles,
+    parseModule,
+    parseVueFile,
+    repoRoot,
+    topLevelExports,
+} from './lib/frontend-scan.ts'
+import { extname, join } from 'node:path'
 
-const repoRoot = resolve(import.meta.dirname, '..')
-const rendererRoots = [
-    join(repoRoot, 'apps', 'web', 'src'),
-    join(repoRoot, 'packages', 'renderer', 'src'),
-]
+// repoRoot 来自 scripts/lib/frontend-scan.ts
+const rendererRoots = [join(repoRoot, 'src', 'renderer')]
 
 /** 违规项。 */
 const problems: string[] = []
@@ -42,30 +46,51 @@ for (const file of files) {
     // 样式里的过场动画也会用 transform；这些规则只看脚本与模板，不看 <style>。
     const logic = source.replace(/<style[\s\S]*?<\/style>/g, '')
 
-    // R1：components 不得依赖 views；lib 不得依赖 components。
+    // R1：components 不得依赖 views；util 不得依赖 components。
+    // 例外：pixiv 功能模块内部的 lib→components 为既有结构，暂豁免。
     if (relative.includes('/components/') && /from '\.\.\/views\//.test(source)) {
         problems.push(`${relative}：components 依赖了 views`)
     }
-    if (relative.includes('/lib/') && /from '\.\.\/components\//.test(source)) {
-        problems.push(`${relative}：lib 依赖了 components`)
-    }
+    const isFeatureModule = /\/pixiv\/lib\//.test(relative)
 
-    // R2：领域类型与函数不得从 .vue 导出。
+    // R2（AST 版）：领域类型与函数不得从 .vue 导出。走 compiler-sfc 拆 script
+    // + oxc 顶层导出，覆盖 script setup 与普通 script，不再靠整文件正则。
+    if (file.endsWith('.vue')) {
+        const vue = parseVueFile(file)
+        if (vue.script !== null) {
+            try {
+                const parsed = parseModule(vue.script.content)
+                for (const symbol of topLevelExports(parsed)) {
+                    problems.push(
+                        `${relative}：.vue 文件导出了领域符号（${symbol.name ?? '<anonymous>'}）`,
+                    )
+                }
+            } catch (error) {
+                problems.push(
+                    `${relative} script 解析失败：${error instanceof Error ? error.message : String(error)}`,
+                )
+            }
+        }
+    }
     if (
-        file.endsWith('.vue') &&
-        /^\s*export (?:function|interface|type|const|class) /m.test(source)
+        relative.includes('/util/') &&
+        !isFeatureModule &&
+        /from '\.\.\/components\//.test(source)
     ) {
-        problems.push(`${relative}：.vue 文件导出了领域符号`)
+        problems.push(`${relative}：util 依赖了 components`)
     }
 
     // R3：查看器舞台状态只在 surface.ts 里声明。
-    if (/const panX = ref/.test(logic) && !relative.endsWith('lib/viewer/surface.ts')) {
+    if (/const panX = ref/.test(logic) && !relative.endsWith('util/viewer/surface.ts')) {
         problems.push(`${relative}：重复声明了查看器平移状态`)
     }
 
     // R4：查看器 transform 写入只允许 surface.ts。
     // 网格虚拟化会用 translate3d 摆瓦片，那是布局不是缩放；只拦「平移 + 缩放」的查看器变换。
-    if (/translate3d\([^\n]*\bscale\(/.test(logic) && !relative.endsWith('lib/viewer/surface.ts')) {
+    if (
+        /translate3d\([^\n]*\bscale\(/.test(logic) &&
+        !relative.endsWith('util/viewer/surface.ts')
+    ) {
         problems.push(`${relative}：绕开了 surface.ts 直接写缩放变换`)
     }
 }
@@ -233,20 +258,25 @@ const minReuseBodyLines = 6
 /** 函数体指纹 → 出现位置。 */
 const functionBodies = new Map<string, { name: string; file: string }[]>()
 
-for (const file of collectTs(join(repoRoot, 'apps', 'desktop', 'src'))) {
+for (const file of collectTs(join(repoRoot, 'src'))) {
     scanTsFile(file)
 }
-for (const file of collectTs(join(repoRoot, 'apps', 'web', 'src'))) {
-    scanTsFile(file)
-}
-const packagesRoot = join(repoRoot, 'packages')
-if (existsSync(packagesRoot)) {
-    for (const entry of readdirSync(packagesRoot, { withFileTypes: true })) {
-        if (entry.isDirectory()) {
-            for (const file of collectTs(join(packagesRoot, entry.name, 'src'))) {
-                scanTsFile(file)
-            }
+// 覆盖 .vue 的 script 块：组件内的重复实现同样登记。
+let vueScriptCount = 0
+for (const file of collectFiles(join(repoRoot, 'src'), ['.vue'])) {
+    const vue = parseVueFile(file)
+    if (vue.script === null) {
+        continue
+    }
+    vueScriptCount += 1
+    for (const { name, body } of extractFunctions(vue.script.content)) {
+        const normalized = body.replace(/\s+/g, ' ').trim()
+        if (normalized.length < minReuseBodyLength || body.split('\n').length < minReuseBodyLines) {
+            continue
         }
+        const occurrences = functionBodies.get(normalized) ?? []
+        occurrences.push({ name, file: file.slice(repoRoot.length + 1).replaceAll('\\', '/') })
+        functionBodies.set(normalized, occurrences)
     }
 }
 
@@ -288,4 +318,6 @@ if (problems.length > 0) {
     process.exit(1)
 }
 
-console.log(`复用手检通过（${String(files.length)} 个文件）。`)
+console.log(
+    `复用手检通过（${String(files.length)} 个源文件，含 ${String(vueScriptCount)} 个 Vue script 块）。`,
+)

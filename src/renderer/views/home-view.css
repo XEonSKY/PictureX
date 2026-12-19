@@ -1,0 +1,154 @@
+.home {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+}
+
+.home__filter-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    padding: 0 var(--px-page-gutter) var(--px-space-8);
+}
+
+.home__load-more {
+    display: flex;
+    justify-content: center;
+    padding: var(--px-space-16) 0;
+}
+
+.home__empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--px-space-8);
+}
+
+/* 筛选条沿用扁平风：1px 描边 + 底色明度差，无阴影。 */
+.home__filter-bar :deep(.ant-tag) {
+    margin: 0;
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-8);
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-12);
+}
+
+.home__filter-bar :deep(.ant-tag-close-icon) {
+    color: var(--px-color-text-3);
+}
+
+.home__filter-bar :deep(.ant-tag-close-icon:hover) {
+    color: var(--px-color-text-1);
+}
+
+.home__index-result {
+    margin: 0;
+    padding: var(--px-space-4) var(--px-page-gutter) 0;
+    color: var(--px-color-success-fg);
+    font-size: var(--px-font-size-12);
+}
+
+/* 补全失败：与成功提示同一行位置，改用危险色并要求读屏立即播报。 */
+.home__fill-error {
+    margin: 0;
+    padding: var(--px-space-4) var(--px-page-gutter) 0;
+    color: var(--px-color-danger-fg);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-relaxed);
+}
+
+/* 资产页面容器：三个页面共用同一块内容区，切换时整块淡入并上移 6px。 */
+.asset-page {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+}
+
+/* 拖放高亮：只覆盖资产区域，不改动卡片自身的投放态。 */
+.asset-page__drop {
+    position: absolute;
+    inset: var(--px-space-8);
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--px-color-brand);
+    border-radius: var(--px-radius-16);
+    background: color-mix(in srgb, var(--px-color-brand) 10%, var(--px-color-bg-1));
+    color: var(--px-color-brand);
+    font-size: var(--px-font-size-14);
+    font-weight: 500;
+    pointer-events: none;
+}
+
+.asset-page--enter {
+    animation: asset-page-enter 160ms var(--px-ease-standard) both;
+}
+
+@keyframes asset-page-enter {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .asset-page--enter {
+        animation: none;
+    }
+}
+
+.album-view {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+}
+
+/* 列表与相册详情互换：先出后进，两套滚动容器不会同时占位。 */
+.home-swap-enter-active,
+.home-swap-leave-active {
+    transition:
+        opacity var(--px-motion-base) var(--px-ease-standard),
+        transform var(--px-motion-slow) var(--px-ease-emphasized);
+}
+
+.home-swap-leave-active {
+    transition-duration: var(--px-motion-fast), var(--px-motion-fast);
+}
+
+.home-swap-enter-from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+}
+
+.home-swap-leave-to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+}
+
+.home__albums {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .home-swap-enter-active,
+    .home-swap-leave-active {
+        transition: opacity var(--px-motion-fast) linear;
+    }
+
+    .home-swap-enter-from,
+    .home-swap-leave-to {
+        transform: none;
+    }
+}

@@ -69,5 +69,4 @@
 ## 相关
 
 - [查看、播放与编辑](/guide/viewer.md)
-- [插件隔离设计](/guide/plugin-isolation.md)
 - [常见问题](/guide/faq.md)

@@ -1,0 +1,57 @@
+{
+    "schemaVersion": 1,
+    "generatedAt": "2026-12-19T06:33:26.519Z",
+    "environment": {
+        "platform": "win32",
+        "arch": "x64",
+        "node": "v26.14.0",
+        "cpuModel": "12th Gen Intel(R) Core(TM) i5-12490F",
+        "cpuCount": 12,
+        "totalMemoryMb": 65327
+    },
+    "dataset": {
+        "assets": 10000,
+        "albums": 20,
+        "tags": 200,
+        "deleted": 211,
+        "videos": 296
+    },
+    "rounds": 7,
+    "metrics": {
+        "libraryFirstPage": {
+            "ms": 1.308,
+            "minMs": 1.187,
+            "maxMs": 1.717
+        },
+        "libraryTagFiltered": {
+            "ms": 11.284,
+            "minMs": 10.743,
+            "maxMs": 11.595
+        },
+        "albumFirstPage": {
+            "ms": 0.288,
+            "minMs": 0.281,
+            "maxMs": 0.314
+        },
+        "albumDeepOffset": {
+            "ms": 0.298,
+            "minMs": 0.288,
+            "maxMs": 0.345
+        },
+        "globalTags": {
+            "ms": 0.337,
+            "minMs": 0.28,
+            "maxMs": 0.355
+        },
+        "albumTags": {
+            "ms": 0.456,
+            "minMs": 0.331,
+            "maxMs": 0.667
+        },
+        "thumbnailRandomRead": {
+            "ms": 27.459,
+            "minMs": 26.719,
+            "maxMs": 27.993
+        }
+    }
+}

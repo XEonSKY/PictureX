@@ -7,14 +7,12 @@ on:
             - 'docs/**'
             - '.vitepress/**'
             - 'package.json'
-            - 'bun.lock'
+            - 'package-lock.json'
             - '.github/workflows/docs.yml'
     workflow_dispatch:
 
 permissions:
     contents: read
-    pages: write
-    id-token: write
 
 concurrency:
     group: pages
@@ -24,6 +22,10 @@ jobs:
     deploy:
         runs-on: ubuntu-latest
         timeout-minutes: 20
+        # 仅部署 job 需要 pages/id-token 权限，收敛到 job 级而非 workflow 级（BLD-20）。
+        permissions:
+            pages: write
+            id-token: write
         environment:
             name: github-pages
             url: ${{ steps.deployment.outputs.page_url }}
@@ -31,25 +33,23 @@ jobs:
             ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
             ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.4.5
-
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
               with:
                   node-version: '26'
+                  cache: npm
 
             - name: Install
-              run: bun install --frozen-lockfile
+              # 文档构建无需安装原生依赖（sharp/electron/ORT）的 lifecycle 脚本（BLD-20）。
+              run: npm ci --ignore-scripts
 
             - name: Build docs
-              run: bun run docs:build
+              run: npm run docs:build
 
-            - uses: actions/upload-pages-artifact@v5
+            - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
               with:
                   path: dist/out/docs
 
             - id: deployment
-              uses: actions/deploy-pages@v5
+              uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

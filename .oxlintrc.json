@@ -5,7 +5,7 @@
         "correctness": "error"
     },
     "env": {
-        "es2024": true
+        "es2025": true
     },
     "ignorePatterns": [
         "**/node_modules/**",
@@ -40,7 +40,7 @@
             }
         },
         {
-            "files": ["apps/web/src/**/*.{ts,vue}", "packages/app-ui/src/**/*.{ts,vue}"],
+            "files": ["src/renderer/**/*.{ts,vue}"],
             "env": {
                 "browser": true
             }

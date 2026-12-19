@@ -18,7 +18,7 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
                   fetch-depth: 0
 
@@ -53,45 +53,112 @@ jobs:
                       script: desktop:dist:mac
 
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.4.5
-
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
               with:
                   node-version: '26'
+                  cache: npm
 
-            - name: Sync version from tag
-              run: node scripts/sync-version.ts --version "$GITHUB_REF_NAME"
+            - name: Verify version matches tag
+              run: node -e "const v=require('./package.json').version; const tag=(process.env.GITHUB_REF_NAME||'').replace(/^v/,''); if(v!==tag){console.error('package.json version '+v+' does not match tag '+tag); process.exit(1)}"
 
             - name: Install
               env:
                   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
                   ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
-              run: bun install --frozen-lockfile
+              run: npm ci
 
             # NSIS / dmg 等打包工具链下载缓存
-            - uses: actions/cache@v6
+            - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
               with:
                   path: |
                       ~/.cache/electron-builder
                       ~/Library/Caches/electron-builder
                       ~/AppData/Local/electron-builder/Cache
-                  key: electron-builder-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+                  key: electron-builder-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
-            # 暂未配置代码签名与公证证书；空 CSC_LINK 会被 electron-builder 当成证书路径，
-            # 因此在 secrets 就绪前不注入签名变量。
+            # BLD-07：发布前先过与 CI 相同的静态门禁（不跑完整测试），避免 tag 绕过静态校验直接出包。
+            - name: Check (release gate)
+              env:
+                  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+                  ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
+              run: npm run check
+
+            # 签名与公证材料（BLD-07）：平台各自使用独立 secrets，避免 Windows 自签 PFX 被
+            # macOS 构建拿去 codesign。未配置或只配一半时按「未签名」路径走，打包脚本会清理
+            # 空值与残缺值；Windows 支持自签证书（WIN_CSC_LINK 放 PFX 的 base64）。
+            - name: Configure signing environment
+              id: signing
+              shell: bash
+              env:
+                  WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+                  WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+                  MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+                  MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+                  APPLE_ID: ${{ secrets.APPLE_ID }}
+                  APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+                  APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+              run: |
+                  signed=false
+                  notarized=false
+                  if [ "${{ matrix.platform }}" = "win" ] && [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; then
+                      signed=true
+                      printf 'CSC_LINK=%s\n' "$WIN_CSC_LINK" >> "$GITHUB_ENV"
+                      printf 'CSC_KEY_PASSWORD=%s\n' "$WIN_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+                  elif [ "${{ matrix.platform }}" = "mac" ] && [ -n "$MAC_CSC_LINK" ] && [ -n "$MAC_CSC_KEY_PASSWORD" ]; then
+                      signed=true
+                      printf 'CSC_LINK=%s\n' "$MAC_CSC_LINK" >> "$GITHUB_ENV"
+                      printf 'CSC_KEY_PASSWORD=%s\n' "$MAC_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+                  fi
+                  if [ "${{ matrix.platform }}" = "mac" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+                      notarized=true
+                      printf 'APPLE_ID=%s\n' "$APPLE_ID" >> "$GITHUB_ENV"
+                      printf 'APPLE_APP_SPECIFIC_PASSWORD=%s\n' "$APPLE_APP_SPECIFIC_PASSWORD" >> "$GITHUB_ENV"
+                      printf 'APPLE_TEAM_ID=%s\n' "$APPLE_TEAM_ID" >> "$GITHUB_ENV"
+                  fi
+                  echo "signed=$signed" >> "$GITHUB_OUTPUT"
+                  echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
+                  echo "platform=${{ matrix.platform }} signed=$signed notarized=$notarized"
+
             - name: Build installer
-              run: bun run ${{ matrix.script }}
+              run: npm run ${{ matrix.script }}
 
-            - uses: actions/upload-artifact@v7
+            # 签名产物必须验签通过才允许发布：mac 校验签名与公证票据，Windows 校验 Authenticode。
+            - name: Verify signature (macOS)
+              if: steps.signing.outputs.signed == 'true' && matrix.platform == 'mac'
+              shell: bash
+              run: |
+                  codesign --verify --deep --strict "dist/desktop/mac-arm64/PictureX.app"
+                  spctl -a -vv "dist/desktop/mac-arm64/PictureX.app"
+                  xcrun stapler validate "dist/desktop/mac-arm64/PictureX.app"
+
+            - name: Verify signature (Windows)
+              if: steps.signing.outputs.signed == 'true' && matrix.platform == 'win'
+              shell: pwsh
+              run: |
+                  Get-ChildItem 'dist/desktop/*.exe' | ForEach-Object {
+                      $sig = Get-AuthenticodeSignature $_.FullName
+                      # 自签私有签名在 CI runner 未安装根证书时状态为 UnknownError（仅缺证书链信任）；
+                      # 内容被改则是 HashMismatch，不会被这里放行。更新端的私有信任见
+                      # src/main/util/update-signature.ts（固定到当前应用自身签名证书）。
+                      $selfSigned = $sig.Status -eq 'UnknownError' -and $sig.StatusMessage -match 'not trusted|untrusted|trusted root|root certificate|certificate chain|根证书|不受信任|证书链'
+                      if ($sig.Status -ne 'Valid' -and -not $selfSigned) {
+                          throw "签名无效: $($_.Name) $($sig.Status)"
+                      }
+                      if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'CN=XEonSKY') {
+                          throw "签名证书不符合发布者: $($_.Name)"
+                      }
+                      Write-Host "签名有效 ($($sig.Status)): $($_.Name)"
+                  }
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
                   name: picturex-${{ matrix.platform }}-${{ matrix.arch }}
                   path: |
                       dist/desktop/*.exe
                       dist/desktop/*.dmg
+                      dist/desktop/*.zip
                       dist/desktop/*.AppImage
                       dist/desktop/*.blockmap
                       dist/desktop/*.yml
@@ -106,12 +173,12 @@ jobs:
         permissions:
             contents: write
         steps:
-            - uses: actions/download-artifact@v8
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
               with:
                   path: artifacts
                   merge-multiple: true
 
-            - uses: softprops/action-gh-release@v3
+            - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
               with:
                   files: artifacts/**
                   generate_release_notes: true

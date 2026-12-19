@@ -5,15 +5,29 @@
         "typeAware": true
     },
     "rules": {
-        "typescript/await-thenable": "off",
-        "typescript/no-base-to-string": "off",
+        // 类型感知分析仅使用根 tsconfig，部分跨工程视图的类型会被推成 error type；
+        // no-redundant-type-constituents 会把正常联合类型误报为「error type 覆盖其它成员」，保留关闭。
+        "typescript/no-redundant-type-constituents": "off",
+        // 本仓刻意用 void 标记「响应式依赖」与「显式丢弃 Promise」（void revision.value、
+        // void options.onReady?.()），该规则把这些有意写法全判成无意义（10 处），先保留关闭。
         "typescript/no-meaningless-void-operator": "off",
-        "typescript/no-misused-spread": "off",
-        "typescript/no-useless-default-assignment": "off",
-        "typescript/require-array-sort-compare": "off",
-        "typescript/unbound-method": "off",
+        "typescript/await-thenable": "error",
+        "typescript/no-misused-spread": "error",
+        "typescript/no-useless-default-assignment": "error",
+        "typescript/require-array-sort-compare": "error",
+        "typescript/unbound-method": "error",
         "typescript/no-floating-promises": "error",
         "typescript/no-misused-promises": ["error", { "checksVoidReturn": false }],
-        "typescript/no-deprecated": "error"
-    }
+        "typescript/no-deprecated": "error",
+        "typescript/no-base-to-string": "error"
+    },
+    "overrides": [
+        {
+            // 测试里的断言允许直接 String() 强转：被断言的值本来就在测试掌控之中。
+            "files": ["test/**/*.{ts,vue}"],
+            "rules": {
+                "typescript/no-base-to-string": "off"
+            }
+        }
+    ]
 }

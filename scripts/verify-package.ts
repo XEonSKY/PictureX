@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 /** 仓库根目录。 */
@@ -89,15 +89,18 @@ function check(ok: boolean, message: string): void {
     problems.push(message)
 }
 
-/** 至少命中一个就算通过。 */
-const requiredModules = ['sharp', 'onnxruntime-node', 'ffmpeg-static']
+/** 每项原生依赖必须独立存在。 */
+const requiredModules = ['sharp', 'onnxruntime-node', 'ffmpeg-static', 'ffprobe-static']
 
 let inspected = 0
 
 for (const target of targets) {
-    const asar = join(target.dir, 'resources', 'app.asar')
-    const asarAlt = join(target.dir, 'app.asar')
-    const file = existsSync(asar) ? asar : existsSync(asarAlt) ? asarAlt : null
+    // asar 位置随平台不同：win/linux 在 resources/app.asar，
+    // mac 在 Contents/Resources/app.asar（target.dir 已指向 Resources）。
+    const asar = target.platform.startsWith('mac')
+        ? join(target.dir, 'app.asar')
+        : join(target.dir, 'resources', 'app.asar')
+    const file = existsSync(asar) ? asar : null
     if (!file) {
         continue
     }
@@ -157,14 +160,21 @@ for (const target of targets) {
         if (entries.some((entry) => entry.path.includes(`node_modules/${name}/`))) {
             return true
         }
-        const unpacked = join(target.dir, 'resources', 'app.asar.unpacked', 'node_modules', name)
+        // 基于按平台分支好的 resourcesDir：mac 的 target.dir 已是 Contents/Resources，不能再拼 resources（BLD-05）。
+        const unpacked = join(resourcesDir, 'app.asar.unpacked', 'node_modules', name)
         return existsSync(unpacked)
     }
     const found = requiredModules.filter(hasModule)
-    check(found.length > 0, `原生依赖已随包分发（命中：${found.join(', ') || '无'}）`)
+    const missing = requiredModules.filter((m) => !hasModule(m))
+    check(
+        missing.length === 0,
+        missing.length === 0
+            ? `全部原生依赖已随包分发（${found.join(', ')}）`
+            : `原生依赖缺失：${missing.join(', ')}（命中：${found.join(', ') || '无'}）`,
+    )
 
     const nativeFiles = entries.filter((entry) => entry.path.endsWith('.node'))
-    const unpackedRoot = join(target.dir, 'resources', 'app.asar.unpacked')
+    const unpackedRoot = join(resourcesDir, 'app.asar.unpacked')
     check(
         nativeFiles.length > 0 || existsSync(unpackedRoot),
         `原生模块可用（asar 内 ${String(nativeFiles.length)} 个 .node，解包目录 ${
@@ -172,8 +182,82 @@ for (const target of targets) {
         }）`,
     )
 
+    // 5-19：原生依赖逐项断言——解包目录里必须真的有原生二进制，
+    // 不只是空壳目录（asar 内的同名副本是 0 字节占位，加载必挂）。
+    const unpackedNodeModules = join(unpackedRoot, 'node_modules')
+    for (const name of requiredModules) {
+        const dir = join(unpackedNodeModules, name)
+        // sharp 自身只有 JS，原生二进制随 @img/sharp-<platform> 分发（asarUnpack 已覆盖）。
+        const binaryRoot = name === 'sharp' ? join(unpackedNodeModules, '@img') : dir
+        const hasBinary = existsSync(binaryRoot) && containsNativeOrBinary(binaryRoot)
+        check(
+            hasBinary,
+            `原生依赖 ${name} 的二进制已解包（app.asar.unpacked/node_modules/${name}）`,
+        )
+    }
+
+    // 5-19：external 依赖必须在包内——根 package.json 的直接生产依赖
+    // 都要以 asar 内打包或解包二选一的形式存在，缺一个运行时就会 require 失败。
+    // 例外：electron-builder 按主进程 require 树裁剪 node_modules，只在渲染层
+    // bundle 里使用的纯前端依赖已被 vite 打进 renderer chunk，不算缺失。
+    const manifest = JSON.parse(readFileSync(resolve(repoRoot, 'package.json'), 'utf8')) as {
+        dependencies?: Record<string, string>
+    }
+    const rendererOnlyDeps = new Set([
+        'vue',
+        'antdv-next',
+        '@antdv-next/icons',
+        '@vueuse/core',
+        'es-toolkit',
+        'gifenc',
+        'scroll-into-view-if-needed',
+    ])
+    const missingExternal = Object.keys(manifest.dependencies ?? {})
+        .filter((name) => !rendererOnlyDeps.has(name))
+        .filter((name) => !hasModule(name))
+    check(
+        missingExternal.length === 0,
+        missingExternal.length === 0
+            ? '全部直接生产依赖已随包分发（asar 或 asar.unpacked）'
+            : `生产依赖未随包分发：${missingExternal.join(', ')}`,
+    )
+
     const renderer = entries.find((entry) => entry.path.includes('dist/out/desktop/renderer/'))
     check(renderer !== undefined, '渲染层产物已打包')
+}
+
+/**
+ * 递归判断目录里是否存在 .node 原生模块或平台二进制。
+ *
+ * @param dir 目录
+ * @returns 是否包含二进制
+ */
+function containsNativeOrBinary(dir: string): boolean {
+    let entries
+    try {
+        entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+        return false
+    }
+    for (const entry of entries) {
+        const fullPath = join(dir, entry.name)
+        if (entry.isDirectory()) {
+            if (containsNativeOrBinary(fullPath)) {
+                return true
+            }
+            continue
+        }
+        // Linux/macOS 的可执行文件没有扩展名：ffmpeg-static / ffprobe-static 解包后的二进制名就是
+        // ffmpeg / ffprobe；同时纳入 .so / .dylib 等平台原生库。
+        if (
+            entry.name === 'ffmpeg' ||
+            entry.name === 'ffprobe' ||
+            /\.(node|exe|dll|so|dylib)$/i.test(entry.name)
+        ) {
+            return true
+        }
+    }
+    return false
 }
 
 if (inspected === 0) {

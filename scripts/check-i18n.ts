@@ -6,11 +6,11 @@
  */
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { enUS } from '../packages/renderer/src/lib/locale-messages.en-US.ts'
-import { zhCN } from '../packages/renderer/src/lib/locale-messages.zh-CN.ts'
+import { enUS } from '../src/renderer/util/locale-messages.en-US.ts'
+import { zhCN } from '../src/renderer/util/locale-messages.zh-CN.ts'
 
 const repoRoot = resolve(import.meta.dirname, '..')
-const localeDir = join(repoRoot, 'packages', 'renderer', 'src', 'lib')
+const localeDir = join(repoRoot, 'src', 'renderer', 'util')
 /** 词条按语言拆文件；重复键逐文件检查。 */
 const localeSources = [
     { label: 'zh-CN', path: join(localeDir, 'locale-messages.zh-CN.ts') },

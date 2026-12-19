@@ -14,15 +14,8 @@ import { extname, join, resolve } from 'node:path'
 /** 仓库根目录。 */
 const repoRoot = resolve(import.meta.dirname, '..')
 
-/** 扫描范围：渲染层与共享组件库。 */
-const scanRoots = [
-    join(repoRoot, 'apps', 'web', 'src'),
-    join(repoRoot, 'packages', 'renderer', 'src'),
-    join(repoRoot, 'packages', 'app-ui', 'src'),
-    join(repoRoot, 'packages', 'app-shell', 'src'),
-    join(repoRoot, 'packages', 'plugin-pixiv', 'src', 'renderer'),
-    join(repoRoot, 'packages', 'plugin-viewer', 'src', 'renderer'),
-]
+/** 扫描范围：渲染层（含设计系统/外壳/插件模块）。 */
+const scanRoots = [join(repoRoot, 'src', 'renderer')]
 
 /** :deep 记号。 */
 const deepToken = ':deep('

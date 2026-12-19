@@ -19,7 +19,6 @@
 - [浏览、搜索与整理](docs/guide/library.md)
 - [查看、播放与编辑](docs/guide/viewer.md)
 - [Pixiv](docs/guide/pixiv.md)
-- [Web 模式](docs/guide/web.md)
 - [设置与数据](docs/guide/settings.md)
 - [快捷键](docs/guide/shortcuts.md)
 - [常见问题](docs/guide/faq.md)

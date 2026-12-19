@@ -56,4 +56,3 @@ PictureX 把照片当作普通文件管理：你选定一个文件夹作为相�
 - [查看、播放与编辑](/guide/viewer.md)
 - [Pixiv 收藏](/guide/pixiv.md)
 - [设置与数据管理](/guide/settings.md)
-- [Web 模式](/guide/web.md)
