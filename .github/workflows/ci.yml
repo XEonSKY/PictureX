@@ -1,0 +1,129 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    verify:
+        name: verify (${{ matrix.os }})
+        # 5-18：linux 主门禁 + windows 平台敏感用例强制；两平台都跑同一套 verify。
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [ubuntu-latest, windows-latest]
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 45
+        env:
+            ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+            # CI 只需要 CPU 版推理库；跳过 CUDA provider 的 nuget 下载，
+            # 既省 1GB 流量，也避开 adm-zip 在 /tmp 解压时的 ENOENT 偶发失败。
+            ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: '26'
+                  cache: npm
+
+            - name: Install
+              run: npm ci
+
+            # 5-21：生产依赖审计；runtime-deps 约束已包含在 verify 的静态门禁中。
+            # 锁文件的 resolved 已全部指向 registry.npmjs.org（BLD-08），审计步骤仍显式指定官方 registry：
+            # 避免本地 .npmrc 里的镜像配置影响 CI 口径，审计结果因此可复现。
+            - name: Audit dependencies
+              shell: bash
+              env:
+                  NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+              run: npm audit --omit=dev --audit-level=high
+
+            # format / 死代码 / lint / 类型 / 测试一次跑完。
+            - name: Verify
+              run: npm run verify
+
+            - name: Build desktop
+              run: npm run build
+
+            - name: Upload renderer bundle
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: renderer-build-${{ matrix.os }}
+                  path: dist/out/desktop/renderer
+                  retention-days: 7
+
+    # 性能门禁：1 万合成资产（.dev/perf，不入库）跑真实引擎查询/缩略图热路径，
+    # 与 scripts/perf-baseline.json 对比；容差 4 倍 + 5ms 吸收 CI 机器与虚拟化波动。
+    # 需要用同一基线的更大规模验收时本地执行 npm run perf:accept（10 万资产）。
+    perf-budget:
+        name: perf budget (10k synthetic assets)
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        env:
+            ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+            ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: '26'
+                  cache: npm
+
+            - name: Install
+              run: npm ci
+
+            - name: Perf baseline check
+              run: npm run perf:baseline -- --assets 10000 --rounds 9 --check --tolerance 4
+
+    # BLD-20b：打包冒烟。verify 只覆盖源码、类型与测试，打包脚本本身（electron-builder 配置、
+    # 文件布局、fuse）此前只有打 tag 发版时才会跑到，问题会拖到发版才暴露。
+    # 这里在 PR 上跑一次 unpacked 出包：只验证打包链路，不必付出安装包的构建成本。
+    # 三平台矩阵覆盖 win/linux/mac（mac runner 为 arm64，出 mac-arm64 目录）。
+    # 注意不要设置 ELECTRON_SKIP_BINARY_DOWNLOAD：打包必须带 electron 二进制，
+    # 而该变量只要非空就会被 electron 的安装脚本当成「跳过下载」（'0' 也是非空）。
+    pack-smoke:
+        name: pack smoke (${{ matrix.os }})
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 30
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: ubuntu-latest
+                      flag: --linux
+                    - os: windows-latest
+                      flag: --win
+                    - os: macos-latest
+                      flag: --mac
+        env:
+            ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: '26'
+                  cache: npm
+
+            - name: Install
+              run: npm ci
+
+            - name: Build desktop
+              run: npm run build
+
+            - name: Pack (unpacked)
+              run: node scripts/desktop-builder.ts --dir ${{ matrix.flag }}
+
+            - name: Verify package
+              run: node scripts/verify-package.ts

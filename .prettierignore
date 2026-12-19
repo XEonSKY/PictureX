@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+coverage/
+.agents/
+.dev/
+.vitepress/cache/
+.vitepress/.temp/
+package-lock.json

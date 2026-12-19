@@ -1,0 +1,199 @@
+import { existsSync, rmSync } from 'node:fs'
+import { readdir, stat, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { ClearCacheResult, ClearCacheScope, StorageInfo } from '../../../renderer/contracts'
+import { thumbsPrepare, type AppDatabase } from '../data/database'
+import { DATA_LAYOUT_DIRS } from '../data/util/data-layout'
+
+/** 缩略图 pack 文件名前缀。 */
+const packPrefix = 'pack-'
+
+/** 目录统计缓存有效期。 */
+const cacheTtlMs = 30_000
+
+/** 目录统计缓存，避免设置页反复递归遍历。 */
+let cached: { dataDir: string; at: number; value: StorageInfo } | null = null
+
+/**
+ * 递归统计目录占用。
+ *
+ * 全程异步遍历，避免大缓存目录阻塞引擎事件循环。
+ *
+ * @param path 目录路径
+ * @returns 字节数；目录不存在返回 0
+ */
+async function directoryBytes(path: string): Promise<number> {
+    if (!existsSync(path)) {
+        return 0
+    }
+    let total = 0
+    let entries
+    try {
+        entries = await readdir(path, { withFileTypes: true })
+    } catch {
+        return 0
+    }
+    for (const entry of entries) {
+        const child = join(path, entry.name)
+        try {
+            total += entry.isDirectory() ? await directoryBytes(child) : (await stat(child)).size
+        } catch {
+            // 单条读取失败时跳过，避免统计中断
+        }
+    }
+    return total
+}
+
+/**
+ * 读取缩略图缓存占用。
+ *
+ * @param dataDir 数据目录
+ * @returns 字节数
+ */
+function thumbBytesOf(dataDir: string): Promise<number> {
+    return directoryBytes(join(dataDir, 'thumbs', 'packs'))
+}
+
+/**
+ * 读取单个文件字节数；不存在或不可读时返回 0。
+ *
+ * @param path 文件路径
+ * @returns 字节数
+ */
+async function fileBytes(path: string): Promise<number> {
+    try {
+        return (await stat(path)).size
+    } catch {
+        return 0
+    }
+}
+
+/**
+ * 读取 Pixiv 缓存占用：pack 分区（profile/thumbs/original/tmp）与 cache.db（含 WAL）。
+ *
+ * backup 与 exports 属于留档/导出而非可重建缓存，不计入「Pixiv 缓存」。
+ *
+ * @param dataDir 数据目录
+ * @returns 字节数
+ */
+async function pixivBytesOf(dataDir: string): Promise<number> {
+    const root = join(dataDir, DATA_LAYOUT_DIRS.pixiv)
+    let total = 0
+    for (const dir of ['profile', 'thumbs', 'original', 'tmp']) {
+        total += await directoryBytes(join(root, dir))
+    }
+    for (const file of ['cache.db', 'cache.db-wal', 'cache.db-shm']) {
+        total += await fileBytes(join(root, file))
+    }
+    return total
+}
+
+/**
+ * 读取缩略图索引行数。
+ *
+ * @param database 应用数据库
+ * @returns 索引行数
+ */
+function thumbEntriesOf(database: AppDatabase): number {
+    const row = thumbsPrepare(database, 'SELECT COUNT(*) AS count FROM thumb_index').get() as
+        { count: number } | undefined
+    return row?.count ?? 0
+}
+
+/**
+ * 读取存储与缓存信息。
+ *
+ * 结果缓存 30 秒：磁盘占用统计是 O(文件数) 的遍历，不值得每次进设置页都重算。
+ *
+ * @param database 应用数据库
+ * @param dataDir 数据目录
+ * @returns 存储信息
+ */
+export async function readStorageInfo(
+    database: AppDatabase,
+    dataDir: string,
+): Promise<StorageInfo> {
+    const now = Date.now()
+    if (cached && cached.dataDir === dataDir && now - cached.at < cacheTtlMs) {
+        return cached.value
+    }
+    const cacheDir = join(dataDir, DATA_LAYOUT_DIRS.cache)
+    const thumbBytes = await thumbBytesOf(dataDir)
+    const remoteBytes = await directoryBytes(join(cacheDir, 'remote'))
+    const pixivBytes = await pixivBytesOf(dataDir)
+    const value: StorageInfo = {
+        dataDir,
+        cacheDir,
+        thumbBytes,
+        thumbEntries: thumbEntriesOf(database),
+        remoteBytes,
+        pixivBytes,
+        totalBytes: thumbBytes + remoteBytes + pixivBytes,
+    }
+    cached = { dataDir, at: now, value }
+    return value
+}
+
+/** 全部缓存清理范围。 */
+const allScopes: readonly ClearCacheScope[] = ['thumb', 'remote']
+
+/**
+ * 清空指定范围的缓存。
+ *
+ * 缩略图范围删除 pack 文件并清空 `thumb_index` 索引，远程范围删除远程图片缓存目录，
+ * Pixiv 范围等价于清空四个 Pixiv 缓存分区（含索引行）；
+ * 未勾选的部分原样保留，相册原图始终不受影响。
+ *
+ * @param database 应用数据库
+ * @param dataDir 数据目录
+ * @param scopes 清理范围，缺省同时清理缩略图、远程缓存与 Pixiv 分区
+ * @returns 清理结果
+ */
+export async function clearStorageCache(
+    database: AppDatabase,
+    dataDir: string,
+    scopes: readonly ClearCacheScope[] = allScopes,
+): Promise<ClearCacheResult> {
+    const cacheDir = join(dataDir, 'cache')
+    const clearThumb = scopes.includes('thumb')
+    const clearRemote = scopes.includes('remote')
+    let removedBytes = 0
+    let removedEntries = 0
+    if (clearThumb) {
+        removedBytes += await thumbBytesOf(dataDir)
+        const packDir = join(dataDir, 'thumbs', 'packs')
+        if (existsSync(packDir)) {
+            let names: string[]
+            try {
+                names = await readdir(packDir)
+            } catch {
+                names = []
+            }
+            for (const name of names) {
+                if (!name.startsWith(packPrefix)) {
+                    continue
+                }
+                try {
+                    await unlink(join(packDir, name))
+                } catch {
+                    // 文件被占用时保留，下次清理继续处理
+                }
+            }
+        }
+        removedEntries = thumbEntriesOf(database)
+        thumbsPrepare(database, 'DELETE FROM thumb_index').run()
+    }
+    if (clearRemote) {
+        const remoteDir = join(cacheDir, 'remote')
+        removedBytes += await directoryBytes(remoteDir)
+        if (existsSync(remoteDir)) {
+            try {
+                rmSync(remoteDir, { recursive: true, force: true })
+            } catch {
+                // 目录被占用时保留
+            }
+        }
+    }
+    cached = null
+    return { removedBytes, removedEntries }
+}

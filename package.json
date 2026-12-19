@@ -1,0 +1,122 @@
+{
+    "name": "picturex",
+    "main": "dist/out/desktop/main/index.js",
+    "version": "0.3.0-alpha.1",
+    "private": true,
+    "license": "Apache-2.0",
+    "author": "XEonSKY",
+    "description": "PictureX desktop photo library",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/XEonSKY/PictureX.git"
+    },
+    "engines": {
+        "node": ">=26.13.1",
+        "npm": ">=11"
+    },
+    "overrides": {
+        "onnxruntime-node": "^1.31.1",
+        "es-toolkit": "^1.54.0",
+        "@vueuse/core": "^15.1.0",
+        "@ant-design/colors": "^8.0.1",
+        "sharp": "^0.35.6"
+    },
+    "dependencies": {
+        "@antdv-next/icons": "^1.1.2",
+        "@huggingface/transformers": "^4.3.2",
+        "@vueuse/core": "^15.1.0",
+        "antdv-next": "^1.8.5",
+        "electron-updater": "^6.8.11",
+        "es-toolkit": "^1.54.0",
+        "exifr": "^7.1.3",
+        "ffmpeg-static": "^5.3.0",
+        "ffprobe-static": "^3.1.0",
+        "gifenc": "^1.0.3",
+        "heic-convert": "^2.1.0",
+        "onnxruntime-node": "^1.31.1",
+        "p-retry": "^9.0.0",
+        "pino": "^10.4.0",
+        "pinyin-pro": "^3.29.5",
+        "scroll-into-view-if-needed": "^3.2.1",
+        "sharp": "^0.35.6",
+        "undici": "^8.14.1",
+        "vue": "^3.5.47",
+        "write-file-atomic": "^8.0.0",
+        "zod": "^4.6.7"
+    },
+    "scripts": {
+        "dev": "node node_modules/electron-vite/bin/electron-vite.js dev --config electron.vite.config.ts",
+        "build": "node node_modules/electron-vite/bin/electron-vite.js build --config electron.vite.config.ts && node scripts/check-bundle.ts",
+        "bundle:baseline": "node scripts/check-bundle.ts --update-baseline",
+        "perf:baseline": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/perf-baseline.ts",
+        "perf:baseline:update": "npm run perf:baseline -- --rounds 7 --update-baseline",
+        "perf:check": "npm run perf:baseline -- --assets 10000 --check",
+        "perf:accept": "npm run perf:baseline -- --assets 100000 --rounds 7",
+        "lint": "oxlint",
+        "format": "prettier --write .",
+        "typecheck": "node scripts/typecheck.ts",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "test:stress": "vitest run test/main/engine/stress-session.test.ts",
+        "check": "node scripts/check.ts",
+        "verify": "node scripts/check.ts --with-tests",
+        "desktop:dist:win": "npm run build && node scripts/desktop-builder.ts --win && node scripts/verify-package.ts",
+        "desktop:dist:linux": "npm run build && node scripts/desktop-builder.ts --linux && node scripts/verify-package.ts",
+        "desktop:dist:mac": "npm run build && node scripts/desktop-builder.ts --mac && node scripts/verify-package.ts",
+        "docs:dev": "vitepress dev",
+        "docs:build": "vitepress build"
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.12",
+        "@types/write-file-atomic": "^4.0.3",
+        "@vitejs/plugin-vue": "^6.1.1",
+        "@vue/compiler-sfc": "^3.5.47",
+        "@vue/test-utils": "^2.6.0",
+        "electron": "^45.7.0",
+        "electron-builder": "^26.18.0",
+        "electron-vite": "^6.0.0",
+        "happy-dom": "^21.0.4",
+        "knip": "6.55.0",
+        "oxc-parser": "^0.163.0",
+        "oxlint": "^1.97.0",
+        "prettier": "^3.10.2",
+        "typescript": "^6.0.3",
+        "vite": "^8.4.2",
+        "vitepress": "^2.0.0-alpha.21",
+        "vitest": "^5.1.2",
+        "vue-tsc": "^3.4.1"
+    },
+    "knip": {
+        "$schema": "https://unpkg.com/knip@6/schema.json",
+        "entry": [
+            "scripts/*.ts",
+            "src/main/engine/index.ts",
+            "src/renderer/main.ts"
+        ],
+        "project": [
+            "scripts/**/*.ts",
+            "src/**/*.{ts,vue}",
+            "test/**/*.{ts,vue}"
+        ],
+        "ignoreDependencies": [
+            "ffprobe-static",
+            "vue-tsc"
+        ],
+        "ignoreBinaries": [
+            "reg"
+        ],
+        "exclude": [
+            "exports",
+            "types",
+            "duplicates",
+            "nsExports",
+            "nsTypes"
+        ]
+    },
+    "allowScripts": {
+        "electron-winstaller@5.4.0": true,
+        "ffmpeg-static@5.3.0": true,
+        "onnxruntime-node@1.31.1": true,
+        "protobufjs@7.6.6": true
+    }
+}

@@ -1,0 +1,9 @@
+{
+    "extends": "./tsconfig.base.json",
+    "compilerOptions": {
+        "rootDir": "src",
+        "lib": ["ES2025", "DOM", "DOM.Iterable"]
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["src/renderer/**/*.vue"]
+}

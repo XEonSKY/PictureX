@@ -1,0 +1,150 @@
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { extname, join, relative, resolve } from 'node:path'
+
+const repoRoot = resolve(import.meta.dirname, '..')
+const allowedTopLevelDirs = new Set([
+    '.agents',
+    '.dev',
+    // 本地工具目录，已在 .gitignore 中忽略。
+    '.workbuddy',
+    '.screenshots',
+    '.qoder-input-images',
+    '.git',
+    '.github',
+    '.vscode',
+    '.vitepress',
+    'build',
+    'dist',
+    'public',
+    'src',
+    'test',
+    'docs',
+    'node_modules',
+    'scripts',
+])
+const allowedTopLevelFiles = new Set([
+    // git worktree 的 .git 是指向主仓库的文本文件，克隆里则是目录。
+    '.git',
+    '.editorconfig',
+    '.gitattributes',
+    '.gitignore',
+    '.npmrc',
+    '.nvmrc',
+    '.oxlintrc.json',
+    '.oxlintrc.types.json',
+    '.prettierignore',
+    '.prettierrc.json',
+    'AGENTS.md',
+    'CONTRIBUTING.md',
+    'LICENSE',
+    'README.md',
+    'package-lock.json',
+    'package.json',
+    'tsconfig.base.json',
+    'tsconfig.main.json',
+    'tsconfig.json',
+    'tsconfig.vue.json',
+    'tsconfig.scripts.json',
+    'tsconfig.test.json',
+    'electron-builder.yml',
+    'electron.vite.config.ts',
+    'index.html',
+    'vitest.config.ts',
+])
+const ignoredDirs = new Set([
+    '.agents',
+    '.dev',
+    '.git',
+    '.vitepress',
+    '.workbuddy',
+    '.screenshots',
+    '.qoder-input-images',
+    'dist',
+    'node_modules',
+])
+const tempExtensions = new Set(['.log', '.tmp', '.bak', '.orig', '.rej', '.tsbuildinfo'])
+
+const problems: string[] = []
+
+for (const entry of readdirSync(repoRoot, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+        if (!allowedTopLevelDirs.has(entry.name)) {
+            problems.push(`根目录存在未登记的目录：${entry.name}`)
+        }
+        continue
+    }
+    if (!allowedTopLevelFiles.has(entry.name)) {
+        problems.push(`根目录存在未登记的文件：${entry.name}`)
+    }
+}
+
+/**
+ * 递归扫描临时文件后缀。
+ * @param directory 目录
+ * @returns 无
+ */
+function scanTempFiles(directory: string): void {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const fullPath = join(directory, entry.name)
+        if (entry.isDirectory()) {
+            if (!ignoredDirs.has(entry.name)) {
+                scanTempFiles(fullPath)
+            }
+            continue
+        }
+        if (statSync(fullPath).isFile() && tempExtensions.has(extname(fullPath).toLowerCase())) {
+            problems.push(`发现未清理的临时文件：${relative(repoRoot, fullPath)}`)
+        }
+    }
+}
+
+scanTempFiles(repoRoot)
+
+/** 只允许存放静态源码的目录。 */
+const sourceRoots = ['src', 'docs', 'scripts', '.vitepress']
+
+/** 源码目录内允许存在的生成物目录。 */
+const generatedDirs = new Set(['node_modules', 'dist', '.vite', '.vite-temp', '.vitest-cache'])
+
+/**
+ * 检查源码目录内是否出现运行时写入。
+ *
+ * @param directory 目录
+ * @returns 无
+ */
+function scanRuntimeArtifacts(directory: string): void {
+    try {
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            if (!entry.isDirectory()) {
+                continue
+            }
+            const fullPath = join(directory, entry.name)
+            if (entry.name === '.dev') {
+                problems.push(`源码目录内出现运行时数据目录：${relative(repoRoot, fullPath)}`)
+                continue
+            }
+            if (!generatedDirs.has(entry.name)) {
+                scanRuntimeArtifacts(fullPath)
+            }
+        }
+    } catch {
+        return
+    }
+}
+
+for (const root of sourceRoots) {
+    const directory = join(repoRoot, root)
+    if (existsSync(directory)) {
+        scanRuntimeArtifacts(directory)
+    }
+}
+
+if (problems.length > 0) {
+    console.error('工作区洁净检查失败：')
+    for (const problem of problems) {
+        console.error(`  ${problem}`)
+    }
+    process.exit(1)
+}
+
+console.log('工作区洁净检查通过。')

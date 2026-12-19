@@ -1,0 +1,10 @@
+{
+    "extends": "./tsconfig.base.json",
+    "compilerOptions": {
+        "lib": ["ES2025"],
+        "paths": {
+            "electron": ["./node_modules/electron/electron.d.ts"]
+        }
+    },
+    "include": ["scripts/**/*.ts", "vitest.config.ts", "electron.vite.config.ts"]
+}

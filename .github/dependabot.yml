@@ -1,0 +1,63 @@
+version: 2
+
+updates:
+    # 单包仓库：根 lockfile 统一驱动全部依赖
+    - package-ecosystem: npm
+      directory: /
+      schedule:
+          interval: weekly
+          day: monday
+          time: '09:00'
+          timezone: Asia/Shanghai
+      open-pull-requests-limit: 10
+      versioning-strategy: increase
+      commit-message:
+          prefix: 'chore(deps)'
+          include: scope
+      groups:
+          vue:
+              patterns:
+                  - vue
+                  - '@vue/*'
+                  - vue-tsc
+                  - '@vitejs/plugin-vue'
+                  - antdv-next
+                  - '@antdv-next/*'
+              update-types: [minor, patch]
+          electron:
+              patterns:
+                  - electron
+                  - electron-*
+              update-types: [minor, patch]
+          tooling:
+              patterns:
+                  - typescript
+                  - oxlint
+                  - prettier
+                  - knip
+                  - vitest
+                  - '@vitest/*'
+                  - happy-dom
+                  - vitepress
+                  - vite
+                  - '@types/*'
+              update-types: [minor, patch]
+      ignore:
+          # 全仓统一 TypeScript 6.0.3（decision 006：vue-tsc 依赖 typescript/lib/tsc，勿升 TS7）；
+          # 升级 TypeScript 大版本需先确认 vue-tsc 兼容，人工处理。
+          - dependency-name: typescript
+            update-types: ['version-update:semver-major']
+
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+          day: monday
+          time: '09:30'
+          timezone: Asia/Shanghai
+      commit-message:
+          prefix: 'chore(ci)'
+      groups:
+          actions:
+              patterns: ['*']
+              update-types: [minor, patch]
