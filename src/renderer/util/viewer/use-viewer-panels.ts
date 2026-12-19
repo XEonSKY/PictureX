@@ -8,7 +8,7 @@ export interface ViewerPanelEntry {
 
 /** 查看器面板的依赖。 */
 export interface ViewerPanelsOptions {
-    /** 是否处于回收站：详情、标签与相似都依赖活动索引，回收站不提供 */
+    /** 是否处于回收站：详情与标签依赖活动索引，回收站不提供 */
     readonly trash: Ref<boolean>
     /** 当前资产匹配的模块扩展页 */
     readonly matchedPanels: ComputedRef<readonly ViewerPanelEntry[]>
@@ -20,8 +20,6 @@ export interface ViewerPanelsState {
     readonly infoOpen: Ref<boolean>
     /** 标签面板是否打开 */
     readonly tagOpen: Ref<boolean>
-    /** 相似结果面板是否打开 */
-    readonly similarOpen: Ref<boolean>
     /** 详情抽屉默认打开的扩展页键 */
     readonly infoPreferredPage: Ref<string | null>
     /** 是否有任一抽屉面板打开 */
@@ -39,7 +37,7 @@ export interface ViewerPanelsState {
 /**
  * 查看器详情抽屉的开合状态。
  *
- * 详情、标签、相似三块共用同一抽屉位，任一时刻最多打开一个；
+ * 详情与标签共用同一抽屉位，任一时刻最多打开一个；
  * 模块扩展页在详情抽屉内，按入口决定默认页。
  *
  * @param options 回收站与模块扩展页
@@ -48,10 +46,9 @@ export interface ViewerPanelsState {
 export function useViewerPanels(options: ViewerPanelsOptions): ViewerPanelsState {
     const infoOpen = ref(false)
     const tagOpen = ref(false)
-    const similarOpen = ref(false)
     const infoPreferredPage = ref<string | null>(null)
 
-    const panelOpen = computed(() => infoOpen.value || tagOpen.value || similarOpen.value)
+    const panelOpen = computed(() => infoOpen.value || tagOpen.value)
 
     /**
      * 收起所有侧边面板。
@@ -61,7 +58,6 @@ export function useViewerPanels(options: ViewerPanelsOptions): ViewerPanelsState
     function closePanels(): void {
         infoOpen.value = false
         tagOpen.value = false
-        similarOpen.value = false
     }
 
     /**
@@ -81,7 +77,6 @@ export function useViewerPanels(options: ViewerPanelsOptions): ViewerPanelsState
         infoPreferredPage.value = preferredPage
         infoOpen.value = true
         tagOpen.value = false
-        similarOpen.value = false
     }
 
     /**
@@ -96,7 +91,6 @@ export function useViewerPanels(options: ViewerPanelsOptions): ViewerPanelsState
         tagOpen.value = !tagOpen.value
         if (tagOpen.value) {
             infoOpen.value = false
-            similarOpen.value = false
         }
     }
 
@@ -120,7 +114,6 @@ export function useViewerPanels(options: ViewerPanelsOptions): ViewerPanelsState
     return {
         infoOpen,
         tagOpen,
-        similarOpen,
         infoPreferredPage,
         panelOpen,
         closePanels,

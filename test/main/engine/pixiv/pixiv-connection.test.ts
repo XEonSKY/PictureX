@@ -140,7 +140,7 @@ describe('Pixiv 连接模式', () => {
             proxyHost: '',
             proxyPort: 10808,
             proxyScope: 'all',
-            proxyModules: { models: true, pixiv: true, ai: true, updates: true },
+            proxyModules: { pixiv: true, updates: true },
         })
         const original = globalThis.fetch
         let calls = 0

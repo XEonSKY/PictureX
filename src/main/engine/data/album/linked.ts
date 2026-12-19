@@ -129,13 +129,10 @@ export async function linkFolder(options: {
             filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
     )
-    // 文件被外部编辑后，旧缩略图与向量都失效，必须一并清掉重新生成。
+    // 文件被外部编辑后，旧缩略图失效，必须一并清掉重新生成。
     const clearThumbs = thumbsPrepare(
         options.database,
         'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
-    )
-    const clearVectors = options.database.prepare(
-        'DELETE FROM asset_vectors WHERE album_id = ? AND asset_seq = ?',
     )
     const updateAsset = options.database.prepare(
         `UPDATE assets SET size = ?, width = ?, height = ?, ext = ?, mime = ?, filename = ?,
@@ -190,7 +187,6 @@ export async function linkFolder(options: {
                     targetSeq,
                 )
                 clearThumbs.run(options.albumId, targetSeq)
-                clearVectors.run(options.albumId, targetSeq)
             })
             current.size = entry.size
             changedSeqs.push(targetSeq)
@@ -521,7 +517,7 @@ export async function unlinkMissingAssetsAsync(
  *
  * 模块自有表（如 Pixiv 关联）由模块订阅 `album.unlinked` / `album.deleted` 自行清理。
  */
-const assetLinkTables = ['asset_tags', 'asset_vectors'] as const
+const assetLinkTables = ['asset_tags'] as const
 
 /**
  * 硬删除一条资产记录并清空它的全部关联行。

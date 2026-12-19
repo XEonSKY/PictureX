@@ -3,10 +3,6 @@ import { ref } from 'vue'
 import type { AssetSummary } from '../../../../src/renderer/contracts'
 import { useViewerActions } from '../../../../src/renderer/util/viewer/use-viewer-actions.ts'
 
-vi.mock('../../../../src/renderer/util/api/ai.ts', () => ({
-    tagAlbumAssets: vi.fn(async () => ({ tagged: 2 })),
-}))
-
 /** 构造测试资产。 */
 function asset(overrides: Partial<AssetSummary> = {}): AssetSummary {
     return {
@@ -24,7 +20,6 @@ function asset(overrides: Partial<AssetSummary> = {}): AssetSummary {
 function setup(current: AssetSummary | null, trash = false) {
     const infoOpen = ref(false)
     const tagOpen = ref(false)
-    const similarOpen = ref(false)
     const jumpTo = vi.fn()
     const onRestore = vi.fn()
     const onFavorite = vi.fn()
@@ -32,7 +27,6 @@ function setup(current: AssetSummary | null, trash = false) {
     const requestClose = vi.fn()
     const openEditor = vi.fn()
     const openSaveAs = vi.fn()
-    const onTagsChanged = vi.fn()
     const actions = useViewerActions({
         current: () => current,
         index: () => 2,
@@ -44,7 +38,6 @@ function setup(current: AssetSummary | null, trash = false) {
         panels: {
             infoOpen,
             tagOpen,
-            similarOpen,
             toggleInfo: (page) => {
                 infoOpen.value = page === null ? !infoOpen.value : true
             },
@@ -56,13 +49,11 @@ function setup(current: AssetSummary | null, trash = false) {
         onRestore,
         onFavorite,
         onRemove,
-        onTagsChanged,
     })
     return {
         actions,
         infoOpen,
         tagOpen,
-        similarOpen,
         jumpTo,
         onRestore,
         onFavorite,
@@ -70,7 +61,6 @@ function setup(current: AssetSummary | null, trash = false) {
         requestClose,
         openEditor,
         openSaveAs,
-        onTagsChanged,
     }
 }
 
@@ -83,7 +73,6 @@ describe('useViewerActions', () => {
             'saveAs',
             'favorite',
             'tags',
-            'similar',
             'panel:demo',
             'info',
             'delete',
@@ -106,10 +95,6 @@ describe('useViewerActions', () => {
         ctx.actions.onMenuSelect('tags')
         expect(ctx.tagOpen.value).toBe(true)
         expect(ctx.infoOpen.value).toBe(false)
-        expect(ctx.similarOpen.value).toBe(false)
-        ctx.actions.onMenuSelect('similar')
-        expect(ctx.similarOpen.value).toBe(true)
-        expect(ctx.tagOpen.value).toBe(false)
         ctx.actions.onMenuSelect('favorite')
         expect(ctx.onFavorite).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
         ctx.actions.onMenuSelect('edit')
@@ -133,14 +118,6 @@ describe('useViewerActions', () => {
         ctx.actions.confirmJump()
         expect(ctx.jumpTo).toHaveBeenCalledTimes(1)
         expect(ctx.actions.jumpOpen.value).toBe(false)
-    })
-
-    it('AI 打标成功推进计数并通知宿主刷新标签', async () => {
-        const ctx = setup(asset())
-        await ctx.actions.runAiTag()
-        expect(ctx.actions.aiTagging.value).toBe(false)
-        expect(ctx.actions.notice.value?.ok).toBe(true)
-        expect(ctx.onTagsChanged).toHaveBeenCalledTimes(1)
     })
 
     it('回收站恢复与舞台空白关闭', () => {

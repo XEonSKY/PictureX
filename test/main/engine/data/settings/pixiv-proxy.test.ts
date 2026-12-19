@@ -48,7 +48,7 @@ describe('Pixiv 与代理联动', () => {
             makeSettings({
                 pixivConnection: 'proxy',
                 proxyScope: 'modules',
-                proxyModules: { models: true, pixiv: false, ai: true, updates: true },
+                proxyModules: { pixiv: false, updates: true },
             }),
         )
         expect(result.proxyModules.pixiv).toBe(true)
@@ -59,7 +59,7 @@ describe('Pixiv 与代理联动', () => {
         const source = makeSettings({
             pixivConnection: 'proxy',
             proxyScope: 'all',
-            proxyModules: { models: true, pixiv: true, ai: true, updates: true },
+            proxyModules: { pixiv: true, updates: true },
         })
         const result = normalizePixivProxySettings(source)
         expect(result).toEqual(source)
@@ -71,13 +71,13 @@ describe('Pixiv 与代理联动', () => {
                 makeSettings({
                     pixivConnection: connection,
                     proxyScope: 'all',
-                    proxyModules: { models: true, pixiv: true, ai: true, updates: true },
+                    proxyModules: { pixiv: true, updates: true },
                 }),
             )
             expect(result.proxyScope).toBe('modules')
             expect(result.proxyModules.pixiv).toBe(false)
             // 其它模块不受影响。
-            expect(result.proxyModules.models).toBe(true)
+            expect(result.proxyModules.updates).toBe(true)
         }
     })
 
@@ -104,7 +104,7 @@ describe('Pixiv 与代理联动', () => {
             makeSettings({
                 pixivConnection: 'direct',
                 proxyScope: 'all',
-                proxyModules: { models: true, pixiv: true, ai: true, updates: true },
+                proxyModules: { pixiv: true, updates: true },
             }),
         )
         invalidateSettingsCache(dir)

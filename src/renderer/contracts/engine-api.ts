@@ -9,15 +9,21 @@ export interface PictureXEngineApi {
     /**
      * 通过 MessagePort 发送请求。
      *
+     * 只接收可结构化克隆的请求信封；AbortSignal 不能跨 contextBridge 传递，
+     * 取消由渲染层监听本地 signal 后调用 {@link cancel}。
+     *
      * @typeParam T 期望的响应数据类型
      * @param envelope 请求信封
-     * @param options 可选的取消信号；中止后通知引擎停掉对应的在途处理
      * @returns 响应信封
      */
-    invoke: <T = unknown>(
-        envelope: RequestEnvelope,
-        options?: { signal?: AbortSignal },
-    ) => Promise<ResponseEnvelope<T>>
+    invoke: <T = unknown>(envelope: RequestEnvelope) => Promise<ResponseEnvelope<T>>
+    /**
+     * 取消进行中的请求；中止后通知引擎停掉对应的在途处理。
+     *
+     * @param id 请求信封 id
+     * @returns 无
+     */
+    cancel: (id: string) => void
     /**
      * 订阅引擎事件。
      *

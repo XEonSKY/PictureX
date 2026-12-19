@@ -1,11 +1,10 @@
 /**
  * 独立文件查看器的资产关联：把外部文件登记进全局相册、失败退避重试，
- * 以及基于关联身份的 AI 打标、收藏切换与移入回收站。
+ * 以及基于关联身份的收藏切换与移入回收站。
  */
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import type { ViewerMedia } from '../contracts'
 import { linkExternalFile } from '../util/api/albums'
-import { tagAlbumAssets } from '../util/api/ai'
 import { removeAsset, setAssetFavorite } from '../util/api/assets'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'
@@ -36,8 +35,6 @@ export function useLocalViewerLinked(options: LocalViewerLinkedOptions) {
     const linkedByPath = ref<Record<string, { albumId: string; seq: number }>>({})
     /** 当前关联资产是否已收藏。 */
     const favorite = ref(false)
-    /** AI 打标进行中。 */
-    const aiTagging = ref(false)
     /** 等待关联的文件路径。 */
     const pendingLinks = new Set<string>()
     /** 每条路径已经尝试过的关联次数，用于退避。 */
@@ -141,27 +138,6 @@ export function useLocalViewerLinked(options: LocalViewerLinkedOptions) {
         }
     }
 
-    /** 对当前关联资产执行 AI 打标。 */
-    async function runAiTag(): Promise<void> {
-        const linked = linkedAsset.value
-        if (!linked || options.isVideo.value || aiTagging.value) {
-            return
-        }
-        aiTagging.value = true
-        try {
-            const result = await tagAlbumAssets(linked.albumId, [linked.seq], 1)
-            options.showNotice(t('viewer.aiTagged', { count: result.tagged }))
-        } catch (caught) {
-            options.showNotice(
-                t('viewer.aiTagFailed', {
-                    reason: describeIpcError(caught, t('common.error')),
-                }),
-            )
-        } finally {
-            aiTagging.value = false
-        }
-    }
-
     /** 切换收藏状态。 */
     async function toggleFavorite(): Promise<void> {
         const linked = linkedAsset.value
@@ -210,10 +186,8 @@ export function useLocalViewerLinked(options: LocalViewerLinkedOptions) {
     return {
         linkedAsset,
         favorite,
-        aiTagging,
         linkMedia,
         retryPendingLinks,
-        runAiTag,
         toggleFavorite,
         removeLinked,
         resetFavorite,

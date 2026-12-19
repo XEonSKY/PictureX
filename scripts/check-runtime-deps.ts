@@ -19,14 +19,8 @@ const lock = JSON.parse(readFileSync(resolve(repoRoot, 'package-lock.json'), 'ut
     packages?: Record<string, { version?: unknown; dev?: unknown }>
 }
 
-/**
- * 已知且被容忍的预发布版本：onnxruntime-web 的 dev 构建与 node 端原生
- * 二进制（ORT dev 分支）配对发布，上游不提供对应 stable，进推理服务内部使用。
- */
-const toleratedPrereleases = new Set([
-    'node_modules/onnxruntime-web',
-    'node_modules/onnxruntime-web/node_modules/onnxruntime-common',
-])
+/** 已知且被容忍的预发布版本；当前没有。 */
+const toleratedPrereleases = new Set<string>()
 
 /**
  * 开发依赖允许预发布的显式名单（BLD-14）：

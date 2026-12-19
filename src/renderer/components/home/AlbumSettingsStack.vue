@@ -6,14 +6,12 @@ import { pixivAlbumPanels } from '../../pixiv/module'
 import SettingsCategoryNav from '../settings/SettingsCategoryNav.vue'
 import AlbumDangerSection from './AlbumDangerSection.vue'
 import AlbumIdentitySection from './AlbumIdentitySection.vue'
-import AlbumIndexSection from './AlbumIndexSection.vue'
 import AlbumOverviewSection from './AlbumOverviewSection.vue'
 import AlbumPipelineSection from './AlbumPipelineSection.vue'
 import AlbumSourceSection from './AlbumSourceSection.vue'
 
 /** 内置相册设置分区标识。 */
-type BuiltinAlbumSettingsCategory =
-    'overview' | 'identity' | 'source' | 'pipeline' | 'index' | 'danger'
+type BuiltinAlbumSettingsCategory = 'overview' | 'identity' | 'source' | 'pipeline' | 'danger'
 
 /** 内置分区顺序，同时决定左侧导航与窄屏页签的排列。 */
 const builtinCategories: readonly BuiltinAlbumSettingsCategory[] = [
@@ -21,7 +19,6 @@ const builtinCategories: readonly BuiltinAlbumSettingsCategory[] = [
     'identity',
     'source',
     'pipeline',
-    'index',
     'danger',
 ]
 
@@ -152,11 +149,6 @@ watch(category, () => {
                     />
                     <AlbumPipelineSection
                         v-else-if="category === 'pipeline'"
-                        :album="props.album"
-                        :ready="props.ready"
-                    />
-                    <AlbumIndexSection
-                        v-else-if="category === 'index'"
                         :album="props.album"
                         :ready="props.ready"
                     />

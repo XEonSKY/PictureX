@@ -57,7 +57,6 @@ describe('运行时数据目录旧版清理', () => {
             cache: 'cache',
             logs: 'logs',
             link: 'link',
-            models: 'models',
             albums: 'albums',
             exports: 'exports',
             pixiv: 'pixiv',

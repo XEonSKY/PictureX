@@ -10,19 +10,17 @@ import {
     retryTask,
     startAlbumAnalyze,
     purgeThumbnails,
-    startAlbumIndex,
     warmThumbnails,
 } from '../../util/engine'
 import { t } from '../../util/i18n'
 import SettingsSection from '../settings/SettingsSection.vue'
 import { describeIpcError } from '../../util/ipc-error'
-import { taskDeviceOf } from '../tasks/task-format'
 
-/** 入库后处理的四个阶段，按执行顺序排列。 */
-type PipelineStage = 'import' | 'analyze' | 'warm' | 'index'
+/** 入库后处理的三个阶段，按执行顺序排列。 */
+type PipelineStage = 'import' | 'analyze' | 'warm'
 
 /** 阶段顺序。 */
-const stages: readonly PipelineStage[] = ['import', 'analyze', 'warm', 'index']
+const stages: readonly PipelineStage[] = ['import', 'analyze', 'warm']
 
 /** 任务事件合并刷新的节流间隔，毫秒。 */
 const refreshThrottleMs = 200
@@ -46,7 +44,6 @@ const tasks = reactive<Record<PipelineStage, TaskSummary | null>>({
     import: null,
     analyze: null,
     warm: null,
-    index: null,
 })
 
 /** 是否正在读取任务列表。 */
@@ -210,26 +207,6 @@ function badgeToneFor(task: TaskSummary | null): string {
 }
 
 /**
- * 推理设备文案：payload.device → result.device → 「—」。
- *
- * @param task 任务
- * @returns 已本地化的设备说明值
- */
-function deviceTextOf(task: TaskSummary | null): string {
-    const device = taskDeviceOf(task?.payload) ?? taskDeviceOf(task?.result)
-    if (device === null) {
-        return '—'
-    }
-    if (device === 'dml') {
-        return t('album.pipeline.indexDeviceDml')
-    }
-    if (device === 'cpu') {
-        return t('album.pipeline.indexDeviceCpu')
-    }
-    return device
-}
-
-/**
  * 阶段名称。
  *
  * @param stage 阶段标识
@@ -300,10 +277,10 @@ function canRetry(stage: PipelineStage, task: TaskSummary | null): boolean {
 }
 
 /**
- * 判断某行是否允许「开始分析 / 生成缩略图 / 开始索引」这类新建任务的动作。
+ * 判断某行是否允许「开始分析 / 生成缩略图」这类新建任务的动作。
  *
- * 导入没有独立入口，只能由导入流程创建；分析、缩略图与索引在没有进行中的任务时
- * 都可以再跑一次——分析按相册待分析状态补齐，缩略图与索引则是整册重跑。
+ * 导入没有独立入口，只能由导入流程创建；分析与缩略图在没有进行中的任务时
+ * 都可以再跑一次——分析按相册待分析状态补齐，缩略图是整册重跑。
  *
  * @param stage 阶段标识
  * @param task 该阶段最新任务
@@ -498,7 +475,7 @@ async function runAction(
 }
 
 /**
- * 为一个阶段新建任务：分析按待分析状态补齐，缩略图走整册预热，索引走索引路由。
+ * 为一个阶段新建任务：分析按待分析状态补齐，缩略图走整册预热。
  *
  * @param stage 阶段标识
  * @returns 无
@@ -520,9 +497,6 @@ async function createTask(stage: PipelineStage): Promise<void> {
         } else if (stage === 'warm') {
             await warmThumbnails(props.album.id)
             notice.value = t('thumbnails.queued')
-        } else if (stage === 'index') {
-            await startAlbumIndex(props.album.id)
-            notice.value = t('album.pipeline.indexQueued')
         }
         await refresh()
     } catch (caught) {
@@ -585,13 +559,6 @@ onBeforeUnmount(() => {
                     :status="progressToneOf(tasks[stage])"
                     :show-info="false"
                 />
-                <p v-if="stage === 'index'" class="pipeline__device">
-                    {{
-                        t('album.pipeline.indexDevice', {
-                            device: deviceTextOf(tasks[stage]),
-                        })
-                    }}
-                </p>
                 <p class="pipeline__hint">{{ stageHintOf(stage) }}</p>
                 <p v-if="stage === 'warm' && canRebuild(tasks[stage])" class="pipeline__hint">
                     {{ t('thumbnails.rebuildHint') }}
@@ -655,9 +622,7 @@ onBeforeUnmount(() => {
                         {{
                             stage === 'analyze'
                                 ? analyzeActionOf(tasks[stage])
-                                : stage === 'warm'
-                                  ? t('album.pipeline.warm')
-                                  : t('album.pipeline.startIndex')
+                                : t('album.pipeline.warm')
                         }}
                     </PxButton>
                 </div>

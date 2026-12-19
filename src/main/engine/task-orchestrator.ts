@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path'
-import { AppError, type TaskSummary } from '../../renderer/contracts'
+import type { TaskSummary } from '../../renderer/contracts'
 import type { EngineLogger } from './engine'
 import { getOrCreateMachineId } from './data/id'
 import { collectImportedSeqs, runImport } from './data/import'
@@ -12,14 +12,7 @@ import {
     openAlbumPackage,
     writeAlbumSyncMeta,
 } from './data/album'
-import { probeInference, resolveInferenceTarget, toRuntimeDevice } from './ai'
-import { indexAlbumAssets } from './ai/indexing'
-import { EMBEDDING_DIM, EMBEDDING_MODEL_ID, EMBEDDING_QUANT } from './ai/embedding'
-import { exportVectorCache } from './vector-cache'
-import { downloadModelEntry } from './ai/models/service'
 import { warmAlbumThumbnails } from './data/media/thumbs/warm'
-import { describeFetchError } from './data/net/errors'
-import { albumDataDirOf } from './helpers'
 import type { ConfigStore } from './service'
 import type { AppDatabase } from './data/database'
 import type { ThumbTier } from './asset-rows'
@@ -42,14 +35,13 @@ export interface TaskOrchestratorDeps {
 }
 
 /**
- * 任务编排结果：导入、分析、索引、预热与模型下载的执行入口。
+ * 任务编排结果：导入、分析、预热与后台收敛的执行入口。
  *
  * 每个入口只负责启动后台执行并通过 `taskCenter` 汇报进度与终态；
  * 路由与生命周期回调持有这些函数，不感知内部实现。
  */
 export interface TaskOrchestrator {
     refreshAlbumCounts(albumId: string, albumRoot: string): void
-    resolveRuntimeDeviceName(): Promise<string | null>
     launchAnalysis(task: TaskSummary): void
     launchImport(
         taskId: string,
@@ -61,10 +53,7 @@ export interface TaskOrchestrator {
             autoTagIds?: readonly string[]
         },
     ): void
-    countPendingVectors(albumId: string): number
-    launchIndex(taskId: string, albumId: string): void
     launchWarm(taskId: string, albumId: string, size: ThumbTier, seqs?: number[]): void
-    launchModelDownload(taskId: string, modelId: string, fileId?: string): void
     /** 等待在途流水线收敛后再关库（ENG-01）；超时则放行退出。 */
     drainInFlight(timeoutMs: number): Promise<void>
 }
@@ -163,28 +152,6 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
         database
             .prepare('UPDATE albums SET last_synced_at = ? WHERE id = ?')
             .run(Date.now(), albumId)
-    }
-
-    /**
-     * 解析当前生效的运行时推理设备名。
-     *
-     * 与索引实现使用同一套解析：硬件探测结果在进程内缓存，因此重复调用不会反复执行
-     * 系统命令。解析失败返回 null，调用方据此省略任务负载里的 device 字段。
-     *
-     * @returns 运行时设备名；探测或配置读取失败时返回 null
-     */
-    async function resolveRuntimeDeviceName(): Promise<string | null> {
-        try {
-            const probe = await probeInference()
-            const target = resolveInferenceTarget(
-                probe,
-                settingsStore.get('indexing.engine'),
-                settingsStore.get('indexing.device'),
-            )
-            return toRuntimeDevice(target.engine, target.device).device
-        } catch {
-            return null
-        }
     }
 
     /**
@@ -474,19 +441,9 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                         failed: progress.failed,
                         remaining: countPendingAnalysis(database, albumId),
                     })
-                    if (
-                        summary.importedSeqs.length === 0 ||
-                        !settingsStore.get('indexing.autoIndex')
-                    ) {
+                    if (summary.importedSeqs.length === 0) {
                         return
                     }
-                    const device = await resolveRuntimeDeviceName()
-                    const indexTask = taskCenter.create({
-                        type: 'index',
-                        albumId,
-                        payload: { sourceTaskId: summary.taskId, ...(device ? { device } : {}) },
-                    })
-                    launchIndex(indexTask.id, albumId)
                 })
                 .catch(async (error: unknown) => {
                     if (isClosing()) {
@@ -498,169 +455,6 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                         taskCenter.cancel(analyzeTaskId)
                     }
                 }),
-        )
-    }
-
-    /**
-     * 统计相册内缺少当前模型向量的资产数。
-     *
-     * @param albumId 相册 ID
-     * @returns 待索引数量
-     */
-    function countPendingVectors(albumId: string): number {
-        const row = database
-            .prepare(
-                `SELECT COUNT(*) AS total FROM assets a
-                 WHERE a.album_id = ? AND a.deleted_at IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM asset_vectors v
-                       WHERE v.album_id = a.album_id AND v.asset_seq = a.seq AND v.model_id = ?
-                   )`,
-            )
-            .get(albumId, EMBEDDING_MODEL_ID) as { total: number } | undefined
-        return row?.total ?? 0
-    }
-
-    /**
-     * 后台建立相册索引：分批写入标签与向量，按资产逐条上报进度，可暂停与取消。
-     *
-     * 任务结果记录实际推理设备；推理回落到 CPU 时额外记一条告警，便于排查
-     * 「索引没有调用 GPU」。
-     *
-     * @param taskId 任务 ID
-     * @param albumId 相册 ID
-     * @returns 无
-     */
-    function launchIndex(taskId: string, albumId: string): void {
-        const total = countPendingVectors(albumId)
-        taskCenter.start(taskId)
-        const signal = taskCenter.signal(taskId)
-        const mode = settingsStore.get('indexing.taggingMode')
-        taskCenter.progress(taskId, 0, total)
-        track(
-            (async () => {
-                let indexedTotal = 0
-                let processedBase = 0
-                let taggedAny = false
-                let device = 'cpu'
-                let inferred = false
-                /** GPU 推理失败后改为 CPU 重试；只回退一次，避免反复失败空转。 */
-                let deviceOverride: 'cpu' | undefined
-                try {
-                    while (!signal.aborted) {
-                        await taskCenter.waitIfPaused(taskId, signal)
-                        const pending = countPendingVectors(albumId)
-                        if (pending === 0) {
-                            break
-                        }
-                        let callDone = 0
-                        try {
-                            const result = await indexAlbumAssets({
-                                database,
-                                dataDir: dataDir,
-                                albumId,
-                                limit: 50,
-                                mode,
-                                onlyMissingVectors: true,
-                                device: deviceOverride,
-                                deferTagSync: true,
-                                signal,
-                                onProgress: (done) => {
-                                    callDone = done
-                                    const completed = processedBase + done
-                                    taskCenter.progress(
-                                        taskId,
-                                        completed,
-                                        Math.max(total, completed),
-                                    )
-                                },
-                            })
-                            device = result.device
-                            inferred = true
-                            processedBase += callDone
-                            indexedTotal += result.indexed
-                            if (result.tagged > 0) {
-                                taggedAny = true
-                            }
-                            if (result.stopped || signal.aborted) {
-                                break
-                            }
-                            if (result.indexed === 0 && result.tagged === 0) {
-                                break
-                            }
-                        } catch (error) {
-                            if (signal.aborted) {
-                                taskCenter.cancel(taskId)
-                                return
-                            }
-                            const message = error instanceof Error ? error.message : String(error)
-                            if (error instanceof AppError && error.code === 'CONFLICT') {
-                                logger.error('AI indexing failed: model missing', message)
-                                taskCenter.fail(taskId, 'INDEX_MODEL_MISSING')
-                                return
-                            }
-                            // 其余异常先按设备问题处理：降级 CPU 重跑一轮，避免一次失败就整单中止。
-                            if (deviceOverride === undefined) {
-                                deviceOverride = 'cpu'
-                                logger.warn('AI indexing batch failed; retrying on CPU', message)
-                                continue
-                            }
-                            logger.error('AI indexing failed', message)
-                            taskCenter.fail(taskId, 'INDEX_FAILED')
-                            return
-                        }
-                    }
-                    // 整轮只需一次相册标签索引同步；取消时也补一次，保留已成功打标的资产。
-                    if (taggedAny) {
-                        syncAlbumTags(database, albumId)
-                    }
-                    if (signal.aborted) {
-                        taskCenter.cancel(taskId)
-                    } else {
-                        if (inferred && device === 'cpu') {
-                            logger.warn(
-                                'AI indexing not using GPU; inference fell back to CPU',
-                                device,
-                            )
-                        }
-                        taskCenter.complete(taskId, {
-                            indexed: indexedTotal,
-                            device,
-                            gpu: device !== 'cpu',
-                        })
-                        if (settingsStore.get('indexing.vectorCacheExport')) {
-                            const albumDataDir = albumDataDirOf(database, albumId)
-                            if (albumDataDir) {
-                                try {
-                                    await exportVectorCache({
-                                        database,
-                                        dataDir: albumDataDir,
-                                        albumId,
-                                        modelId: EMBEDDING_MODEL_ID,
-                                        dim: EMBEDDING_DIM,
-                                        quant: EMBEDDING_QUANT,
-                                    })
-                                } catch (error) {
-                                    logger.warn(
-                                        '向量索引缓存导出失败',
-                                        error instanceof Error ? error.message : error,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } catch (error) {
-                    if (signal.aborted) {
-                        taskCenter.cancel(taskId)
-                    } else {
-                        logger.error(
-                            'AI 索引失败',
-                            error instanceof Error ? error.message : String(error),
-                        )
-                        taskCenter.fail(taskId, 'INDEX_FAILED')
-                    }
-                }
-            })(),
         )
     }
 
@@ -738,50 +532,11 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
         )
     }
 
-    /**
-     * 后台下载模型文件。
-     *
-     * @param taskId 任务 ID
-     * @param modelId 模型 ID
-     * @param fileId 文件 ID
-     * @returns 无
-     */
-    function launchModelDownload(taskId: string, modelId: string, fileId?: string): void {
-        taskCenter.start(taskId)
-        const signal = taskCenter.signal(taskId)
-        void downloadModelEntry(dataDir, modelId, {
-            fileId,
-            signal,
-            logger,
-            onProgress: (progress) => {
-                taskCenter.progress(taskId, progress.received, progress.total)
-            },
-        })
-            .then((list) => {
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                taskCenter.complete(taskId, { models: list.items.length })
-            })
-            .catch((error: unknown) => {
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                logger.error('Model download failed', describeFetchError(error))
-                taskCenter.fail(taskId, 'MODEL_DOWNLOAD_FAILED')
-            })
-    }
     return {
         refreshAlbumCounts,
-        resolveRuntimeDeviceName,
         launchAnalysis,
         launchImport,
-        countPendingVectors,
-        launchIndex,
         launchWarm,
-        launchModelDownload,
         drainInFlight,
     }
 }

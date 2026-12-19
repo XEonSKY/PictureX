@@ -27,7 +27,7 @@ async function createTempEngine(): Promise<Engine> {
         JSON.stringify({
             version: configVersion,
             dataDir: null,
-            settings: { ...defaultSettings, hfMirrorMode: 'official' },
+            settings: { ...defaultSettings },
         }),
     )
     engine = await createEngine({

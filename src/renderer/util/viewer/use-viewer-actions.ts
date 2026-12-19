@@ -1,11 +1,9 @@
 /**
- * 查看器浮层交互：提示条、右键菜单、跳序号弹窗、复制图片、AI 打标、恢复与空白点击关闭。
+ * 查看器浮层交互：提示条、右键菜单、跳序号弹窗、复制图片、恢复与空白点击关闭。
  */
 import { computed, ref, type Ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
-import { tagAlbumAssets } from '../api/ai'
 import { t } from '../i18n'
-import { describeIpcError } from '../ipc-error'
 
 /** 剪贴板与打标提示的展示时长。 */
 const noticeDurationMs = 2200
@@ -30,7 +28,6 @@ export interface ViewerActionsOptions {
     readonly panels: {
         readonly infoOpen: Ref<boolean>
         readonly tagOpen: Ref<boolean>
-        readonly similarOpen: Ref<boolean>
         readonly toggleInfo: (page: string | null) => void
     }
     /** 复制图片到剪贴板。 */
@@ -47,14 +44,12 @@ export interface ViewerActionsOptions {
     readonly onFavorite: (asset: AssetSummary) => void
     /** 移入回收站。 */
     readonly onRemove: (asset: AssetSummary) => void
-    /** 标签已变化。 */
-    readonly onTagsChanged: () => void
 }
 
 /** 创建查看器浮层交互组合式。 */
 export function useViewerActions(options: ViewerActionsOptions) {
     const { current, panels } = options
-    /** 剪贴板/打标的一次性提示。 */
+    /** 剪贴板等动作的一次性提示。 */
     const notice = ref<{ text: string; ok: boolean } | null>(null)
     let noticeTimer: ReturnType<typeof setTimeout> | null = null
     /** 右键菜单状态；打开时屏蔽舞台上的边缘翻页。 */
@@ -62,8 +57,6 @@ export function useViewerActions(options: ViewerActionsOptions) {
     /** 跳序号弹窗。 */
     const jumpOpen = ref(false)
     const jumpValue = ref('')
-    /** AI 打标进行中。 */
-    const aiTagging = ref(false)
 
     /** 展示一条短暂的状态提示。 */
     function showNotice(text: string, ok: boolean): void {
@@ -117,10 +110,6 @@ export function useViewerActions(options: ViewerActionsOptions) {
             label: asset.favorite ? t('menu.unfavorite') : t('menu.favorite'),
         })
         items.push({ key: 'tags', label: t('tags.panel') })
-        // 相似检索基于图片向量索引，视频没有可检索的向量，不提供入口。
-        if (asset.kind !== 'video') {
-            items.push({ key: 'similar', label: t('similar.action') })
-        }
         // 资产匹配的模块扩展页统一放进详情抽屉的滑块里，菜单直接打开对应页。
         for (const panel of options.matchedPanels()) {
             items.push({ key: 'panel:' + panel.key, label: t(panel.labelKey) })
@@ -129,32 +118,6 @@ export function useViewerActions(options: ViewerActionsOptions) {
         items.push({ key: 'delete', label: t('menu.delete'), danger: true })
         return items
     })
-
-    /** 对当前资产执行 AI 打标。 */
-    async function runAiTag(): Promise<void> {
-        if (options.trash()) {
-            return
-        }
-        const asset = current()
-        if (!asset || asset.kind === 'video' || aiTagging.value) {
-            return
-        }
-        aiTagging.value = true
-        try {
-            const result = await tagAlbumAssets(asset.albumId, [asset.seq], 1)
-            showNotice(t('viewer.aiTagged', { count: result.tagged ?? 0 }), true)
-            options.onTagsChanged()
-        } catch (caught) {
-            showNotice(
-                t('viewer.aiTagFailed', {
-                    reason: describeIpcError(caught, t('common.error')),
-                }),
-                false,
-            )
-        } finally {
-            aiTagging.value = false
-        }
-    }
 
     /** 把当前图片复制到系统剪贴板。 */
     async function copyImage(): Promise<void> {
@@ -210,11 +173,6 @@ export function useViewerActions(options: ViewerActionsOptions) {
         } else if (key === 'tags') {
             panels.tagOpen.value = true
             panels.infoOpen.value = false
-            panels.similarOpen.value = false
-        } else if (key === 'similar') {
-            panels.similarOpen.value = true
-            panels.infoOpen.value = false
-            panels.tagOpen.value = false
         } else if (key.startsWith('panel:')) {
             panels.toggleInfo(key.slice('panel:'.length))
         } else if (key === 'info') {
@@ -261,8 +219,6 @@ export function useViewerActions(options: ViewerActionsOptions) {
         jumpValue,
         openJump,
         confirmJump,
-        aiTagging,
-        runAiTag,
         copyImage,
         onContextMenu,
         onMenuSelect,

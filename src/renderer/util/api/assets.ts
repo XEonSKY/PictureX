@@ -5,7 +5,6 @@ import type {
     AssetPage,
     AssetSummary,
     ExportAssetsResult,
-    SimilarAssets,
     TagList,
     VideoPlayback,
     VideoSprite,
@@ -21,7 +20,6 @@ import {
     deleteAssetRoute,
     exportAssetsRoute,
     favoriteAssetRoute,
-    findSimilarAssetsRoute,
     getAssetInfoRoute,
     getAssetSpriteRoute,
     getAssetTagsRoute,
@@ -49,7 +47,7 @@ export const assetPageSize = '200'
 /**
  * 读取资产分页。
  * @param albumId 相册 ID
- * @param options 游标、过滤与语义检索开关
+ * @param options 游标与过滤条件
  * @returns 资产分页
  */
 export function listAssets(
@@ -62,8 +60,6 @@ export function listAssets(
         /** 多标签筛选：同时命中全部标签（AND） */
         tagIds?: string[]
         search?: string
-        /** 开启后 search 作为自然语言查询，由引擎做语义检索 */
-        semantic?: boolean
         sort?: 'takenAt' | 'addedAt' | 'seq'
         direction?: 'asc' | 'desc'
         /** 随机访问起点：跳过前 N 条，用于滚动条直接跳到目标区域 */
@@ -82,7 +78,6 @@ export function listAssets(
         tagId: options.tagId,
         tagIds: options.tagIds,
         search: options.search,
-        semantic: options.semantic === true ? 'true' : undefined,
         sort: options.sort,
         direction: options.direction,
         offset: options.offset,
@@ -90,32 +85,6 @@ export function listAssets(
     return requestData<AssetPage>(createRequest('GET', path, { query }), {
         signal: options.signal,
     })
-}
-
-/**
- * 以某张资产的向量为查询检索相册内相似图片。
- *
- * 只在该资产已建立 AI 索引时可用；未索引时引擎返回空结果。
- *
- * @param albumId 相册 ID
- * @param seq 查询资产序号
- * @param limit 返回条数上限
- * @returns 相似资产与相似度分数
- */
-export function findSimilarAssets(
-    albumId: string,
-    seq: number,
-    limit = 24,
-): Promise<SimilarAssets> {
-    return requestData<SimilarAssets>(
-        createRequest(
-            'GET',
-            buildPath(findSimilarAssetsRoute, { albumId: albumId, seq: String(seq) }),
-            {
-                query: { limit: String(limit) },
-            },
-        ),
-    )
 }
 
 /**

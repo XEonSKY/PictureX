@@ -1,31 +1,27 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { PxIcon, PxIconButton, PxInput, PxSpin, PxSwitch, PxTooltip } from '../../design-system'
+import { PxIcon, PxIconButton, PxInput, PxSpin } from '../../design-system'
 import { t } from '../../util/i18n'
 
-/** 组件属性：受控关键词与语义开关。 */
+/** 组件属性：受控关键词。 */
 const props = withDefaults(
     defineProps<{
         /** 当前搜索关键词。 */
         modelValue?: string
-        /** 是否按语义检索。 */
-        semantic?: boolean
-        /** 是否禁用输入与开关。 */
+        /** 是否禁用输入。 */
         disabled?: boolean
         /** 检索请求是否进行中。 */
         loading?: boolean
     }>(),
-    { modelValue: '', semantic: false, disabled: false, loading: false },
+    { modelValue: '', disabled: false, loading: false },
 )
 
-/** 组件事件：同步输入、语义开关与防抖后的检索请求。 */
+/** 组件事件：同步输入与防抖后的检索请求。 */
 const emit = defineEmits<{
     /** 同步输入框文本。 */
     'update:modelValue': [value: string]
-    /** 同步语义开关。 */
-    'update:semantic': [value: boolean]
     /** 关键词防抖结束后请求检索。 */
-    submit: [query: { search: string; semantic: boolean }]
+    submit: [query: { search: string }]
 }>()
 
 /** 搜索输入防抖时长，单位毫秒。 */
@@ -35,16 +31,6 @@ const inputRef = ref<InstanceType<typeof PxInput> | null>(null)
 const text = ref(props.modelValue)
 /** 待触发的防抖定时器。 */
 let timer: number | undefined
-
-/** 语义开关双向绑定，切换后立即发起检索。 */
-const semanticModel = computed({
-    get: () => props.semantic,
-    set: (value: boolean) => {
-        emit('update:semantic', value)
-        // 父组件的 props 尚未回流，直接用新值发起检索
-        flush(value)
-    },
-})
 
 /** 关键词是否非空，用于显示清除按钮。 */
 const hasText = computed(() => text.value.length > 0)
@@ -66,9 +52,9 @@ function clearTimer(): void {
  *
  * @returns 无
  */
-function flush(semantic: boolean = props.semantic): void {
+function flush(): void {
     clearTimer()
-    emit('submit', { search: text.value.trim(), semantic })
+    emit('submit', { search: text.value.trim() })
 }
 
 /**
@@ -156,12 +142,6 @@ onBeforeUnmount(() => {
             </PxIconButton>
         </div>
         <PxSpin v-if="loading" class="search-bar__spinner" size="small" />
-        <PxTooltip :title="t('search.semanticHint')">
-            <label class="search-bar__semantic">
-                <PxSwitch v-model="semanticModel" :disabled="disabled" />
-                <span class="search-bar__label">{{ t('search.semantic') }}</span>
-            </label>
-        </PxTooltip>
     </div>
 </template>
 
@@ -198,20 +178,6 @@ onBeforeUnmount(() => {
 
 .search-bar__spinner {
     flex: 0 0 auto;
-}
-
-.search-bar__semantic {
-    display: flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: var(--px-space-8);
-    cursor: default;
-}
-
-.search-bar__label {
-    color: var(--px-color-text-2);
-    font-size: var(--px-font-size-12);
-    white-space: nowrap;
 }
 
 @media (max-width: 599px) {

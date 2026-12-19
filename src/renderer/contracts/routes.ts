@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import {
-    aiDeviceSchema,
     albumCoverBodySchema,
     albumIdSchema,
     albumListQuerySchema,
@@ -16,8 +15,6 @@ import {
     assetSummarySchema,
     batchAssetsBodySchema,
     batchAssetsResultSchema,
-    benchmarkInferenceBodySchema,
-    benchmarkInferenceResultSchema,
     cleanupGroupBodySchema,
     cleanupGroupResultSchema,
     clearCacheBodySchema,
@@ -49,9 +46,6 @@ import {
     markMessagesReadBodySchema,
     markMessagesReadResultSchema,
     mergeTagBodySchema,
-    modelFileParamsSchema,
-    modelListSchema,
-    modelSourceTestSchema,
     pageQuerySchema,
     probeAlbumFolderBodySchema,
     probeAlbumFolderSchema,
@@ -126,7 +120,6 @@ import {
     setAssetTagsBodySchema,
     setPixivWorkTagsBodySchema,
     settingsSchema,
-    similarAssetsSchema,
     sortDirectionSchema,
     startAlbumAnalyzeSchema,
     importPreviewBodySchema,
@@ -141,8 +134,6 @@ import {
     systemMessagePageSchema,
     systemMessageSchema,
     systemMessagesQuerySchema,
-    tagAssetsBodySchema,
-    tagAssetsResultSchema,
     tagListSchema,
     tagPageSchema,
     tagQuerySchema,
@@ -155,7 +146,6 @@ import {
     ugoiraResultSchema,
     updateAlbumBodySchema,
     updateTagBodySchema,
-    vectorIndexStatusSchema,
     verifyLinkedAlbumSchema,
     videoPlaybackSchema,
     videoSpriteSchema,
@@ -242,8 +232,6 @@ export const listAssetsRoute = defineRoute({
         trash: z.enum(['true', 'false']).optional(),
         favorite: z.enum(['true', 'false']).optional(),
         search: z.string().trim().max(200).optional(),
-        /** 开启后按语义检索，search 作为自然语言查询 */
-        semantic: z.enum(['true', 'false']).optional(),
         /** 随机访问起点：按当前排序跳过前 N 条，用于虚拟滚动直接定位到目标区域 */
         offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
     }),
@@ -423,15 +411,6 @@ export const getAssetSpriteRoute = defineTimedRoute({
     timeout: 'long',
 })
 
-/** 相似图片检索路由：以某张资产的向量为查询，返回相册内最相似的资产。 */
-export const findSimilarAssetsRoute = defineRoute({
-    method: 'GET',
-    path: '/albums/:albumId/assets/:seq/similar',
-    params: assetParamsSchema,
-    query: z.object({ limit: z.coerce.number().int().min(1).max(60).optional() }),
-    response: similarAssetsSchema,
-})
-
 /** 资产详情路由。 */
 export const getAssetInfoRoute = defineRoute({
     method: 'GET',
@@ -603,94 +582,12 @@ export const statPathRoute = defineRoute({
     response: fsStatSchema,
 })
 
-/** AI 设备路由。 */
-export const getAiDeviceRoute = defineRoute({
-    method: 'GET',
-    path: '/ai/device',
-    response: aiDeviceSchema,
-})
-
-/** 推理测速路由。 */
-export const benchmarkInferenceRoute = defineTimedRoute({
-    method: 'POST',
-    path: '/ai/benchmark',
-    body: benchmarkInferenceBodySchema,
-    response: benchmarkInferenceResultSchema,
-    timeout: 'long',
-})
-
-/** AI 打标路由。 */
-export const tagAssetsRoute = defineTimedRoute({
-    method: 'POST',
-    path: '/albums/:albumId/ai/tag',
-    params: albumParamsSchema,
-    body: tagAssetsBodySchema,
-    response: tagAssetsResultSchema,
-    timeout: 'long',
-})
-
-/** 向量索引状态路由。 */
-export const getVectorIndexStatusRoute = defineRoute({
-    method: 'GET',
-    path: '/albums/:albumId/vector-index',
-    params: albumParamsSchema,
-    response: vectorIndexStatusSchema,
-})
-
-/** 导出向量索引缓存到相册根。 */
-export const exportVectorCacheRoute = defineTimedRoute({
-    method: 'POST',
-    path: '/albums/:albumId/vector-index/export',
-    params: albumParamsSchema,
-    response: vectorIndexStatusSchema,
-    timeout: 'long',
-})
-
-/** 启动相册 AI 索引任务路由：同一相册已有排队或运行中的索引任务时返回既有任务。 */
-export const startAlbumIndexRoute = defineRoute({
-    method: 'POST',
-    path: '/albums/:albumId/index',
-    params: albumParamsSchema,
-    response: startLongTaskSchema,
-})
-
 /** 启动相册分析任务路由：按相册待分析状态补齐缩略图、pHash 与 LQIP。 */
 export const startAlbumAnalyzeRoute = defineRoute({
     method: 'POST',
     path: '/albums/:albumId/analyze',
     params: albumParamsSchema,
     response: startAlbumAnalyzeSchema,
-})
-
-/** 下载源测试路由：探测官方与镜像的连通性，不做任何自动切换。 */
-export const testModelSourceRoute = defineRoute({
-    method: 'POST',
-    path: '/models/source-test',
-    response: modelSourceTestSchema,
-})
-
-/** 模型文件下载路由。 */
-export const downloadModelRoute = defineRoute({
-    method: 'POST',
-    path: '/models/:modelId/files/:fileId/download',
-    params: modelFileParamsSchema,
-    response: startLongTaskSchema,
-})
-
-/** 整模型下载路由（下载全部缺失文件）。 */
-export const downloadWholeModelRoute = defineRoute({
-    method: 'POST',
-    path: '/models/:modelId/download',
-    params: z.object({ modelId: z.string().min(1) }),
-    response: startLongTaskSchema,
-})
-
-/** 模型删除路由。 */
-export const deleteModelRoute = defineRoute({
-    method: 'DELETE',
-    path: '/models/:modelId',
-    params: z.object({ modelId: z.string().min(1) }),
-    response: modelListSchema,
 })
 
 /** 缩略图预热路由。 */
@@ -1446,13 +1343,6 @@ export const deleteAlbumTagRoute = defineRoute({
         removed: z.number().int().nonnegative(),
         deleted: z.boolean(),
     }),
-})
-
-/** 模型列表路由。 */
-export const listModelsRoute = defineRoute({
-    method: 'GET',
-    path: '/models',
-    response: modelListSchema,
 })
 
 /** Pixiv 状态路由。 */

@@ -221,9 +221,7 @@ export function readStartupSettings(): StartupSettings {
             proxyPort: store.get('network.proxyPort'),
             proxyScope: store.get('network.proxyScope'),
             proxyModules: {
-                models: modules.models !== false,
                 pixiv: modules.pixiv !== false,
-                ai: modules.ai !== false,
                 updates: modules.updates !== false,
             },
         },

@@ -117,9 +117,7 @@ export interface NetworkSettings {
     readonly proxyScope: 'all' | 'modules'
     /** 按模块启用代理 */
     readonly proxyModules: {
-        readonly models: boolean
         readonly pixiv: boolean
-        readonly ai: boolean
         readonly updates: boolean
     }
 }

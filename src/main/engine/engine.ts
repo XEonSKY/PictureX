@@ -62,7 +62,6 @@ import {
 } from './data/tags'
 import { getSettingsStore } from './data/settings'
 import { configureNetwork } from './data/net/proxy'
-import { configureMirror } from './data/net/mirror'
 import { describeFetchError } from './data/net/errors'
 import { registerSystemRoutes } from './route/system.route'
 import { registerAlbumRoutes } from './route/albums.route'
@@ -71,12 +70,11 @@ import { registerGroupRoutes } from './route/groups.route'
 import { registerExportRoutes } from './route/exports.route'
 import { registerImportRoutes } from './route/imports.route'
 import { registerTaskRoutes } from './route/tasks.route'
-import { registerAiRoutes } from './route/ai.route'
+import { registerMediaRoutes } from './route/media.route'
 import { registerTagRoutes } from './route/tags.route'
 import { registerSettingsRoutes } from './route/settings.route'
 import { createTaskOrchestrator } from './task-orchestrator'
 import { albumCountColumns, createEngineReader, type AlbumSummaryView } from './engine-read'
-import { configureInferenceLogging } from './ai/device'
 import { resolveAssetFile, toGroupSummary } from './engine-media'
 import {
     albumRootPathOf,
@@ -187,9 +185,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             retentionDays: settingsStore.get('system.logRetentionDays'),
         })
     // 引擎内其它模块（如显卡探测）不再直接写控制台，统一走日志。
-    configureInferenceLogging((message) => logger.warn(message))
     configureNetwork(initialSettings)
-    configureMirror(initialSettings)
     // 宿主不承载业务：只提供上下文、配置、日志与模块注册表，具体能力由模块装载。
     // 统一日志出口：core / runtime 的默认 console 适配器由宿主接管，落盘与脱敏都走同一实现。
     setCoreLogger(logger)
@@ -411,30 +407,22 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             })
         },
     })
-    // 任务编排抽成独立工厂：导入/分析/索引/预热/模型下载只依赖显式注入的资源，
+    // 任务编排抽成独立工厂：导入/分析/预热只依赖显式注入的资源，
     // 引擎主体不再用巨型闭包承载后台流水线。
     // oxlint-disable typescript/unbound-method -- 任务编排工厂返回的是闭包（不依赖 this），解绑安全
-    const {
-        refreshAlbumCounts,
-        resolveRuntimeDeviceName,
-        launchAnalysis,
-        launchImport,
-        launchIndex,
-        launchWarm,
-        launchModelDownload,
-        drainInFlight,
-    } = createTaskOrchestrator({
-        // oxlint-enable typescript/unbound-method
-        database,
-        taskCenter,
-        logger,
-        settingsStore,
-        dataDir: options.dataDir,
-        mediaCacheRoot,
-        analyzePool,
-        hashPool,
-        isClosing: () => closing,
-    })
+    const { refreshAlbumCounts, launchAnalysis, launchImport, launchWarm, drainInFlight } =
+        createTaskOrchestrator({
+            // oxlint-enable typescript/unbound-method
+            database,
+            taskCenter,
+            logger,
+            settingsStore,
+            dataDir: options.dataDir,
+            mediaCacheRoot,
+            analyzePool,
+            hashPool,
+            isClosing: () => closing,
+        })
 
     /**
      * 相册删除的显式监听者（如 Pixiv 自有表清理）；载荷只传相册 ID。
@@ -840,7 +828,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         'pixiv-restore': 'message.task.type.pixivRestore',
         'pixiv-library-sync': 'message.task.type.pixivLibrarySync',
         'pixiv-fill': 'message.task.type.pixivFill',
-        'model-download': 'message.task.type.modelDownload',
     }
 
     /** 任务终态对应的文案键；未知状态按原样展示。 */
@@ -1047,26 +1034,10 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             launchWarm(task.id, task.albumId, size, seqs)
             return taskCenter.get(task.id) ?? task
         }
-        if (task.type === 'model-download') {
-            const payload = task.payload as { modelId?: unknown; fileId?: unknown } | null
-            if (typeof payload?.modelId !== 'string') {
-                throw new AppError('CONFLICT', '模型任务缺少模型信息')
-            }
-            const fileId = typeof payload.fileId === 'string' ? payload.fileId : undefined
-            launchModelDownload(task.id, payload.modelId, fileId)
-            return taskCenter.get(task.id) ?? task
-        }
         // 外部模块可自行登记任务重启逻辑；引擎不认识具体任务类型。
         const externalLauncher = taskLaunchers.get(task.type)
         if (externalLauncher) {
             externalLauncher(task)
-            return taskCenter.get(task.id) ?? task
-        }
-        if (task.type === 'index') {
-            if (!task.albumId) {
-                throw new AppError('CONFLICT', '索引任务缺少相册')
-            }
-            launchIndex(task.id, task.albumId)
             return taskCenter.get(task.id) ?? task
         }
         throw new AppError('CONFLICT', '该任务不支持重新开始')
@@ -1220,6 +1191,14 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         decodeAlbumCursor,
         escapeLike,
     })
+    registerMediaRoutes(router, {
+        options,
+        database,
+        taskCenter,
+        launchAnalysis,
+        launchWarm,
+    })
+
     registerAssetRoutes(router, {
         database,
         mediaSecret,
@@ -1265,16 +1244,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     registerTaskRoutes(router, {
         taskCenter,
         launchExistingTask,
-    })
-    registerAiRoutes(router, {
-        options,
-        database,
-        taskCenter,
-        resolveRuntimeDeviceName,
-        launchIndex,
-        launchAnalysis,
-        launchModelDownload,
-        launchWarm,
     })
     registerTagRoutes(router, {
         database,

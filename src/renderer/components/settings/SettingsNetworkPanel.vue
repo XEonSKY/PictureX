@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import type { Settings } from '../../contracts'
-import { PxCheckbox, PxIcon, PxIconButton, PxSelect } from '../../design-system'
-import { createRequest, requestData } from '../../util/api/core'
+import { PxCheckbox, PxSelect } from '../../design-system'
 import { t } from '../../util/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
@@ -19,12 +18,6 @@ const emit = defineEmits<{
     /** 回传设置字段补丁。 */
     change: [patch: Partial<Settings>]
 }>()
-
-/** HuggingFace 下载源下拉选项：只有官方与镜像两档。 */
-const mirrorOptions = computed(() => [
-    { label: t('settings.network.mirror.mirror'), value: 'mirror' },
-    { label: t('settings.network.mirror.official'), value: 'official' },
-])
 
 /** 代理模式下拉选项。 */
 const proxyModeOptions = computed(() => [
@@ -72,42 +65,6 @@ const proxyPort = computed({
         }
     },
 })
-
-/** 两个下载源的探测结果与当前生效地址。 */
-interface SourceTestResult {
-    /** 官方源 */
-    official: { reachable: boolean; latencyMs: number; reason: string }
-    /** 镜像源 */
-    mirror: { reachable: boolean; latencyMs: number; reason: string }
-    /** 当前设置实际使用的基地址 */
-    current: string
-}
-
-/** 正在探测下载源。 */
-const sourceTesting = ref<boolean>(false)
-/** 最近一次探测结果。 */
-const sourceResult = ref<SourceTestResult | null>(null)
-
-/**
- * 探测官方与镜像的连通性，只做诊断，不修改任何设置。
- *
- * @returns 无
- */
-async function testSource(): Promise<void> {
-    if (sourceTesting.value) {
-        return
-    }
-    sourceTesting.value = true
-    try {
-        sourceResult.value = await requestData<SourceTestResult>(
-            createRequest('POST', '/models/source-test'),
-        )
-    } catch {
-        sourceResult.value = null
-    } finally {
-        sourceTesting.value = false
-    }
-}
 
 /** 代理地址三段控件的禁用原因：只有全局代理才需要填协议/地址/端口。 */
 const proxyAddressDisabledReason = computed<string>(() => {
@@ -159,18 +116,6 @@ function moduleDisabledReasonOf(key: keyof Settings['proxyModules']): string {
 const pixivModuleValue = computed<boolean>(() => !pixivDirect.value)
 
 /**
- * 应用镜像模式选择。
- *
- * @param value 下拉框原始值
- * @returns 无
- */
-function onMirrorModeChange(value: string): void {
-    if (value === 'official' || value === 'mirror') {
-        emit('change', { hfMirrorMode: value })
-    }
-}
-
-/**
  * 应用代理模式选择。
  *
  * @param value 下拉框原始值
@@ -209,57 +154,12 @@ function setProxyModule(module: keyof Settings['proxyModules'], value: boolean):
 
 /** 模块代理条目：标签文案与标识。 */
 const proxyModuleRows = computed<{ key: keyof Settings['proxyModules']; label: string }[]>(() => [
-    { key: 'models', label: t('settings.network.module.models') },
     { key: 'pixiv', label: t('settings.network.module.pixiv') },
-    { key: 'ai', label: t('settings.network.module.ai') },
     { key: 'updates', label: t('settings.network.module.updates') },
 ])
 </script>
 
 <template>
-    <SettingsSection :title="t('settings.card.mirror')">
-        <SettingsRow :label="t('settings.network.mirror')" control="grow">
-            <PxSelect
-                :model-value="settings.hfMirrorMode"
-                :options="mirrorOptions"
-                :max-width="200"
-                @update:model-value="onMirrorModeChange"
-            />
-            <PxIconButton
-                :label="t('settings.network.sourceTestAction')"
-                :loading="sourceTesting"
-                @click="testSource"
-            >
-                <PxIcon name="refresh" :size="16" />
-            </PxIconButton>
-        </SettingsRow>
-        <p v-if="sourceResult" class="network__source" role="status">
-            <span>{{ t('settings.network.sourceEffective', { base: sourceResult.current }) }}</span>
-            <span
-                class="network__source-item"
-                :class="{ 'network__source-item--bad': !sourceResult.official.reachable }"
-            >
-                {{ t('settings.network.mirror.official') }}:
-                {{
-                    sourceResult.official.reachable
-                        ? t('settings.network.sourceOk', { ms: sourceResult.official.latencyMs })
-                        : t('settings.network.sourceFail', { reason: sourceResult.official.reason })
-                }}
-            </span>
-            <span
-                class="network__source-item"
-                :class="{ 'network__source-item--bad': !sourceResult.mirror.reachable }"
-            >
-                {{ t('settings.network.mirror.mirror') }}:
-                {{
-                    sourceResult.mirror.reachable
-                        ? t('settings.network.sourceOk', { ms: sourceResult.mirror.latencyMs })
-                        : t('settings.network.sourceFail', { reason: sourceResult.mirror.reason })
-                }}
-            </span>
-        </p>
-    </SettingsSection>
-
     <SettingsSection :title="t('settings.card.proxy')">
         <SettingsRow :label="t('settings.network.proxy')">
             <PxSelect
@@ -319,20 +219,6 @@ const proxyModuleRows = computed<{ key: keyof Settings['proxyModules']; label: s
 </template>
 
 <style scoped>
-/* 下载源诊断结果：窄屏自动换行，不撑破卡片。 */
-.network__source {
-    display: flex;
-    flex-wrap: wrap;
-    margin: var(--px-space-4) 0 0;
-    gap: var(--px-space-4) var(--px-space-12);
-    color: var(--px-color-text-2);
-    font-size: var(--px-font-size-12);
-}
-
-.network__source-item--bad {
-    color: var(--px-color-danger-fg);
-}
-
 /* Pixiv 与代理的联动说明：常驻一行，避免「改了没生效」的疑问。 */
 .network__link {
     margin: var(--px-space-8) 0 0;

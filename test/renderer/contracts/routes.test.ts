@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
     batchAssetsRoute,
-    benchmarkInferenceRoute,
     clearCacheRoute,
     clearPixivCacheRoute,
     convertUgoiraRoute,
@@ -14,7 +13,6 @@ import {
     readPixivCacheStatsRoute,
     resolveRouteTimeout,
     restoreMissingPixivRoute,
-    tagAssetsRoute,
     warmThumbnailsRoute,
 } from '../../../src/renderer/contracts/routes.ts'
 
@@ -26,14 +24,12 @@ function concretePath(template: string): string {
 /** 已声明长超时语义的路由。 */
 const longRoutes = [
     batchAssetsRoute,
-    benchmarkInferenceRoute,
     clearCacheRoute,
     clearPixivCacheRoute,
     convertUgoiraRoute,
     exportAssetsRoute,
     purgeThumbnailsRoute,
     purgeTrashRoute,
-    tagAssetsRoute,
     warmThumbnailsRoute,
 ] as const
 

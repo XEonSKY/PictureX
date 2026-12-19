@@ -47,7 +47,7 @@ const emit = defineEmits<{
     /** 筛选条件变化。 */
     change: [filters: AssetFilters]
     /** 关键词防抖结束或重置后请求重新检索。 */
-    search: [query: { search: string; semantic: boolean }]
+    search: [query: { search: string }]
 }>()
 
 /**
@@ -116,14 +116,12 @@ function clearTimer(): void {
 /**
  * 立即发出当前关键词的文本检索请求并取消待触发的防抖。
  *
- * 这里只做文件名与标签等文本检索，语义开关固定为关闭。
- *
  * @param value 待检索的关键词，缺省取当前模型值
  * @returns 无
  */
 function flushSearch(value: string = search.value): void {
     clearTimer()
-    emit('search', { search: value.trim(), semantic: false })
+    emit('search', { search: value.trim() })
 }
 
 /**

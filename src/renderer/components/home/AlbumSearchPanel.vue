@@ -40,9 +40,6 @@ const layout = defineModel<AssetLayout>('layout', { required: true })
 /** 搜索关键词双向绑定。 */
 const search = defineModel<string>('search', { default: '' })
 
-/** 语义检索开关双向绑定。 */
-const semantic = defineModel<boolean>('semantic', { default: false })
-
 /** 组件事件。 */
 const emit = defineEmits<{
     /** 打开查看器。 */
@@ -55,8 +52,8 @@ const emit = defineEmits<{
     'selection-change': [ids: string[]]
     /** 请求素材右键菜单。 */
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
-    /** 关键词防抖结束或语义开关切换后请求重新检索。 */
-    search: [query: { search: string; semantic: boolean }]
+    /** 关键词防抖结束后请求重新检索。 */
+    search: [query: { search: string }]
     /** 请求加载更多。 */
     'load-more': []
     /** 视口预热生成了新缩略图。 */
@@ -92,7 +89,6 @@ defineExpose({
         <AlbumSearchBar
             ref="searchBar"
             v-model="search"
-            v-model:semantic="semantic"
             :loading="props.searching"
             @submit="emit('search', $event)"
         />

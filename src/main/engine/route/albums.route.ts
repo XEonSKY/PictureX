@@ -25,9 +25,6 @@ import { albumDataDirOf } from '../data/album'
 import { detectLegacyAlbumPackage } from '../data/album/layout'
 import { isLooseAlbum, linkLooseFile, looseRootPath, unbindLooseAssets } from '../data/album/loose'
 import { deleteAlbumData, type AppDatabase } from '../data/database'
-import { importVectorCache } from '../vector-cache'
-import { EMBEDDING_DIM, EMBEDDING_MODEL_ID, EMBEDDING_QUANT } from '../ai/embedding'
-import { invalidateAlbumVectorIndex } from '../vector'
 import {
     closeAlbumDatabase,
     createAlbumPackage,
@@ -44,7 +41,6 @@ import {
 import { generateAlbumId, getOrCreateMachineId } from '../data/id'
 import { deleteAlbumTag, renameAlbumTag } from '../data/tags/asset-tags'
 import { queryTags } from '../data/tags/query'
-import { getSettingsStore } from '../data/settings'
 import { withAlbumWriteLock } from '../data/locks'
 import { type Router } from '../../../renderer/contracts'
 
@@ -319,32 +315,6 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         const status = resolveAlbumStatus(capabilities, true)
         saveAlbumCapabilities(database, album.manifest.id, capabilities)
         saveAlbumStatus(database, album.manifest.id, status)
-        if (getSettingsStore(options.dataDir).get('indexing.vectorCacheExport')) {
-            try {
-                const imported = await importVectorCache({
-                    database,
-                    dataDir: album.dataDir,
-                    albumId: album.manifest.id,
-                    expected: {
-                        modelId: EMBEDDING_MODEL_ID,
-                        dim: EMBEDDING_DIM,
-                        quant: EMBEDDING_QUANT,
-                    },
-                })
-                if (imported.imported > 0) {
-                    invalidateAlbumVectorIndex(album.manifest.id)
-                    logger.info('Vector cache imported', {
-                        albumId: album.manifest.id,
-                        imported: imported.imported,
-                    })
-                }
-            } catch (error) {
-                logger.warn(
-                    'Vector cache import failed',
-                    error instanceof Error ? error.message : error,
-                )
-            }
-        }
         logger.info('Album created', { albumId: album.manifest.id })
         return {
             id: album.manifest.id,

@@ -150,7 +150,6 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         favorite: false,
         sort: defaultSortField.value,
         direction: defaultSortDirection.value,
-        semantic: false,
     })
     /** 选择集清空代理：资产组合式先于选择集创建，调用时机在初始化之后。 */
     let clearSelectionProxy = (): void => {}
@@ -330,15 +329,11 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
     const {
         deleteTarget,
         deleting,
-        tagging,
-        indexResult,
         toggleFavorite,
         requestDelete,
         confirmDelete,
         restoreAssetFromTrash,
         restoreFromTrashViewer,
-        runAiTagging,
-        dispose: disposeActions,
     } = useHomeAssetActions({
         assets,
         favorites,
@@ -353,7 +348,6 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         trashLoaded,
         confirmBeforeDelete,
         loadAlbums,
-        loadAssets,
         refreshAssets,
         showActionError,
     })
@@ -569,7 +563,6 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         resetAssetPages()
         tab.value = 'assets'
         filters.value.search = ''
-        filters.value.semantic = false
         // 标签是相册内 scoped 的，换相册后沿用旧标签只会得到空列表，这里一并清空。
         filters.value.tagIds = []
         clearTagFilterNames()
@@ -913,7 +906,6 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         refreshAssets,
         loadAlbums,
         dispose: () => {
-            disposeActions()
             disposeSelection()
         },
     })
@@ -1015,14 +1007,11 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         closeBatchDialogs,
         deleteTarget,
         deleting,
-        tagging,
-        indexResult,
         toggleFavorite,
         requestDelete,
         confirmDelete,
         restoreAssetFromTrash,
         restoreFromTrashViewer,
-        runAiTagging,
         contextMenu,
         menuItems,
         openAssetMenu,

@@ -1,7 +1,7 @@
 import { buildProxyUrl, type Settings } from '../../../../renderer/contracts'
 
 /** 需要代理的网络模块。 */
-export type NetworkModule = 'models' | 'pixiv' | 'ai' | 'updates'
+export type NetworkModule = 'pixiv' | 'updates'
 
 /** 当前网络设置。 */
 let current: Pick<

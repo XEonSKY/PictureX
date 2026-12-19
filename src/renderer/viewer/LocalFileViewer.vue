@@ -26,7 +26,6 @@ import AnimatedImagePlayer from '../components/viewer/AnimatedImagePlayer.vue'
 import { naturalWidthOf, naturalHeightOf } from '../util/viewer/media-size'
 import ViewerWindowControls from '../components/ViewerWindowControls.vue'
 import { describeIpcError } from '../util/ipc-error'
-import { ensureModelStatus, useModelStatus } from '../util/model-status'
 import { useLocalViewerMedia } from './use-local-viewer-media'
 import { useLocalViewerLinked } from './use-local-viewer-linked'
 import { useLocalViewerEdit } from './use-local-viewer-edit'
@@ -87,13 +86,11 @@ function showNotice(text: string): void {
     }, noticeDurationMs)
 }
 
-/** 资产关联、收藏与 AI 打标。 */
+/** 资产关联与收藏。 */
 const {
     linkedAsset,
-    aiTagging,
     linkMedia,
     retryPendingLinks,
-    runAiTag,
     toggleFavorite,
     removeLinked,
     resetFavorite,
@@ -349,15 +346,12 @@ async function extractCover(): Promise<void> {
 }
 
 /** 工具条能力：按媒体类型、关联资产与窗口形态拼装。 */
-const { taggerReady } = useModelStatus()
-void ensureModelStatus()
 const { chromeCapabilities } = useLocalViewerCapabilities({
     media,
     isVideo,
     playerEl,
     linkedAsset,
     standalone,
-    taggerReady,
 })
 
 /** 右键菜单：复制、另存为与详情。 */
@@ -659,7 +653,6 @@ onBeforeUnmount(() => {
                     :animation-speed="playerEl?.speed ?? 1"
                     :position="siblingLabel"
                     :hint="media?.name ?? null"
-                    :ai-tagging="aiTagging"
                     :info-active="drawer === 'info'"
                     :tags-active="drawer === 'tags'"
                     :window-drag="standalone"
@@ -681,7 +674,6 @@ onBeforeUnmount(() => {
                     @save="openSaveAs"
                     @info="toggleDrawer('info')"
                     @tags="toggleDrawer('tags')"
-                    @ai-tag="runAiTag"
                     @fullscreen="toggleViewerFullscreen"
                     @close="emit('close')"
                 />

@@ -22,7 +22,6 @@ import {
     restoreAssetRoute,
     rewriteAssetRoute,
     setAssetTagsRoute,
-    findSimilarAssetsRoute,
 } from '../../../renderer/contracts'
 import { signFileUrl } from '../../../renderer/contracts/signing'
 import { buildMediaUrl, getAssetRow, isHeicFilename, toAssetSummary } from '../asset-rows'
@@ -32,8 +31,6 @@ import { resolveInsideRoot } from '../data/util'
 import { queryInChunks } from '../data/util/in-chunks'
 import { type AppDatabase } from '../data/database'
 import { assertValidAssetFilename } from '../helpers'
-import { searchAlbumSemantics } from '../vector'
-import { findSimilarAssets, resolveSimilarReason } from '../vector/similar'
 import { readThumbForProtocol, resolveThumbForProtocol } from '../data/media/thumbs/read'
 import { putThumb, type ThumbSize } from '../data/media/thumbs/cache'
 import { renderThumbnail } from '../data/media/image'
@@ -180,74 +177,6 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     } = deps
 
     router.get(listAssetsRoute, async (ctx) => {
-        // 回收站不参与语义检索：向量只覆盖库内活动资产，混在一起会召回已删除的图。
-        if (ctx.query.semantic === 'true' && ctx.query.search && ctx.query.trash !== 'true') {
-            // 语义检索是列表链路里最重的一步：调用方已取消时直接放弃，不再做推理。
-            if (ctx.signal.aborted) {
-                throw new AppError('UNAVAILABLE', '请求已取消')
-            }
-            const limit = ctx.query.limit
-            const semantic = await searchAlbumSemantics({
-                database,
-                dataDir: options.dataDir,
-                albumId: ctx.params.albumId,
-                query: ctx.query.search,
-                limit,
-            })
-            if (semantic.hits.length === 0) {
-                return {
-                    items: [],
-                    nextCursor: null,
-                    total: 0,
-                    scores: {},
-                    ...(semantic.translatedQuery
-                        ? { translatedQuery: semantic.translatedQuery }
-                        : {}),
-                }
-            }
-            const placeholders = semantic.hits.map(() => '?').join(', ')
-            // 语义命中只决定候选集合，收藏与标签筛选仍要叠加，否则搜索页会显示不匹配的图。
-            const semanticFilters = [
-                'album_id = ?',
-                'deleted_at IS NULL',
-                `seq IN (${placeholders})`,
-            ]
-            const semanticArgs: (string | number)[] = [
-                ctx.params.albumId,
-                ...semantic.hits.map((hit) => hit.seq),
-            ]
-            if (ctx.query.favorite === 'true') {
-                semanticFilters.push('favorite = 1')
-            }
-            for (const tagId of parseTagIds(ctx.query.tagId, ctx.query.tagIds)) {
-                semanticFilters.push(
-                    `EXISTS (SELECT 1 FROM asset_tags t WHERE t.album_id = assets.album_id
-                        AND t.asset_seq = assets.seq AND t.tag_id = ?)`,
-                )
-                semanticArgs.push(tagId)
-            }
-            const rows = database
-                .prepare(
-                    `SELECT global_id, album_id, seq, filename, kind, width, height, size,
-                             taken_at, added_at, deleted_at, favorite, 0 AS sort_value
-                      FROM assets
-                      WHERE ${semanticFilters.join(' AND ')}`,
-                )
-                .all(...semanticArgs) as unknown as AssetRow[]
-            const bySeq = new Map(rows.map((row) => [row.seq, row]))
-            const items = semantic.hits
-                .map((hit) => bySeq.get(hit.seq))
-                .filter((row): row is AssetRow => row !== undefined)
-                .map((row) => toAssetSummary(mediaSecret, row))
-            return {
-                items,
-                nextCursor: null,
-                // 语义分支没有游标分页，命中行数即完整结果集大小。
-                total: items.length,
-                scores: semantic.scores,
-                ...(semantic.translatedQuery ? { translatedQuery: semantic.translatedQuery } : {}),
-            }
-        }
         const limit = ctx.query.limit
         const offset = ctx.query.offset
         if (offset !== undefined && ctx.query.cursor) {
@@ -1107,33 +1036,6 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         }
         invalidateTotalCache()
         return toAssetSummary(mediaSecret, row)
-    })
-
-    router.get(findSimilarAssetsRoute, (ctx) => {
-        // 空结果需要区分「相册没索引」与「这张图没向量」，由渲染层给出不同引导。
-        const hits = findSimilarAssets(database, {
-            albumId: ctx.params.albumId,
-            seq: ctx.params.seq,
-            limit: ctx.query.limit ?? 24,
-        })
-        const items: ReturnType<typeof toAssetSummary>[] = []
-        const scores: Record<string, number> = {}
-        for (const hit of hits) {
-            const row = getAssetRow(database, ctx.params.albumId, hit.seq)
-            if (!row) {
-                continue
-            }
-            items.push(toAssetSummary(mediaSecret, row))
-            scores[String(hit.seq)] = hit.score
-        }
-        const reason =
-            items.length > 0
-                ? ('ok' as const)
-                : resolveSimilarReason(database, {
-                      albumId: ctx.params.albumId,
-                      seq: ctx.params.seq,
-                  })
-        return { items, scores, reason }
     })
 
     router.post(batchAssetsRoute, async (ctx) => {

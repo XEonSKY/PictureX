@@ -230,11 +230,7 @@ const api: PictureXApi = {
         },
     },
     engine: {
-        invoke: <T = unknown>(
-            envelope: RequestEnvelope,
-            options?: { signal?: AbortSignal },
-        ): Promise<ResponseEnvelope<T>> => {
-            const { signal } = options ?? {}
+        invoke: <T = unknown>(envelope: RequestEnvelope): Promise<ResponseEnvelope<T>> => {
             return new Promise<ResponseEnvelope<T>>((resolve) => {
                 let settled = false
                 const finish = (response: ResponseEnvelope<T>): void => {
@@ -242,21 +238,7 @@ const api: PictureXApi = {
                         return
                     }
                     settled = true
-                    signal?.removeEventListener('abort', onAbort)
                     resolve(response)
-                }
-                const onAbort = (): void => {
-                    const entry = pending.get(envelope.id)
-                    pending.delete(envelope.id)
-                    queued.delete(envelope.id)
-                    if (entry) {
-                        clearTimeout(entry.timer)
-                    }
-                    // 告诉引擎停掉在途处理：切相册/筛选时旧请求不再占用计算。
-                    if (enginePort) {
-                        enginePort.postMessage({ kind: 'cancel', id: envelope.id })
-                    }
-                    finish({ ok: false, error: { code: 'UNAVAILABLE', message: '请求已取消' } })
                 }
                 const timer = setTimeout(() => {
                     pending.delete(envelope.id)
@@ -274,17 +256,26 @@ const api: PictureXApi = {
                     },
                     timer,
                 })
-                signal?.addEventListener('abort', onAbort, { once: true })
-                if (signal?.aborted === true) {
-                    onAbort()
-                    return
-                }
                 if (enginePort) {
                     enginePort.postMessage({ kind: 'request', envelope })
                 } else {
                     queued.set(envelope.id, envelope)
                 }
             })
+        },
+        cancel: (id: string): void => {
+            const entry = pending.get(id)
+            queued.delete(id)
+            if (!entry) {
+                return
+            }
+            pending.delete(id)
+            clearTimeout(entry.timer)
+            // 告诉引擎停掉在途处理：切相册/筛选时旧请求不再占用计算。
+            if (enginePort) {
+                enginePort.postMessage({ kind: 'cancel', id })
+            }
+            entry.resolve(unavailable('请求已取消'))
         },
         onEvent: (listener) => {
             eventListeners.add(listener)

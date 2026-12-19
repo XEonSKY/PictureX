@@ -13,10 +13,6 @@ import {
 import type { Settings } from '../contracts'
 import { defaultSettings } from '../contracts'
 import { PxIcon, PxIconButton, PxPageHeader, PxStatePanel } from '../design-system'
-const InferenceEnginePanel = defineAsyncComponent(
-    () => import('../components/InferenceEnginePanel.vue'),
-)
-const ModelManager = defineAsyncComponent(() => import('../components/ModelManager.vue'))
 const SystemPanel = defineAsyncComponent(() => import('../components/SystemPanel.vue'))
 const UpdatePanel = defineAsyncComponent(() => import('../components/UpdatePanel.vue'))
 const SettingsAboutPanel = defineAsyncComponent(
@@ -34,9 +30,6 @@ const SettingsDeveloperPanel = defineAsyncComponent(
 )
 const SettingsDiagnosticsPanel = defineAsyncComponent(
     () => import('../components/settings/SettingsDiagnosticsPanel.vue'),
-)
-const SettingsIndexPanel = defineAsyncComponent(
-    () => import('../components/settings/SettingsIndexPanel.vue'),
 )
 const SettingsKeybindingsPanel = defineAsyncComponent(
     () => import('../components/settings/SettingsKeybindingsPanel.vue'),
@@ -70,8 +63,6 @@ const moduleSettingsPanels = pixivSettingsPanels
 const builtinCategories = [
     'appearance',
     'browsing',
-    'index',
-    'inference',
     'network',
     'storage',
     'window',
@@ -123,8 +114,6 @@ const navItems = categoryItems
 const sectionIcons = {
     appearance: 'picture',
     browsing: 'grid',
-    index: 'search',
-    inference: 'sparkle',
     network: 'cloud',
     storage: 'storage',
     window: 'window',
@@ -267,12 +256,6 @@ let savedSnapshot = ''
 /** 最近一次立即生效字段的快照键。 */
 let previewKey = ''
 
-/** 推理引擎绑定值，供推理分区面板使用。 */
-const inferenceEngine = computed(() => draft.inferenceEngine)
-
-/** 推理设备绑定值，供推理分区面板使用。 */
-const inferenceDevice = computed(() => draft.inferenceDevice)
-
 /** 分区说明文案。 */
 const categoryHint = computed(() => t(`settings.category.${category.value}.hint`))
 
@@ -359,27 +342,6 @@ function applyPreview(): void {
  */
 function patchDraft(patch: Partial<Settings>): void {
     Object.assign(draft, patch)
-}
-
-/**
- * 应用推理引擎选择，并重置执行设备。
- *
- * @param value 引擎标识
- * @returns 无
- */
-function setInferenceEngine(value: Settings['inferenceEngine']): void {
-    draft.inferenceEngine = value
-    draft.inferenceDevice = 'auto'
-}
-
-/**
- * 应用执行设备选择。
- *
- * @param value 设备标识
- * @returns 无
- */
-function setInferenceDevice(value: string): void {
-    draft.inferenceDevice = value
 }
 
 /**
@@ -731,24 +693,6 @@ onBeforeUnmount(() => {
 
                                 <template v-else-if="category === 'browsing'">
                                     <SettingsBrowsingPanel :settings="draft" @change="patchDraft" />
-                                </template>
-
-                                <template v-else-if="category === 'index'">
-                                    <SettingsIndexPanel :settings="draft" @change="patchDraft" />
-                                </template>
-
-                                <template v-else-if="category === 'inference'">
-                                    <div class="settings__wide">
-                                        <InferenceEnginePanel
-                                            :engine="inferenceEngine"
-                                            :device="inferenceDevice"
-                                            @update:engine="setInferenceEngine"
-                                            @update:device="setInferenceDevice"
-                                        />
-                                    </div>
-                                    <div class="settings__wide">
-                                        <ModelManager :ready="props.ready" />
-                                    </div>
                                 </template>
 
                                 <template v-else-if="category === 'network'">

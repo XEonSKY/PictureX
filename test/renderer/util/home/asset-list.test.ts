@@ -24,29 +24,26 @@ function asset(seq: number): AssetSummary {
 
 describe('nextAssetPageItems', () => {
     it('追加分页拼在已加载列表后', () => {
-        const merged = nextAssetPageItems([asset(1), asset(2)], [asset(3)], true, false)
+        const merged = nextAssetPageItems([asset(1), asset(2)], [asset(3)], true)
         expect(merged.map((item) => item.seq)).toEqual([1, 2, 3])
     })
 
-    it('首次加载与语义检索都替换列表', () => {
-        expect(
-            nextAssetPageItems([asset(1)], [asset(2)], false, false).map((item) => item.seq),
-        ).toEqual([2])
-        expect(
-            nextAssetPageItems([asset(1)], [asset(2)], true, true).map((item) => item.seq),
-        ).toEqual([2])
+    it('首次加载替换列表', () => {
+        expect(nextAssetPageItems([asset(1)], [asset(2)], false).map((item) => item.seq)).toEqual([
+            2,
+        ])
     })
 })
 
 describe('nextAssetTotal', () => {
-    it('优先用接口总数，语义检索按本次条数', () => {
-        expect(nextAssetTotal(10, 42, 3, false)).toBe(42)
-        expect(nextAssetTotal(10, null, 3, true)).toBe(3)
+    it('优先用接口总数', () => {
+        expect(nextAssetTotal(10, 42, 3)).toBe(42)
     })
 
-    it('普通翻页保留已知总数，未知时退回本页条数', () => {
-        expect(nextAssetTotal(10, undefined, 3, false)).toBe(10)
-        expect(nextAssetTotal(null, undefined, 3, false)).toBe(3)
+    it('接口未返回总数时保留已知总数，未知时退回本页条数', () => {
+        expect(nextAssetTotal(10, undefined, 3)).toBe(10)
+        expect(nextAssetTotal(10, null, 3)).toBe(10)
+        expect(nextAssetTotal(null, undefined, 3)).toBe(3)
     })
 })
 

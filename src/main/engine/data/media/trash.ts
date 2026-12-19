@@ -514,9 +514,6 @@ export async function purgeAlbumTrash(
                 options.database,
                 'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
             )
-            const deleteVectors = options.database.prepare(
-                'DELETE FROM asset_vectors WHERE album_id = ? AND asset_seq = ?',
-            )
             let count = 0
             for (const row of rows) {
                 const result = deleteAsset.run(options.albumId, row.seq) as {
@@ -525,7 +522,6 @@ export async function purgeAlbumTrash(
                 count += Number(result.changes)
                 deleteTags.run(options.albumId, row.seq)
                 deleteThumbs.run(options.albumId, row.seq)
-                deleteVectors.run(options.albumId, row.seq)
             }
             return count
         })

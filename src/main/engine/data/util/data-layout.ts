@@ -6,7 +6,7 @@
  * - `cache/`：可重建的派生缓存（video-frame / video-transcode / video-sprite / remote / edit-export）
  * - `pixiv/`：Pixiv 数据（cache.db、profile、thumbs、original、tmp、exports、backup）
  * - `link/<albumId>/`：关联/散装相册数据
- * - `logs/`、`models/`、`albums/`、`exports/`
+ * - `logs/`、`albums/`、`exports/`
  */
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -19,8 +19,6 @@ export const DATA_LAYOUT_DIRS = {
     logs: 'logs',
     /** 关联/散装相册数据根 */
     link: 'link',
-    /** AI 模型 */
-    models: 'models',
     /** 默认相册根 */
     albums: 'albums',
     /** 导出产物 */
@@ -43,6 +41,8 @@ export const LEGACY_DATA_ENTRIES = [
     'pixiv/cache',
     'pixiv/cache.db-wal',
     'pixiv/cache.db-shm',
+    // AI 能力已整体移除：旧版模型下载目录不再使用。
+    'models',
 ] as const
 
 /**

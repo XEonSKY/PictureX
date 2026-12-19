@@ -19,8 +19,6 @@ const props = withDefaults(
         tab: AlbumTab
         /** 相册总数，用于列表页副标题。 */
         albumCount: number
-        /** 是否正在执行 AI 索引。 */
-        tagging: boolean
         /** 相册列表当前生效的名称关键词。 */
         albumSearch?: string
         /** 相册列表当前生效的排序字段。 */
@@ -40,8 +38,6 @@ const emit = defineEmits<{
     export: []
     /** 选择导入来源：文件夹或单个文件。 */
     import: [mode: 'files' | 'folder']
-    /** 对当前相册执行 AI 索引。 */
-    tag: []
     /** 关键词防抖结束、回车或清空后请求重新检索。 */
     search: [value: string]
     /** 排序字段或方向变化。 */
@@ -54,19 +50,13 @@ const exportingDisabled = computed(() => (props.activeAlbum?.assetCount ?? 0) ==
 /** 相册封面地址；没有封面时页头显示占位图标。 */
 const coverUrl = computed<string | null>(() => props.activeAlbum?.coverUrl ?? null)
 
-/** 右侧「更多」菜单：导出与自动整理收在此处，导入提升为页头主操作。 */
+/** 右侧「更多」菜单：导出收在此处，导入提升为页头主操作。 */
 const moreItems = computed(() => [
     {
         key: 'export',
         label: t('export.title'),
         disabled: exportingDisabled.value,
         icon: 'upload',
-    },
-    {
-        key: 'tag',
-        label: props.tagging ? t('ai.tagging') : t('ai.tag'),
-        disabled: props.tagging,
-        icon: 'sparkle',
     },
 ])
 
@@ -111,10 +101,6 @@ function onCreateSelect(key: string): void {
 function onMoreSelect(key: string): void {
     if (key === 'export') {
         emit('export')
-        return
-    }
-    if (key === 'tag') {
-        emit('tag')
     }
 }
 

@@ -110,28 +110,5 @@ export type {
     ThumbSize,
     ThumbState,
 } from './data/media'
-export {
-    createTaggerChain,
-    downloadModel,
-    ExternalTagger,
-    hashModelFile,
-    listInstalledModels,
-    mergePredictions,
-    parseModelManifest,
-    removeModelFiles,
-    StaticTagger,
-    verifyModelFile,
-} from './ai'
-export type {
-    DownloadModelOptions,
-    DownloadModelResult,
-    ExternalTaggerOptions,
-    ModelEntry,
-    ModelFile,
-    ModelManifest,
-    TagInput,
-    TagPrediction,
-    Tagger,
-} from './ai'
 // 网络错误诊断供主进程与引擎共用同一份实现。
 export { describeFetchError, isNetworkFetchError } from './data/net/errors'

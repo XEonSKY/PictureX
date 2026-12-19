@@ -2,9 +2,7 @@ import { ref, type Ref } from 'vue'
 import { clamp } from 'es-toolkit'
 import type { AlbumSummary, AssetSummary } from '../../contracts'
 import type { AlbumTab } from '../../components/home/types'
-import { ensureGlobalTags, invalidateGlobalTags } from '../global-tags'
-import { getSettings, removeAsset, restoreAsset, setAssetFavorite, tagAlbumAssets } from '../engine'
-import { t } from '../i18n'
+import { removeAsset, restoreAsset, setAssetFavorite } from '../engine'
 
 /** 创建首页资产动作组合式所需的外部状态。 */
 export interface UseHomeAssetActionsOptions {
@@ -34,8 +32,6 @@ export interface UseHomeAssetActionsOptions {
     confirmBeforeDelete: Ref<boolean>
     /** 重新加载首页相册列表 */
     loadAlbums: (quiet?: boolean) => Promise<void>
-    /** 加载媒体页资产 */
-    loadAssets: (album: AlbumSummary, append?: boolean, quiet?: boolean) => Promise<void>
     /** 刷新当前相册资产 */
     refreshAssets: () => Promise<void>
     /** 显示动作级错误 */
@@ -48,10 +44,6 @@ export interface UseHomeAssetActions {
     deleteTarget: Ref<AssetSummary | null>
     /** 删除确认进行中 */
     deleting: Ref<boolean>
-    /** 整册 AI 索引进行中 */
-    tagging: Ref<boolean>
-    /** AI 索引结果提示 */
-    indexResult: Ref<string | null>
     /** 切换资产收藏 */
     toggleFavorite: (asset: AssetSummary) => Promise<void>
     /** 把资产移入回收站 */
@@ -64,14 +56,10 @@ export interface UseHomeAssetActions {
     restoreAssetFromTrash: (asset: AssetSummary) => Promise<void>
     /** 在回收站查看器里恢复当前资产 */
     restoreFromTrashViewer: (asset: AssetSummary) => Promise<void>
-    /** 对当前相册执行整册 AI 索引 */
-    runAiTagging: () => Promise<void>
-    /** 清理结果提示的收尾定时器 */
-    dispose: () => void
 }
 
 /**
- * 管理首页的资产动作：收藏、删除、恢复与 AI 索引。
+ * 管理首页的资产动作：收藏、删除与恢复。
  *
  * @param options 资产列表、查看器下标与刷新方法
  * @returns 动作状态与操作方法
@@ -91,18 +79,11 @@ export function useHomeAssetActions(options: UseHomeAssetActionsOptions): UseHom
         trashLoaded,
         confirmBeforeDelete,
         loadAlbums,
-        loadAssets,
         refreshAssets,
         showActionError,
     } = options
     const deleteTarget = ref<AssetSummary | null>(null)
     const deleting = ref(false)
-    /** 是否正在执行整册 AI 索引。 */
-    const tagging = ref(false)
-    /** 最近一次 AI 索引的结果提示。 */
-    const indexResult = ref<string | null>(null)
-    /** 结果提示的自动清除定时器。 */
-    let indexResultTimer: number | undefined
     /** 正在切换收藏的资产 ID：避免连点造成的重复请求与状态回跳。 */
     const favoritePending = new Set<string>()
 
@@ -238,81 +219,14 @@ export function useHomeAssetActions(options: UseHomeAssetActionsOptions): UseHom
             trashAssets.value.length === 0 ? null : clamp(removed, 0, trashAssets.value.length - 1)
     }
 
-    /**
-     * 展示 AI 索引结果提示，并在数秒后自动收起。
-     *
-     * @param indexed 成功写入向量的资产数
-     * @param tagged 新增标签的资产数
-     * @returns 无
-     */
-    function showIndexResult(indexed: number, tagged: number): void {
-        indexResult.value = t('ai.indexResult', { indexed, tagged })
-        if (indexResultTimer !== undefined) {
-            window.clearTimeout(indexResultTimer)
-        }
-        indexResultTimer = window.setTimeout(() => {
-            indexResultTimer = undefined
-            indexResult.value = null
-        }, 6000)
-    }
-
-    /**
-     * 对当前相册执行整册 AI 索引，同时写入标签与向量。
-     *
-     * @returns 无
-     */
-    async function runAiTagging(): Promise<void> {
-        if (tagging.value || !activeAlbum.value) {
-            return
-        }
-        tagging.value = true
-        try {
-            const settings = await getSettings()
-            const result = await tagAlbumAssets(
-                activeAlbum.value.id,
-                undefined,
-                200,
-                settings.taggingMode,
-            )
-            invalidateGlobalTags()
-            await ensureGlobalTags(true)
-            showIndexResult(result.indexed, result.tagged)
-            const affected = result.tagged + result.indexed
-            if (affected > 0 && activeAlbum.value) {
-                await loadAssets(activeAlbum.value)
-            }
-        } catch (caught) {
-            // 整册打标失败要给出反馈，不能静默吞掉让用户以为成功（UI-17）。
-            showActionError(caught)
-        } finally {
-            tagging.value = false
-        }
-    }
-
-    /**
-     * 清理结果提示的收尾定时器。
-     *
-     * @returns 无
-     */
-    function dispose(): void {
-        if (indexResultTimer !== undefined) {
-            window.clearTimeout(indexResultTimer)
-            indexResultTimer = undefined
-        }
-    }
-
     return {
         deleteTarget,
         deleting,
-        tagging,
-        indexResult,
         toggleFavorite,
         moveAssetToTrash,
         requestDelete,
         confirmDelete,
         restoreAssetFromTrash,
         restoreFromTrashViewer,
-        runAiTagging,
-        dispose,
     }
 }

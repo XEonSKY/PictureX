@@ -15,7 +15,6 @@ export type ViewerChromeCapability =
     | 'save'
     | 'info'
     | 'tags'
-    | 'aiTag'
     | 'restore'
     | 'fullscreen'
     | 'close'

@@ -6,7 +6,6 @@ import {
     albumDatabaseConnectionCount,
     closeAllAlbumDatabases,
     openAlbumDatabase,
-    openAlbumVectorsDatabase,
 } from '../../../../../src/main/engine/data/album/album-db.ts'
 
 let workDir: string | undefined
@@ -39,24 +38,6 @@ describe('相册库连接', () => {
         const journal = db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }
         expect(journal.journal_mode).toBe('delete')
         expect(existsSync(join(dataDir, 'index.db'))).toBe(true)
-    })
-
-    it('索引与向量分别建表且互不共用文件', () => {
-        const dataDir = join(createWorkDir(), '.px')
-        const index = openAlbumDatabase(dataDir)
-        const vectors = openAlbumVectorsDatabase(dataDir)
-        const tablesOf = (db: typeof index): string[] =>
-            (
-                db
-                    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-                    .all() as unknown as { name: string }[]
-            ).map((row) => row.name)
-
-        expect(tablesOf(index)).toEqual(
-            expect.arrayContaining(['assets', 'asset_tags', 'meta', 'tags']),
-        )
-        expect(tablesOf(vectors)).toEqual(expect.arrayContaining(['vector_meta', 'vectors']))
-        expect(albumDatabaseConnectionCount()).toBe(2)
     })
 
     it('同一数据目录复用同一个连接', () => {

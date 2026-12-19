@@ -47,17 +47,6 @@ CREATE TABLE IF NOT EXISTS asset_tags (
     PRIMARY KEY (album_id, asset_seq, tag_id)
 );
 
-CREATE TABLE IF NOT EXISTS asset_vectors (
-    album_id TEXT NOT NULL,
-    asset_seq INTEGER NOT NULL,
-    model_id TEXT NOT NULL,
-    dim INTEGER NOT NULL,
-    quant TEXT NOT NULL,
-    vec BLOB NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (album_id, asset_seq)
-);
-
 CREATE TABLE IF NOT EXISTS assets (
     album_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
@@ -190,8 +179,6 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS asset_tags_global_tag_idx ON asset_tags (tag_id);
 
 CREATE INDEX IF NOT EXISTS asset_tags_tag_idx ON asset_tags (album_id, tag_id, asset_seq);
-
-CREATE INDEX IF NOT EXISTS asset_vectors_model_idx ON asset_vectors (album_id, model_id);
 
 CREATE INDEX IF NOT EXISTS assets_filename_idx ON assets (album_id, filename);
 

@@ -31,7 +31,6 @@ asarUnpack:
     - '**/*.node'
     - node_modules/sharp/**
     - node_modules/@img/**
-    - node_modules/onnxruntime-node/**
     - node_modules/ffmpeg-static/**
     - node_modules/ffprobe-static/**
     # 计算/解码 worker 由 utilityProcess 启动（可选 PX_WORKER_POOL=child 仍走子进程），需要能在
@@ -73,7 +72,7 @@ protocols:
       schemes:
           - pixiv
 
-# sharp / onnxruntime 是原生模块，必须按 Electron 的 ABI 重建。
+# sharp 是原生模块，必须按 Electron 的 ABI 重建。
 npmRebuild: true
 win:
     target:
@@ -109,10 +108,7 @@ mac:
         - target: dmg
           arch:
               - arm64
-        # electron-updater 在 macOS 依赖 zip 包做增量下载，仅有 dmg 会导致自动更新不可用（BLD-07）。
-        - target: zip
-          arch:
-              - arm64
+    # 发行版资产白名单（2026-12-19）：只发布 dmg 与 dmg.blockmap，不再生成 macOS zip。
     category: public.app-category.photography
     hardenedRuntime: true
     gatekeeperAssess: false

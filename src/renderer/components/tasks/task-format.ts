@@ -4,7 +4,6 @@ import {
     type TaskSummary,
     type TaskTerminalStatus,
 } from '../../contracts'
-import { formatBytes } from '../../util/format'
 import { t } from '../../util/i18n'
 
 /** 任务中心的分组键：进行中、已完成、失败或取消。 */
@@ -60,16 +59,6 @@ export function taskTypeLabel(type: string): string {
 }
 
 /**
- * 判断任务进度是否按字节而非条目计数。
- *
- * @param task 任务摘要
- * @returns 是否按字节计
- */
-function isByteTask(task: TaskSummary): boolean {
-    return task.type === 'model-download'
-}
-
-/**
  * 计算任务完成百分比。
  *
  * @param task 任务摘要
@@ -89,20 +78,15 @@ export function taskPercent(task: TaskSummary): number {
  * @returns 可读的进度文案
  */
 export function taskProgressText(task: TaskSummary): string {
-    const done = isByteTask(task)
-        ? formatBytes(Math.max(0, task.progress))
-        : String(Math.max(0, task.progress))
+    const done = String(Math.max(0, task.progress))
     if (task.total <= 0) {
         return `${done} / —`
     }
-    const total = isByteTask(task) ? formatBytes(task.total) : String(task.total)
-    return `${done} / ${total}`
+    return `${done} / ${String(task.total)}`
 }
 
 /** 已知任务错误码到文案键的映射；未登记的错误码原样显示。 */
 const taskErrorKeys: Record<string, string> = {
-    INDEX_FAILED: 'tasks.error.indexFailed',
-    INDEX_MODEL_MISSING: 'tasks.error.indexModelMissing',
     IMPORT_FAILED: 'tasks.error.importFailed',
     PIXIV_AUTH_REQUIRED: 'tasks.error.pixivAuth',
 }
@@ -178,23 +162,6 @@ export function taskResultText(task: TaskSummary): string | null {
  * @param task 任务摘要
  * @returns 格式化后的 JSON 文本
  */
-
-/**
- * 从任务负载或结果里读出推理设备名。
- *
- * 引擎在启动索引任务时把运行时设备写进 payload.device，任务完成后再把实际使用的
- * 设备写进 result.device；两处都可能缺失，因此需要容错。
- *
- * @param value 任务负载或结果
- * @returns 设备名；没有时为 null
- */
-export function taskDeviceOf(value: unknown): string | null {
-    if (!value || typeof value !== 'object') {
-        return null
-    }
-    const device = (value as { device?: unknown }).device
-    return typeof device === 'string' && device.trim().length > 0 ? device.trim() : null
-}
 
 /**
  * 生成任务详情诊断文本（用于失败提示与导出）。

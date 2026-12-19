@@ -11,17 +11,12 @@ describe('parseSettings', () => {
         const result = parseSettings({
             theme: 'dark',
             accentColor: '#112233',
-            inferenceEngine: 'openvino',
-            hfMirrorMode: 'auto',
+            updateChannel: 'legacy',
         })
-        expect(result.settings.inferenceEngine).toBe('auto')
-        expect(result.settings.hfMirrorMode).toBe('mirror')
+        expect(result.settings.updateChannel).toBe('stable')
         expect(result.settings.theme).toBe('dark')
         expect(result.settings.accentColor).toBe('#112233')
-        expect(result.issues.map((issue) => issue.path)).toEqual([
-            'inferenceEngine',
-            'hfMirrorMode',
-        ])
+        expect(result.issues.map((issue) => issue.path)).toEqual(['updateChannel'])
     })
 
     it('缺失必填字段按默认值补齐', () => {

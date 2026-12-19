@@ -24,7 +24,6 @@ import { PxDialog, PxInput } from '../../design-system'
 import PxContextMenu from '../PxContextMenu.vue'
 import ViewerInfoPanel from '../ViewerInfoPanel.vue'
 import ViewerTagPanel from '../ViewerTagPanel.vue'
-import SimilarPanel from './SimilarPanel.vue'
 import ViewerChrome from './ViewerChrome.vue'
 import ViewerFilmstrip from './ViewerFilmstrip.vue'
 import ViewerHelp from './ViewerHelp.vue'
@@ -39,7 +38,6 @@ import EditExitDialog from './EditExitDialog.vue'
 const VideoPlayer = defineAsyncComponent(() => import('../VideoPlayer.vue'))
 import ViewerWindowControls from '../ViewerWindowControls.vue'
 import { useEditorFrame } from '../../util/use-editor-frame'
-import { ensureModelStatus, useModelStatus } from '../../util/model-status'
 /** Component props. */
 const props = defineProps<{
     /** Asset list. */
@@ -70,7 +68,7 @@ const api = window.picturex
 /** 渲染层共享偏好：初始缩放与键位（含 WSAD 热区）都由设置页控制。 */
 const { viewerDefaultZoom, keybindings } = usePreferences()
 /** 当前展示资产（含不在宿主列表窗口里的覆盖项）。 */
-const { pinnedAsset, current, switchToAsset, openPageAsset, resetPinned } = useViewerPinnedAsset({
+const { pinnedAsset, current, openPageAsset, resetPinned } = useViewerPinnedAsset({
     items: () => props.items,
     index: () => props.index,
     baseCurrent: () => props.items[props.index] ?? null,
@@ -90,11 +88,10 @@ const matchedPanels = computed(() => {
         kind: asset.kind,
     })
 })
-/** 详情、标签与相似共用同一抽屉位，开合状态由 viewer 组合式统一管理。 */
+/** 详情与标签共用同一抽屉位，开合状态由 viewer 组合式统一管理。 */
 const {
     infoOpen,
     tagOpen,
-    similarOpen,
     infoPreferredPage,
     panelOpen,
     closePanels,
@@ -268,7 +265,7 @@ const {
     saveMediaAs: (request) => api.app.saveMediaAs(request),
 })
 
-/** 浮层交互：提示条、右键菜单、跳转、复制、AI 打标与恢复。 */
+/** 浮层交互：提示条、右键菜单、跳转、复制与恢复。 */
 const actions = useViewerActions({
     current: () => current.value,
     index: () => props.index,
@@ -277,7 +274,7 @@ const actions = useViewerActions({
     trash: () => props.trash === true,
     editing: () => editing.value,
     matchedPanels: () => matchedPanels.value,
-    panels: { infoOpen, tagOpen, similarOpen, toggleInfo },
+    panels: { infoOpen, tagOpen, toggleInfo },
     copyImage: (url) => api.app.copyImage(url),
     openEditor,
     openSaveAs,
@@ -285,7 +282,6 @@ const actions = useViewerActions({
     onRestore: (asset) => emit('restore', asset),
     onFavorite: (asset) => emit('favorite', asset),
     onRemove: (asset) => emit('remove', asset),
-    onTagsChanged: () => emit('tags-changed'),
 })
 const {
     notice,
@@ -295,8 +291,6 @@ const {
     jumpValue,
     openJump,
     confirmJump,
-    aiTagging,
-    runAiTag,
     onContextMenu,
     onMenuSelect,
     restoreCurrent,
@@ -346,18 +340,14 @@ const {
     editing,
 })
 
-/** 工具条能力与舞台背景（AI 模型状态懒查询一次）。 */
-const { taggerReady } = useModelStatus()
-void ensureModelStatus()
+/** 工具条能力与舞台背景。 */
 const { chromeCapabilities, backdropStyle, panelLabel } = useViewerChrome({
     current: () => current.value,
     isVideo: () => isVideo.value,
     trash: () => props.trash === true,
     playerEl,
-    taggerReady,
     devicePixelRatio,
     infoOpen,
-    similarOpen,
 })
 
 /** WSAD 热区：叠加层点亮/淡出、图片原点、平移步进。 */
@@ -496,7 +486,6 @@ onBeforeUnmount(() => {
                     ? t('viewer.position', { current: index + 1, total: items.length })
                     : null
             "
-            :ai-tagging="aiTagging"
             :info-active="infoOpen"
             :tags-active="tagOpen"
             :window-controls="true"
@@ -519,7 +508,6 @@ onBeforeUnmount(() => {
             @save="saveCurrent"
             @info="toggleInfo(null)"
             @tags="toggleTags"
-            @ai-tag="runAiTag"
             @restore="restoreCurrent"
             @close="requestViewerClose"
         >
@@ -714,13 +702,6 @@ onBeforeUnmount(() => {
                     @open-page="openPageAsset"
                     @navigate-author="requestViewerClose"
                     @navigate-tag="requestViewerClose"
-                />
-                <SimilarPanel
-                    v-else-if="similarOpen"
-                    :album-id="current.albumId"
-                    :seq="current.seq"
-                    :open="similarOpen"
-                    @select="switchToAsset"
                 />
                 <ViewerTagPanel
                     v-else

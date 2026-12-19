@@ -1,7 +1,6 @@
 import { getSettingsRoute, updateSettingsRoute } from '../../../renderer/contracts'
 import { loadSettings, saveSettings } from '../data/settings'
 import { configureNetwork } from '../data/net/proxy'
-import { configureMirror } from '../data/net/mirror'
 import { type Router } from '../../../renderer/contracts'
 
 /**
@@ -34,7 +33,6 @@ export function registerSettingsRoutes(router: Router, deps: SettingsRouteDeps):
     router.patch(updateSettingsRoute, (ctx) => {
         const saved = saveSettings(options.dataDir, ctx.body)
         configureNetwork(saved)
-        configureMirror(saved)
         logger.info('Settings updated', { theme: saved.theme, language: saved.language })
         return saved
     })

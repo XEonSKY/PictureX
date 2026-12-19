@@ -120,14 +120,11 @@ const {
     openBatchTag,
     deleteTarget,
     deleting,
-    tagging,
-    indexResult,
     toggleFavorite,
     requestDelete,
     confirmDelete,
     restoreAssetFromTrash,
     restoreFromTrashViewer,
-    runAiTagging,
     contextMenu,
     menuItems,
     openAssetMenu,
@@ -196,7 +193,6 @@ const {
             :active-album="activeAlbum"
             :tab="tab"
             :album-count="albums.length"
-            :tagging="tagging"
             :album-search="albumQuery.search"
             :album-sort="albumQuery.sort"
             :album-direction="albumQuery.direction"
@@ -204,7 +200,6 @@ const {
             @create="openCreateAlbum"
             @export="exportOpen = true"
             @import="importDirect"
-            @tag="runAiTagging"
             @search="onAlbumSearch"
             @sort-change="onAlbumSortChange"
         >
@@ -265,7 +260,6 @@ const {
             </PxButton>
         </div>
 
-        <p v-if="indexResult" class="home__index-result" role="status">{{ indexResult }}</p>
         <p v-if="actionError" class="home__fill-error" role="alert">{{ actionError }}</p>
 
         <PxStatePanel
@@ -346,7 +340,6 @@ const {
                     <AlbumSearchPanel
                         ref="searchPanelRef"
                         v-model:search="filters.search"
-                        v-model:semantic="filters.semantic"
                         :layout="assetLayout"
                         :items="assets"
                         :searching="searching"

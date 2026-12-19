@@ -6,8 +6,6 @@ import { PxButton, PxIcon, PxPixivLogo } from '../../design-system'
 const categoryIcons = {
     appearance: 'picture',
     browsing: 'grid',
-    index: 'search',
-    inference: 'sparkle',
     network: 'cloud',
     storage: 'storage',
     window: 'window',

@@ -25,9 +25,9 @@ describe('buildQuery', () => {
                 cursor: undefined,
                 search: '',
                 tagIds: ['a', 'b'],
-                semantic: 'true',
+                offset: '40',
             }),
-        ).toBe('?limit=200&tagIds=a%2Cb&semantic=true')
+        ).toBe('?limit=200&tagIds=a%2Cb&offset=40')
     })
 
     it('没有有效参数时返回空串', () => {

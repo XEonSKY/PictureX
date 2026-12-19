@@ -26,9 +26,7 @@ const networkPayloadSchema = z.object({
     proxyScope: z.enum(['all', 'modules']),
     /** 按模块启用 */
     proxyModules: z.object({
-        models: z.boolean().default(false),
         pixiv: z.boolean().default(false),
-        ai: z.boolean().default(false),
         updates: z.boolean().default(false),
     }),
 })

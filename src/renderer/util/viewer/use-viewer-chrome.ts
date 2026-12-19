@@ -19,14 +19,10 @@ export interface ViewerChromeOptions {
     readonly trash: () => boolean
     /** 动图播放器（支持状态）。 */
     readonly playerEl: Ref<{ readonly supported?: boolean } | null>
-    /** AI 打标模型是否就绪。 */
-    readonly taggerReady: Ref<boolean>
     /** 当前设备像素比。 */
     readonly devicePixelRatio: Ref<number>
     /** 详情抽屉是否打开。 */
     readonly infoOpen: Ref<boolean>
-    /** 相似抽屉是否打开。 */
-    readonly similarOpen: Ref<boolean>
 }
 
 /** 创建工具条能力与舞台背景组合式。 */
@@ -43,13 +39,8 @@ export function useViewerChrome(options: ViewerChromeOptions) {
         }
         if (!options.trash() && asset !== null) {
             capabilities.push('save', 'info', 'tags')
-            if (!options.isVideo()) {
-                if (options.taggerReady.value) {
-                    capabilities.push('aiTag')
-                }
-                if (asset.originalUrl !== null) {
-                    capabilities.push('edit')
-                }
+            if (!options.isVideo() && asset.originalUrl !== null) {
+                capabilities.push('edit')
             }
         }
         if (options.trash() === true && asset !== null) {
@@ -78,12 +69,7 @@ export function useViewerChrome(options: ViewerChromeOptions) {
     })
 
     /** 抽屉的无障碍名称，随当前展示的面板切换。 */
-    const panelLabel = computed(() => {
-        if (options.similarOpen.value) {
-            return t('similar.title')
-        }
-        return options.infoOpen.value ? t('viewer.info') : t('tags.panel')
-    })
+    const panelLabel = computed(() => (options.infoOpen.value ? t('viewer.info') : t('tags.panel')))
 
     return { chromeCapabilities, backdropStyle, panelLabel }
 }

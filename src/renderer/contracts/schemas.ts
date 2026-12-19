@@ -157,32 +157,7 @@ export const assetPageSchema = z.object({
     nextCursor: z.string().nullable(),
     /** 当前过滤条件下的总条数，与分页无关；旧实现可能缺省 */
     total: z.number().int().nonnegative().optional(),
-    /** 语义检索相关性分数，键为资产序号字符串 */
-    scores: z.record(z.string(), z.number()).optional(),
-    /** 开启查询翻译时实际用于检索的英文查询 */
-    translatedQuery: z.string().optional(),
 })
-
-/** 相似图片检索结果：按余弦相似度从高到低排序。 */
-export const similarAssetsSchema = z.object({
-    /** 相似资产摘要，不含查询资产本身 */
-    items: z.array(assetSummarySchema),
-    /** 相似度分数，键为资产序号字符串 */
-    scores: z.record(z.string(), z.number()),
-    /**
-     * 空结果的原因：ok 表示检索正常，no-index 表示相册没有向量索引，
-     * not-indexed 表示查询资产本身还没有向量。默认 ok，旧实现缺省时按正常处理。
-     */
-    reason: z.enum(['ok', 'no-index', 'not-indexed']).default('ok'),
-})
-
-/**
- * 推理引擎。
- *
- * 只提供实际可用的后端：DirectML（Windows 显卡）与 CPU。
- * OpenVINO 暂不作为可选项：当前 onnxruntime-node 原生绑定无法加载模块 EP。
- */
-export const inferenceEngineSchema = z.enum(['auto', 'cpu', 'dml'])
 
 /** 代理模式。 */
 export const proxyModeSchema = z.enum(['system', 'global', 'none'])
@@ -205,15 +180,9 @@ export const pixivConnectionModeSchema = z.enum(['proxy', 'direct', 'enhanced'])
 
 /** 按模块启用代理。 */
 export const proxyModulesSchema = z.object({
-    models: z.boolean().default(true),
     pixiv: z.boolean().default(true),
-    ai: z.boolean().default(true),
     updates: z.boolean().default(true),
 })
-
-/** HuggingFace 镜像模式。 */
-/** HuggingFace 下载源：只有官方与镜像两种，默认镜像。 */
-export const hfMirrorModeSchema = z.enum(['official', 'mirror'])
 
 /**
  * 可绑定键位的动作 id 白名单。
@@ -440,9 +409,6 @@ export const settingsSchema = z.object({
     advancedVisuals: z.boolean().default(true),
     hardwareAcceleration: z.boolean().default(true),
     followSystemScale: z.boolean().default(true),
-    inferenceEngine: inferenceEngineSchema.default('auto'),
-    inferenceDevice: z.string().min(1).default('auto'),
-    hfMirrorMode: hfMirrorModeSchema.default('mirror'),
     proxyMode: proxyModeSchema.default('system'),
     /** 代理协议（三段式：协议 + 地址 + 端口）。 */
     proxyProtocol: proxyProtocolSchema.default('http'),
@@ -452,9 +418,7 @@ export const settingsSchema = z.object({
     proxyPort: z.number().int().min(1).max(65535).default(10808),
     proxyScope: proxyScopeSchema.default('all'),
     proxyModules: proxyModulesSchema.default({
-        models: true,
         pixiv: true,
-        ai: true,
         updates: true,
     }),
     /** Pixiv 连接方式 */
@@ -497,16 +461,6 @@ export const settingsSchema = z.object({
     pixivHiddenAuthors: z.array(z.string().trim().min(1)).default([]),
     /** 是否隐藏 AI 生成作品（上游 illust_ai_type = 2） */
     pixivHideAiWorks: z.boolean().default(false),
-    /** AI 索引方式：零样本 CLIP 或生成式 ViT-GPT2 */
-    taggingMode: z.enum(['zero-shot', 'generative']).default('zero-shot'),
-    /** 导入完成后自动排队建立索引（标签与向量） */
-    autoIndex: z.boolean().default(true),
-    /** 把向量索引缓存导出到相册根，便于迁移设备 */
-    vectorCacheExport: z.boolean().default(true),
-    /** 检索前把非英文查询翻译为英文，默认关闭 */
-    queryTranslation: z.boolean().default(false),
-    /** 查询翻译小模型挡位，默认 0.6B */
-    queryTranslationModel: z.enum(['qwen3-0.6b', 'qwen3-1.7b']).default('qwen3-0.6b'),
     developerMode: z.boolean().default(false),
     debugApiPort: z.number().int().min(1024).max(65535).nullable().default(null),
     /** 启动后自动续跑上次未完成的任务 */
@@ -863,108 +817,6 @@ export const fsStatSchema = z.object({
     exists: z.boolean(),
     isDirectory: z.boolean(),
     size: z.number().int().nonnegative(),
-})
-
-/** 推理引擎的执行设备。 */
-export const inferenceExecutionDeviceSchema = z.object({
-    id: z.string().min(1),
-    label: z.string().min(1),
-    available: z.boolean(),
-})
-
-/** 推理引擎信息。 */
-export const inferenceEngineInfoSchema = z.object({
-    id: inferenceEngineSchema,
-    label: z.string().min(1),
-    available: z.boolean(),
-    devices: z.array(inferenceExecutionDeviceSchema),
-})
-
-/** AI 推理引擎探测结果。 */
-export const aiDeviceSchema = z.object({
-    /** 用户配置的引擎（auto 表示自动） */
-    configured: inferenceEngineSchema,
-    /** 用户配置的执行设备（auto 表示自动） */
-    configuredDevice: z.string().min(1),
-    /** 实际生效的引擎 */
-    active: inferenceEngineSchema,
-    /** 实际生效的执行设备 */
-    activeDevice: z.string().min(1),
-    /** 配置的引擎不可用时是否已回退 */
-    fallback: z.boolean(),
-    /** 检测到的硬件 */
-    hardware: z.object({
-        cpu: z.string(),
-        gpus: z.array(z.string()),
-    }),
-    /** 推理运行时实际提供的执行后端（cpu / dml / webgpu …） */
-    backends: z.array(z.string()).default([]),
-    engines: z.array(inferenceEngineInfoSchema),
-})
-
-/** 推理测速请求。 */
-export const benchmarkInferenceBodySchema = z.object({
-    engine: inferenceEngineSchema.default('auto'),
-    device: z.string().default('auto'),
-    images: z.number().int().min(1).max(20).default(3),
-})
-
-/** 推理测速结果。 */
-export const benchmarkInferenceResultSchema = z.object({
-    engine: inferenceEngineSchema,
-    device: z.string().min(1),
-    images: z.number().int().positive(),
-    latencyMs: z.number().nonnegative(),
-    imagesPerSecond: z.number().nonnegative(),
-    fallback: z.boolean(),
-})
-
-/** AI 索引请求。 */
-export const tagAssetsBodySchema = z.object({
-    seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
-    limit: z.number().int().min(1).max(1000).default(200),
-    mode: z.enum(['zero-shot', 'generative']).default('zero-shot'),
-    /** 只补向量，不重算标签 */
-    vectorOnly: z.boolean().default(false),
-})
-
-/** AI 索引结果。 */
-export const tagAssetsResultSchema = z.object({
-    tagged: z.number().int().nonnegative(),
-    /** 成功写入或更新向量的资产数 */
-    indexed: z.number().int().nonnegative(),
-    skipped: z.number().int().nonnegative(),
-    failed: z.number().int().nonnegative(),
-})
-
-/** 向量索引状态。 */
-export const vectorIndexStatusSchema = z.object({
-    /** 当前向量模型标识 */
-    modelId: z.string(),
-    /** 向量维度 */
-    dim: z.number().int().positive(),
-    /** 量化方式 */
-    quant: z.string(),
-    /** 已收录向量数量 */
-    indexed: z.number().int().nonnegative(),
-    /** 相册内可用资产总数 */
-    total: z.number().int().nonnegative(),
-    /** 模型升级导致的过期向量数量 */
-    stale: z.number().int().nonnegative(),
-    /** 相册向量库缓存概况，未导出时为 null */
-    cache: z
-        .object({
-            vectors: z.number().int().nonnegative(),
-            bytes: z.number().int().nonnegative(),
-            exportedAt: z.number().int().nonnegative(),
-        })
-        .nullable(),
-})
-
-/** 模型文件路径参数。 */
-export const modelFileParamsSchema = z.object({
-    modelId: z.string().min(1),
-    fileId: z.string().min(1),
 })
 
 /** 缩略图预热请求。 */
@@ -1380,53 +1232,6 @@ export const importTagsResultSchema = z.object({
     removed: z.number().int().nonnegative(),
     /** 名称非法或与已有标签冲突而被跳过的条目数 */
     skipped: z.number().int().nonnegative(),
-})
-
-/** 模型文件状态。 */
-export const modelFileStatusSchema = z.object({
-    id: z.string().min(1),
-    filename: z.string().min(1),
-    size: z.number().int().nonnegative(),
-    installed: z.boolean(),
-})
-
-/** 模型状态。 */
-export const modelStatusSchema = z.object({
-    id: z.string().min(1),
-    name: z.string().min(1),
-    kind: z.enum(['zero-shot', 'generative', 'external', 'translation']),
-    version: z.string(),
-    device: z.enum(['cpu', 'gpu', 'auto']),
-    installed: z.boolean(),
-    desc: z.string().optional(),
-    files: z.array(modelFileStatusSchema),
-})
-
-/** 模型列表。 */
-/** 单个下载源的探测结果。 */
-export const modelSourceProbeSchema = z.object({
-    /** 是否可达 */
-    reachable: z.boolean(),
-    /** 耗时毫秒 */
-    latencyMs: z.number().int().nonnegative(),
-    /** 不可达原因；可达时为空串 */
-    reason: z.string(),
-})
-
-/** 下载源测试结果：官方与镜像各一条。 */
-export const modelSourceTestSchema = z.object({
-    /** 官方源探测结果 */
-    official: modelSourceProbeSchema,
-    /** 镜像源探测结果 */
-    mirror: modelSourceProbeSchema,
-    /** 当前设置实际使用的基地址 */
-    current: z.string().min(1),
-})
-
-/** 模型清单响应。 */
-export const modelListSchema = z.object({
-    root: z.string(),
-    items: z.array(modelStatusSchema),
 })
 
 /** Pixiv 状态。 */
@@ -2722,7 +2527,7 @@ export const batchAssetsResultSchema = z.object({
     affected: z.number().int().nonnegative(),
 })
 
-/** 运行诊断快照：数据库、缩略图、向量、日志与任务分布。 */
+/** 运行诊断快照：数据库、缩略图、日志与任务分布。 */
 export const systemDiagnosticsSchema = z.object({
     /** 引擎启动时间戳 */
     startedAt: z.number().int().nonnegative(),
@@ -2738,13 +2543,6 @@ export const systemDiagnosticsSchema = z.object({
         failed: z.number().int().nonnegative(),
         /** pack 文件总字节数 */
         packBytes: z.number().int().nonnegative(),
-    }),
-    /** 向量库概况 */
-    vectors: z.object({
-        /** 向量条目数 */
-        rows: z.number().int().nonnegative(),
-        /** 覆盖的相册数 */
-        albums: z.number().int().nonnegative(),
     }),
     /** 日志概况 */
     logs: z.object({
@@ -3024,9 +2822,6 @@ export type Settings = z.infer<typeof settingsSchema>
 /** 健康检查类型。 */
 export type HealthStatus = z.infer<typeof healthSchema>
 
-/** 相似图片检索结果类型。 */
-export type SimilarAssets = z.infer<typeof similarAssetsSchema>
-
 /** 标签导出文档类型。 */
 export type TagExport = z.infer<typeof tagExportSchema>
 
@@ -3141,27 +2936,6 @@ export type FsEntries = z.infer<typeof fsEntriesSchema>
 /** 路径状态类型。 */
 export type FsStat = z.infer<typeof fsStatSchema>
 
-/** AI 设备类型。 */
-export type AiDevice = z.infer<typeof aiDeviceSchema>
-
-/** 推理引擎类型。 */
-export type InferenceEngine = z.infer<typeof inferenceEngineSchema>
-
-/** 推理引擎信息类型。 */
-export type InferenceEngineInfo = z.infer<typeof inferenceEngineInfoSchema>
-
-/** 推理测速请求类型。 */
-export type BenchmarkInferenceBody = z.infer<typeof benchmarkInferenceBodySchema>
-
-/** 推理测速结果类型。 */
-export type BenchmarkInferenceResult = z.infer<typeof benchmarkInferenceResultSchema>
-
-/** AI 打标请求类型。 */
-export type TagAssetsBody = z.infer<typeof tagAssetsBodySchema>
-
-/** AI 打标结果类型。 */
-export type TagAssetsResult = z.infer<typeof tagAssetsResultSchema>
-
 /** 标签排序方式。 */
 export type TagSort = z.infer<typeof tagSortSchema>
 
@@ -3170,9 +2944,6 @@ export type TagQuery = z.infer<typeof tagQuerySchema>
 
 /** 标签分页结果。 */
 export type TagPage = z.infer<typeof tagPageSchema>
-
-/** 向量索引状态类型。 */
-export type VectorIndexStatus = z.infer<typeof vectorIndexStatusSchema>
 
 /** 缩略图预热结果类型。 */
 export type WarmThumbnailsResult = z.infer<typeof warmThumbnailsResultSchema>
@@ -3239,15 +3010,6 @@ export type GlobalTag = z.infer<typeof globalTagSchema>
 
 /** 全局标签列表类型。 */
 export type GlobalTagList = z.infer<typeof globalTagListSchema>
-
-/** 模型文件状态类型。 */
-export type ModelFileStatus = z.infer<typeof modelFileStatusSchema>
-
-/** 模型状态类型。 */
-export type ModelStatus = z.infer<typeof modelStatusSchema>
-
-/** 模型列表类型。 */
-export type ModelList = z.infer<typeof modelListSchema>
 
 /** Pixiv 状态类型。 */
 export type PixivStatus = z.infer<typeof pixivStatusSchema>

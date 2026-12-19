@@ -61,8 +61,6 @@ const props = withDefaults(
         progressLabel?: string | null
         /** 进度条右侧读数，如「46%」或「1.2 MB」 */
         progressDetail?: string | null
-        /** AI 打标进行中 */
-        aiTagging?: boolean
         /** 信息面板按下态 */
         infoActive?: boolean
         /** 标签面板按下态 */
@@ -99,7 +97,6 @@ const props = withDefaults(
         progress: null,
         progressLabel: null,
         progressDetail: null,
-        aiTagging: false,
         infoActive: false,
         tagsActive: false,
         windowDrag: false,
@@ -147,8 +144,6 @@ const emit = defineEmits<{
     info: []
     /** 标签面板 */
     tags: []
-    /** AI 打标 */
-    'ai-tag': []
     /** 从回收站恢复 */
     restore: []
     /** 切换全屏 */
@@ -408,17 +403,6 @@ function onZoomFocus(event: FocusEvent): void {
             @click="emit('tags')"
         >
             <PxIcon name="tag" :size="16" />
-        </PxIconButton>
-        <PxIconButton
-            class="chrome__action"
-            type="text"
-            size="small"
-            :label="t('viewer.aiTag')"
-            :disabled="!has('aiTag') || props.aiTagging"
-            :loading="props.aiTagging"
-            @click="emit('ai-tag')"
-        >
-            <PxIcon name="sparkle" :size="16" />
         </PxIconButton>
         <PxButton
             class="chrome__help"

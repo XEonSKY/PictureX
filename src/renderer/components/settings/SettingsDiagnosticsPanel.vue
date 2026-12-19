@@ -192,12 +192,6 @@ onMounted(() => {
                     </dd>
                 </div>
                 <div class="diag__row">
-                    <dt class="diag__label">
-                        {{ t('diagnostics.vectors', { albums: diagnostics.vectors.albums }) }}
-                    </dt>
-                    <dd class="diag__value">{{ diagnostics.vectors.rows }}</dd>
-                </div>
-                <div class="diag__row">
                     <dt class="diag__label">{{ t('diagnostics.logs') }}</dt>
                     <dd class="diag__value">
                         <span class="diag__log">{{ latestLogText }}</span>

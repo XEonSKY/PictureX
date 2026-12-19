@@ -25,8 +25,6 @@ export interface HomeFilters {
     sort: AssetSortField
     /** 排序方向 */
     direction: AssetSortDirection
-    /** 关键词按语义检索，而不是按文件名匹配 */
-    semantic: boolean
 }
 
 /** 创建首页资产列表组合式所需的外部状态。 */
@@ -108,8 +106,8 @@ export interface UseHomeAssets {
         sort: AssetSortField
         direction: AssetSortDirection
     }) => void
-    /** 应用搜索栏的关键词与语义开关 */
-    onSearchQuery: (query: { search: string; semantic: boolean }) => void
+    /** 应用搜索栏的关键词 */
+    onSearchQuery: (query: { search: string }) => void
     /** 按标签筛选当前相册 */
     filterByTag: (tagId: string, tagName: string) => void
     /** 清除标签筛选 */
@@ -190,22 +188,6 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
                 id,
         ),
     )
-
-    /**
-     * 判断当前是否处于语义检索状态。
-     *
-     * 语义检索只在有关键词时生效，空关键词仍然恢复普通列表。
-     *
-     * @returns 是否为语义检索
-     */
-    function isSemanticQuery(): boolean {
-        // 语义检索只在「搜索」标签页生效；媒体/收藏等页签的关键词只做文件名与标签等文本匹配。
-        return (
-            tab.value === 'search' &&
-            filters.value.semantic &&
-            filters.value.search.trim().length > 0
-        )
-    }
 
     /** 列表来源：媒体页与收藏页共用同一套分页、游标与错误处理。 */
     type ListKind = 'assets' | 'favorites'
@@ -299,19 +281,15 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             loadingMore.value = false
         }
         const requestId = state.bump()
-        // 语义检索与连续输入最重：旧请求还在跑时先 abort，省掉引擎侧的无效计算。
+        // 连续输入/切筛选时旧请求还在跑，先 abort 省掉引擎侧的无效计算。
         listAbort?.abort()
         const abort = new AbortController()
         listAbort = abort
         try {
-            const semantic = isSemanticQuery()
             const page = await listAssets(album.id, {
-                ...(!semantic && append && state.cursor.value
-                    ? { cursor: state.cursor.value }
-                    : {}),
-                ...(!semantic && offset !== undefined && !append ? { offset } : {}),
+                ...(append && state.cursor.value ? { cursor: state.cursor.value } : {}),
+                ...(offset !== undefined && !append ? { offset } : {}),
                 search: filters.value.search || undefined,
-                ...(semantic ? { semantic: true } : {}),
                 ...(filters.value.tagIds.length > 0 ? { tagIds: filters.value.tagIds } : {}),
                 favorite: kind === 'favorites' || filters.value.favorite || undefined,
                 sort: filters.value.sort,
@@ -326,24 +304,13 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
                 state.start.value = offset
                 state.items.value = page.items
             } else {
-                state.items.value = nextAssetPageItems(
-                    state.items.value,
-                    page.items,
-                    append,
-                    semantic,
-                )
+                state.items.value = nextAssetPageItems(state.items.value, page.items, append)
                 if (!append) {
                     state.start.value = 0
                 }
             }
-            // 语义检索一次返回完整结果，不再翻页
-            state.cursor.value = semantic ? null : page.nextCursor
-            state.total.value = nextAssetTotal(
-                state.total.value,
-                page.total,
-                page.items.length,
-                semantic,
-            )
+            state.cursor.value = page.nextCursor
+            state.total.value = nextAssetTotal(state.total.value, page.total, page.items.length)
             if (kind === 'favorites') {
                 favoritesLoaded.value = true
             }
@@ -415,7 +382,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      * @returns 无
      */
     function loadMoreAssets(): void {
-        if (activeAlbum.value && !isSemanticQuery()) {
+        if (activeAlbum.value) {
             void loadAssets(activeAlbum.value, true)
         }
     }
@@ -426,7 +393,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      * @returns 无
      */
     function loadMoreFavorites(): void {
-        if (activeAlbum.value && !isSemanticQuery()) {
+        if (activeAlbum.value) {
             void loadFavorites(activeAlbum.value, true)
         }
     }
@@ -443,7 +410,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      */
     function seekList(kind: ListKind, index: number): void {
         const album = activeAlbum.value
-        if (!album || isSemanticQuery()) {
+        if (!album) {
             return
         }
         const state = listStateOf(kind)
@@ -539,14 +506,13 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
     }
 
     /**
-     * 执行检索：有关键词时按语义或文件名查询，清空后恢复普通分页列表。
+     * 执行检索：有关键词时按文件名与标签查询，清空后恢复普通分页列表。
      *
-     * @param query 搜索栏回传的关键词与语义开关
+     * @param query 搜索栏回传的关键词
      * @returns 无
      */
-    function onSearchQuery(query: { search: string; semantic: boolean }): void {
+    function onSearchQuery(query: { search: string }): void {
         filters.value.search = query.search
-        filters.value.semantic = query.semantic
         assetTotal.value = null
         favoriteTotal.value = null
         const album = activeAlbum.value

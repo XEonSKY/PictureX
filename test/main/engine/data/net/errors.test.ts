@@ -28,9 +28,9 @@ describe('describeFetchError', () => {
 
     it('缺少 syscall 时只输出 code 与主机', () => {
         const error = new TypeError('fetch failed', {
-            cause: { code: 'CERT_HAS_EXPIRED', hostname: 'huggingface.co' },
+            cause: { code: 'CERT_HAS_EXPIRED', hostname: 'example.com' },
         })
-        expect(describeFetchError(error)).toBe('CERT_HAS_EXPIRED huggingface.co')
+        expect(describeFetchError(error)).toBe('CERT_HAS_EXPIRED example.com')
     })
 
     it('没有 cause 时退回自身 message', () => {

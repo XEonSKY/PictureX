@@ -66,7 +66,6 @@ jobs:
             - name: Install
               env:
                   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-                  ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
               run: npm ci
 
             # NSIS / dmg 等打包工具链下载缓存
@@ -82,7 +81,6 @@ jobs:
             - name: Check (release gate)
               env:
                   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-                  ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
               run: npm run check
 
             # 签名与公证材料（BLD-07）：平台各自使用独立 secrets，避免 Windows 自签 PFX 被
@@ -155,13 +153,17 @@ jobs:
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
                   name: picturex-${{ matrix.platform }}-${{ matrix.arch }}
+                  # 发行版资产白名单：只上传更新清单 + 三平台安装包与各自 blockmap；
+                  # 不上传 builder-debug.yml、macOS zip/zip.blockmap 等其余产物。
                   path: |
-                      dist/desktop/*.exe
-                      dist/desktop/*.dmg
-                      dist/desktop/*.zip
+                      dist/desktop/latest-linux.yml
+                      dist/desktop/latest-mac.yml
+                      dist/desktop/latest.yml
                       dist/desktop/*.AppImage
-                      dist/desktop/*.blockmap
-                      dist/desktop/*.yml
+                      dist/desktop/*.dmg
+                      dist/desktop/*.dmg.blockmap
+                      dist/desktop/*-setup.exe
+                      dist/desktop/*-setup.exe.blockmap
                   if-no-files-found: error
                   retention-days: 3
 

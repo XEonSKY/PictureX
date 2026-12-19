@@ -331,7 +331,7 @@ describe('相册搜索与排序', () => {
 })
 
 describe('运行诊断', () => {
-    it('返回数据库、缩略图、向量、日志与任务分布', async () => {
+    it('返回数据库、缩略图、日志与任务分布', async () => {
         await setup(1)
 
         const diagnostics = (await call('/system/diagnostics')) as {
@@ -339,7 +339,6 @@ describe('运行诊断', () => {
             uptimeMs: number
             dbBytes: number
             thumb: { rows: number; failed: number; packBytes: number }
-            vectors: { rows: number; albums: number }
             logs: { dir: string; latestFile: string | null; latestBytes: number }
             tasks: Record<string, number>
         }
@@ -349,8 +348,6 @@ describe('运行诊断', () => {
         expect(diagnostics.thumb.rows).toBeGreaterThanOrEqual(0)
         expect(diagnostics.thumb.failed).toBeGreaterThanOrEqual(0)
         expect(diagnostics.thumb.packBytes).toBeGreaterThanOrEqual(0)
-        expect(diagnostics.vectors.rows).toBeGreaterThanOrEqual(0)
-        expect(diagnostics.vectors.albums).toBeGreaterThanOrEqual(0)
         expect(diagnostics.logs.dir.endsWith('logs')).toBe(true)
         expect(diagnostics.logs.latestBytes).toBeGreaterThanOrEqual(0)
         expect(diagnostics.tasks['completed']).toBeGreaterThanOrEqual(1)
@@ -449,25 +446,6 @@ describe('多源导入', () => {
         expect(assets.map((item) => item.filename).sort()).toEqual(
             ['a.jpg', 'img-0.jpg', 'single.png'].sort(),
         )
-    })
-})
-
-describe('相似图片检索', () => {
-    it('未建立向量时返回空结果而不是报错', async () => {
-        const albumId = await setup(2)
-        const items = await listAssets(albumId)
-        const seq = items[0]?.seq as number
-
-        const similar = (await call(
-            '/albums/' + albumId + '/assets/' + String(seq) + '/similar',
-        )) as {
-            items: AssetItem[]
-            scores: Record<string, number>
-            reason: string
-        }
-        expect(similar.items).toEqual([])
-        expect(similar.scores).toEqual({})
-        expect(similar.reason).toBe('no-index')
     })
 })
 

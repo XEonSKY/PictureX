@@ -90,7 +90,7 @@ function check(ok: boolean, message: string): void {
 }
 
 /** 每项原生依赖必须独立存在。 */
-const requiredModules = ['sharp', 'onnxruntime-node', 'ffmpeg-static', 'ffprobe-static']
+const requiredModules = ['sharp', 'ffmpeg-static', 'ffprobe-static']
 
 let inspected = 0
 

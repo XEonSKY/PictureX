@@ -60,7 +60,7 @@ async function createTempEngine(events?: (event: EngineEvent) => void): Promise<
         JSON.stringify({
             version: configVersion,
             dataDir: null,
-            settings: { ...defaultSettings, hfMirrorMode: 'official', proxyMode: 'none' },
+            settings: { ...defaultSettings, proxyMode: 'none' },
         }),
     )
     engine = await createEngine({

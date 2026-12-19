@@ -31,7 +31,7 @@ async function createFixture(): Promise<{ created: Engine; db: AppDatabase; albu
         JSON.stringify({
             version: 1,
             dataDir: null,
-            settings: { ...defaultSettings, hfMirrorMode: 'official' },
+            settings: { ...defaultSettings },
         }),
     )
     engine = await createEngine({

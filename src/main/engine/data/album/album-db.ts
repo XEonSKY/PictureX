@@ -7,21 +7,17 @@ import type { AppDatabase } from '../database'
 /**
  * 相册包内的便携数据库集合。
  *
- * 相册数据目录（普通相册为 `.px`，关联相册为数据根 `link/<相册ID>`）下有三个库：
- * - `index.db`：权威索引（资产、标签、LQIP、设置镜像）；
+ * 相册数据目录（普通相册为 `.px`，关联相册为数据根 `link/<相册ID>`）下只有：
+ * - `index.db`：权威索引（资产、标签、LQIP）；
  * - `sync.db` 已移除：序号、快照指针与计数改存 `index.db.meta`；
- * - `vectors.db`：向量索引缓存。
+ * - `vectors.db` 随 AI/向量能力移除，不再创建或读取。
  *
  * `app.db` 仍是运行时索引：写操作后增量同步到 `index.db`；打开相册时若 `app.db`
- * 中该册为空，则从 `index.db` 恢复。`vectors.db` 是派生数据，
- * 允许重建，不参与跨库事务。
+ * 中该册为空，则从 `index.db` 恢复。
  */
 
 /** 权威索引库文件名。 */
 const INDEX_DB_NAME = 'index.db'
-
-/** 向量缓存库文件名。 */
-const VECTORS_DB_NAME = 'vectors.db'
 
 /** 同时保持打开的相册库连接上限；超出后按最近最少使用关闭最旧的连接。 */
 const MAX_OPEN_ALBUMS = 16
@@ -86,25 +82,6 @@ CREATE INDEX IF NOT EXISTS assets_added_idx ON assets (added_at DESC);
 CREATE INDEX IF NOT EXISTS asset_tags_tag_idx ON asset_tags (tag_id);
 `
 
-/** 向量缓存库结构。 */
-const vectorsDatabaseSchema = `
-CREATE TABLE IF NOT EXISTS vector_meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS vectors (
-    seq INTEGER PRIMARY KEY,
-    model_id TEXT NOT NULL,
-    dim INTEGER NOT NULL,
-    quant TEXT NOT NULL,
-    vec BLOB NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS vectors_model_idx ON vectors (model_id, dim, quant);
-`
-
 /** app.db 资产行。 */
 interface AssetRow {
     seq: number
@@ -154,16 +131,6 @@ export function albumIndexDatabasePath(dataDir: string): string {
 }
 
 /**
- * 向量缓存库路径。
- *
- * @param dataDir 相册数据目录
- * @returns `vectors.db` 绝对路径
- */
-export function albumVectorsDatabasePath(dataDir: string): string {
-    return join(dataDir, VECTORS_DB_NAME)
-}
-
-/**
  * 打开（必要时创建）相册数据目录下的某个数据库，并确保结构。
  *
  * 所有相册库统一关闭 WAL、设定忙等待上限；写入由相册写入锁在应用层串行化。
@@ -209,16 +176,6 @@ function openAlbumDatabaseFile(dataDir: string, name: string, schema: string): D
  */
 export function openAlbumDatabase(dataDir: string): DatabaseSync {
     return openAlbumDatabaseFile(dataDir, INDEX_DB_NAME, indexDatabaseSchema)
-}
-
-/**
- * 打开（必要时创建）相册向量缓存库并确保结构。
- *
- * @param dataDir 相册数据目录
- * @returns 向量库连接
- */
-export function openAlbumVectorsDatabase(dataDir: string): DatabaseSync {
-    return openAlbumDatabaseFile(dataDir, VECTORS_DB_NAME, vectorsDatabaseSchema)
 }
 
 /**
@@ -275,15 +232,13 @@ function closeAlbumDatabaseByPath(path: string): void {
 }
 
 /**
- * 关闭并移除相册的全部库连接（索引、同步、向量）。
+ * 关闭并移除相册的索引库连接。
  *
  * @param dataDir 相册数据目录
  * @returns 无
  */
 export function closeAlbumDatabase(dataDir: string): void {
-    for (const path of [albumIndexDatabasePath(dataDir), albumVectorsDatabasePath(dataDir)]) {
-        closeAlbumDatabaseByPath(path)
-    }
+    closeAlbumDatabaseByPath(albumIndexDatabasePath(dataDir))
 }
 
 /**

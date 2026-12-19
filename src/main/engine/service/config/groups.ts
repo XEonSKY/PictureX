@@ -26,16 +26,6 @@ export const configGroups = {
         defaultZoom: 'viewerDefaultZoom',
         videoMutedByDefault: 'videoMutedByDefault',
     },
-    indexing: {
-        engine: 'inferenceEngine',
-        device: 'inferenceDevice',
-        mirror: 'hfMirrorMode',
-        taggingMode: 'taggingMode',
-        autoIndex: 'autoIndex',
-        vectorCacheExport: 'vectorCacheExport',
-        queryTranslation: 'queryTranslation',
-        queryTranslationModel: 'queryTranslationModel',
-    },
     network: {
         proxyMode: 'proxyMode',
         proxyProtocol: 'proxyProtocol',

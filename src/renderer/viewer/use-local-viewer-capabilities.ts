@@ -1,5 +1,5 @@
 /**
- * 独立文件查看器的工具条能力：按媒体类型、关联资产、模型状态与窗口形态拼装。
+ * 独立文件查看器的工具条能力：按媒体类型、关联资产与窗口形态拼装。
  */
 import { computed, type ComputedRef, type Ref } from 'vue'
 import type { ViewerMedia } from '../contracts'
@@ -17,8 +17,6 @@ export interface LocalViewerCapabilitiesOptions {
     readonly linkedAsset: ComputedRef<{ readonly albumId: string; readonly seq: number } | null>
     /** 是否独立查看器窗口。 */
     readonly standalone: Ref<boolean>
-    /** AI 打标模型是否就绪。 */
-    readonly taggerReady: Ref<boolean>
 }
 
 /** 创建工具条能力组合式。 */
@@ -38,13 +36,6 @@ export function useLocalViewerCapabilities(options: LocalViewerCapabilitiesOptio
         }
         if (hasMedia && !options.isVideo.value) {
             capabilities.push('edit')
-        }
-        if (
-            options.linkedAsset.value !== null &&
-            !options.isVideo.value &&
-            options.taggerReady.value
-        ) {
-            capabilities.push('aiTag')
         }
         if (!options.standalone.value) {
             capabilities.push('close')

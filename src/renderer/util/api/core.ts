@@ -61,6 +61,53 @@ export function createRequest(
 }
 
 /**
+ * 等待请求完成，同时在渲染层监听 AbortSignal。
+ *
+ * AbortSignal 不能跨 contextBridge 传递（原型方法会被剥离），所以取消信号只留在
+ * 渲染层：中止时调用 bridge.engine.cancel(id) 通知引擎，并立即以 UNAVAILABLE 结束本地等待。
+ *
+ * @param pending 桥接返回的响应 Promise
+ * @param signal 本地取消信号
+ * @param cancel 通知 preload/引擎取消请求 id
+ * @returns 响应信封
+ */
+function awaitWithAbort<T>(
+    pending: Promise<T>,
+    signal: AbortSignal,
+    cancel: () => void,
+): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const cleanup = (): void => {
+            signal.removeEventListener('abort', onAbort)
+        }
+        const onAbort = (): void => {
+            cleanup()
+            try {
+                cancel()
+            } catch {
+                // 取消失败不影响本地立即结束等待，避免界面卡在加载状态。
+            }
+            reject(new EngineRequestError('UNAVAILABLE', '请求已取消'))
+        }
+        pending.then(
+            (value) => {
+                cleanup()
+                resolve(value)
+            },
+            (error: unknown) => {
+                cleanup()
+                reject(error)
+            },
+        )
+        if (signal.aborted) {
+            onAbort()
+            return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+    })
+}
+
+/**
  * 发送请求并解包数据。
  * @typeParam T 数据类型
  * @param envelope 请求信封
@@ -79,10 +126,24 @@ export async function requestData<T>(
     if (!bridge) {
         throw new EngineRequestError('UNAVAILABLE', '引擎接口尚未就绪')
     }
+    const signal = options?.signal
+    if (signal?.aborted === true) {
+        throw new EngineRequestError('UNAVAILABLE', '请求已取消')
+    }
     let response: Awaited<ReturnType<typeof bridge.engine.invoke<T>>>
     try {
-        response = await bridge.engine.invoke<T>(envelope, options)
+        // 只传可结构化克隆的请求信封；signal 留在渲染层，取消通过 cancel(id) 单独通知。
+        const pending = bridge.engine.invoke<T>(envelope)
+        response =
+            signal === undefined
+                ? await pending
+                : await awaitWithAbort(pending, signal, () => {
+                      bridge.engine.cancel(envelope.id)
+                  })
     } catch (caught) {
+        if (caught instanceof EngineRequestError) {
+            throw caught
+        }
         // 端口丢失、超时等传输层异常统一收敛成 EngineRequestError，调用方只需处理一种错误类型。
         const message = describeIpcError(caught, String(caught))
         throw new EngineRequestError('IPC_FAILED', message)

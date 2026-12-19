@@ -84,11 +84,6 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
         for (const size of thumbTiers) {
             packBytes += await thumbPackSize(cacheRoot, size)
         }
-        const vectorRow = database
-            .prepare(
-                `SELECT COUNT(*) AS total, COUNT(DISTINCT album_id) AS albums FROM asset_vectors`,
-            )
-            .get() as { total: number; albums: number }
         // 日志目录可能尚未创建（未写过任何日志），此时按空处理。
         const logsDir = join(options.dataDir, 'logs')
         let latestFile: string | null = null
@@ -129,10 +124,6 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
                 rows: thumbRow.total,
                 failed: thumbRow.failed,
                 packBytes,
-            },
-            vectors: {
-                rows: vectorRow.total,
-                albums: vectorRow.albums,
             },
             logs: {
                 dir: logsDir,
