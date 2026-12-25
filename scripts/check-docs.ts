@@ -64,11 +64,11 @@ for (const file of files) {
 }
 
 if (missing.length > 0) {
-    console.error('Markdown 链接检查失败：')
+    console.error('Markdown link check failed:')
     for (const item of missing) {
         console.error(`  ${item}`)
     }
     process.exit(1)
 }
 
-console.log(`Markdown 链接检查通过（${files.length} 个文件）。`)
+console.log(`Markdown link check passed (${files.length} files).`)

@@ -1,0 +1,131 @@
+appId: com.xeonsky.picturex
+productName: PictureX
+executableName: picturex
+artifactName: PictureX-${version}-${os}-${arch}.${ext}
+# 更新源固定为 GitHub Releases：owner/repo 由打包脚本从仓库配置注入，
+# 安装包内的 app-update.yml 决定运行期检查地址。
+publish:
+    provider: github
+# 预发行版同时生成 latest.yml 与 beta.yml，两个通道都能直接取到更新清单。
+generateUpdatesFilesForAllChannels: true
+directories:
+    output: dist/desktop
+    buildResources: build
+files:
+    - dist/out/desktop/**/*
+    - package.json
+asar: true
+# 分发安装包时附带许可证。
+extraResources:
+    - from: LICENSE
+      to: LICENSE
+    # 托盘与窗口图标：build 目录不会打进 asar，主进程从 process.resourcesPath 读取。
+    - from: build/icons
+      to: icons
+    - from: build/icon.png
+      to: icon.png
+    - from: build/icon.ico
+      to: icon.ico
+# 只解包原生模块：主进程 bundle 是纯 JS，解包反而会让 asar 里的副本变成 0 字节。
+asarUnpack:
+    - '**/*.node'
+    - node_modules/sharp/**
+    - node_modules/@img/**
+    - node_modules/ffmpeg-static/**
+    - node_modules/ffprobe-static/**
+    # 计算/解码 worker 由 utilityProcess 启动（可选 PX_WORKER_POOL=child 仍走子进程），需要能在
+    # app.asar 之外被加载；连带共享 chunk 一起解包，worker 里 `require('./chunks/…')` 才能解析到实际文件。
+    - dist/out/desktop/main/hash-worker.js
+    - dist/out/desktop/main/analyze-worker.js
+    - dist/out/desktop/main/decode-worker.js
+    - dist/out/desktop/main/chunks/**
+fileAssociations:
+    - ext:
+          - jpg
+          - jpeg
+          - png
+          - webp
+          - gif
+          - bmp
+          - avif
+          - heic
+          - heif
+      name: PictureX Image
+      description: Image file
+      role: Viewer
+      mimeType: image/*
+    - ext:
+          - mp4
+          - mov
+          - webm
+          - mkv
+      name: PictureX Video
+      description: Video file
+      role: Viewer
+      mimeType: video/*
+# 自定义协议：pixiv:// 用于系统浏览器回传 OAuth 授权码，picturex:// 预留给应用外链。
+protocols:
+    - name: PictureX
+      schemes:
+          - picturex
+    - name: PictureX Pixiv Auth
+      schemes:
+          - pixiv
+
+# sharp 是原生模块，必须按 Electron 的 ABI 重建。
+npmRebuild: true
+win:
+    target:
+        - target: nsis
+          arch:
+              - x64
+    # 代码签名通过环境变量提供：CSC_LINK / CSC_KEY_PASSWORD。
+    # publisherName 必须与证书 Subject 完全一致，否则更新校验会失败。
+    # electron-builder 26 起 publisherName 归入 signtoolOptions。
+    signtoolOptions:
+        publisherName: XEonSKY
+nsis:
+    oneClick: false
+    # 按用户安装（%LOCALAPPDATA%\Programs），不需要管理员权限。
+    # perMachine 会装到 Program Files，而 electron-updater 无法提权执行安装程序，
+    # 覆盖升级会静默失败；自动更新依赖安装目录对当前用户可写。
+    perMachine: false
+    allowElevation: false
+    menuCategory: XEonSKY
+    allowToChangeInstallationDirectory: true
+    shortcutName: PictureX
+    artifactName: PictureX-${version}-win-${arch}-setup.${ext}
+linux:
+    target:
+        - target: AppImage
+          arch:
+              - x64
+    category: Graphics
+appImage:
+    artifactName: PictureX-${version}-linux-${arch}.${ext}
+mac:
+    target:
+        - target: dmg
+          arch:
+              - arm64
+    # 发行版资产白名单（2026-12-19）：只发布 dmg 与 dmg.blockmap，不再生成 macOS zip。
+    category: public.app-category.photography
+    hardenedRuntime: true
+    gatekeeperAssess: false
+    entitlements: build/entitlements.mac.plist
+    entitlementsInherit: build/entitlements.mac.plist
+    # 未配置证书前跳过公证；打包脚本在检测到 APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD /
+    # APPLE_TEAM_ID 齐全时会用 --config.mac.notarize=true 覆盖本项（见 scripts/desktop-builder.ts）。
+    notarize: false
+# Electron Fuses：加固运行时（BLD-07）。
+# 注意：不禁用 RunAsNode —— 解码子进程池用 child_process.fork + ELECTRON_RUN_AS_NODE 跑纯 Node worker
+# （见 src/main/protocols/decode-pool.ts），关掉该 fuse 会直接让 HEIC/RAW 预览崩溃。
+# enableEmbeddedAsarIntegrityValidation 默认不启用：它要求随包嵌入签名完整性校验，未配证书时开启会导致
+# 应用无法启动。打包脚本在检测到 CSC_LINK 时会用 --config.electronFuses 覆盖打开（BLD-07）。
+electronFuses:
+    onlyLoadAppFromAsar: true
+    enableNodeCliInspectArguments: false
+    loadBrowserProcessSpecificV8Snapshot: false
+    grantFileProtocolExtraPrivileges: false
+dmg:
+    artifactName: PictureX-${version}-mac-${arch}.${ext}

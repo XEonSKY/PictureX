@@ -5,7 +5,7 @@
         "correctness": "error"
     },
     "env": {
-        "es2024": true
+        "es2025": true
     },
     "ignorePatterns": [
         "**/node_modules/**",
@@ -25,7 +25,11 @@
         "typescript/no-this-alias": "error",
         "unicorn/no-new-array": "off",
         "unicorn/no-useless-spread": "off",
-        "unicorn/no-useless-fallback-in-spread": "off"
+        "unicorn/no-useless-fallback-in-spread": "off",
+        "eqeqeq": ["error", "smart"],
+        "no-var": "error",
+        "prefer-const": "error",
+        "no-throw-literal": "error"
     },
     "overrides": [
         {
@@ -40,9 +44,28 @@
             }
         },
         {
-            "files": ["apps/web/src/**/*.{ts,vue}", "packages/app-ui/src/**/*.{ts,vue}"],
+            "files": ["src/renderer/**/*.{ts,vue}"],
             "env": {
                 "browser": true
+            },
+            "rules": {
+                "no-restricted-imports": [
+                    "error",
+                    {
+                        "patterns": [
+                            {
+                                "group": ["node:*"],
+                                "message": "渲染层必须保持浏览器安全，node:* 导入仅允许 contracts 的主进程文件"
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "files": ["src/renderer/contracts/hmac.ts", "src/renderer/contracts/signing.ts"],
+            "rules": {
+                "no-restricted-imports": "off"
             }
         }
     ]

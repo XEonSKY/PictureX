@@ -10,6 +10,10 @@ import { resolve } from 'node:path'
 
 /** 仓库根目录。 */
 const root = resolve(import.meta.dirname, '..')
+/** tsc 路径。 */
+const tsc = resolve(root, 'node_modules/typescript/bin/tsc')
+/** vue-tsc 路径。 */
+const vueTsc = resolve(root, 'node_modules/vue-tsc/bin/vue-tsc.js')
 
 /** 单个检查任务。 */
 interface Job {
@@ -21,38 +25,37 @@ interface Job {
     readonly args: readonly string[]
 }
 
-/** 待执行任务：根 tsc 项目引用 + scripts + 文档站 + 各 Vue 包。 */
+/** 待执行任务：统一 tsconfig 结构。 */
 const jobs: readonly Job[] = [
-    { name: 'tsc -b', cwd: root, args: ['bunx', 'tsc', '-b'] },
+    {
+        name: 'tsc main',
+        cwd: root,
+        args: [process.execPath, tsc, '--noEmit', '-p', 'tsconfig.main.json'],
+    },
+    {
+        name: 'tsc desktop',
+        cwd: root,
+        args: [process.execPath, tsc, '--noEmit', '-p', 'tsconfig.json'],
+    },
     {
         name: 'tsc scripts',
         cwd: root,
-        args: ['bunx', 'tsc', '--noEmit', '-p', 'tsconfig.scripts.json'],
+        args: [process.execPath, tsc, '--noEmit', '-p', 'tsconfig.scripts.json'],
     },
     {
         name: 'tsc vitepress',
         cwd: root,
-        args: ['bunx', 'tsc', '--noEmit', '-p', '.vitepress/tsconfig.json'],
-    },
-    {
-        name: 'vue-tsc app-ui',
-        cwd: resolve(root, 'packages/app-ui'),
-        args: ['bunx', 'vue-tsc', '--noEmit', '-p', 'tsconfig.vue.json'],
-    },
-    {
-        name: 'vue-tsc app-shell',
-        cwd: resolve(root, 'packages/app-shell'),
-        args: ['bunx', 'vue-tsc', '--noEmit', '-p', 'tsconfig.vue.json'],
+        args: [process.execPath, tsc, '--noEmit', '-p', '.vitepress/tsconfig.json'],
     },
     {
         name: 'vue-tsc renderer',
-        cwd: resolve(root, 'packages/renderer'),
-        args: ['bunx', 'vue-tsc', '--noEmit', '-p', 'tsconfig.vue.json'],
+        cwd: root,
+        args: [process.execPath, vueTsc, '--noEmit', '-p', 'tsconfig.vue.json'],
     },
     {
-        name: 'vue-tsc web',
-        cwd: resolve(root, 'apps/web'),
-        args: ['bunx', 'vue-tsc', '--noEmit', '-p', 'tsconfig.json'],
+        name: 'vue-tsc test',
+        cwd: root,
+        args: [process.execPath, vueTsc, '--noEmit', '-p', 'tsconfig.test.json'],
     },
 ]
 
@@ -80,18 +83,12 @@ interface Result {
  * @param job 检查任务
  * @returns 运行结果
  */
-function commandLine(args: readonly string[]): string {
-    return args
-        .map((part) => (/[\s"]/.test(part) ? `"${part.replaceAll('"', '\\"')}"` : part))
-        .join(' ')
-}
-
 function runJob(job: Job): Promise<Result> {
     return new Promise((resolveJob) => {
         const started = Date.now()
-        const child = spawn(commandLine(job.args), {
+        const [cmd, ...args] = job.args
+        const child = spawn(cmd!, args, {
             cwd: job.cwd,
-            shell: true,
             stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
         })
@@ -133,7 +130,7 @@ for (const item of results) {
 }
 if (failed.length > 0) {
     for (const item of failed) {
-        console.error(`\n[typecheck] ${item.name} 失败：\n${item.output.trim()}`)
+        console.error(`\n[typecheck] ${item.name} failed:\n${item.output.trim()}`)
     }
     process.exit(1)
 }

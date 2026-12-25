@@ -13,88 +13,131 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
-    guard:
-        name: guard tag on main
+    prepare:
+        name: prepare build matrix
         runs-on: ubuntu-latest
         timeout-minutes: 5
+        outputs:
+            matrix: ${{ steps.matrix.outputs.matrix }}
         steps:
-            - uses: actions/checkout@v7
-              with:
-                  fetch-depth: 0
-
-            - name: Tag commit must be on main
+            - name: Choose platforms
+              id: matrix
+              shell: bash
               run: |
-                  git fetch origin main --depth=1
-                  if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-                      echo "标签提交不在 main 上，拒绝发布。" >&2
-                      exit 1
-                  fi
+                  # 正式发行只构建 Windows 与 Linux；macOS 不再发布。
+                  win='{"runner":"windows-latest","platform":"win","arch":"x64","script":"desktop:dist:win"}'
+                  linux='{"runner":"ubuntu-latest","platform":"linux","arch":"x64","script":"desktop:dist:linux"}'
+                  echo "matrix={\"include\":[$win,$linux]}" >> "$GITHUB_OUTPUT"
+
+    verify:
+        name: verify (release gate)
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        env:
+            ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version: '26'
+                  cache: npm
+
+            - name: Install
+              run: npm ci
+
+            # BLD-07：发布前在单一 Ubuntu 任务里跑与 CI 相同的静态门禁、类型检查与单测，
+            # 不再让 Windows/Linux 每个打包任务重复跑一遍完整测试矩阵。
+            - name: Verify (release gate)
+              run: npm run verify
 
     build:
         name: build ${{ matrix.platform }}-${{ matrix.arch }}
-        needs: guard
+        needs: [prepare, verify]
         runs-on: ${{ matrix.runner }}
         timeout-minutes: 45
         strategy:
             fail-fast: false
-            matrix:
-                include:
-                    - runner: windows-latest
-                      platform: win
-                      arch: x64
-                      script: desktop:dist:win
-                    - runner: ubuntu-latest
-                      platform: linux
-                      arch: x64
-                      script: desktop:dist:linux
-                    - runner: macos-latest
-                      platform: mac
-                      arch: arm64
-                      script: desktop:dist:mac
+            matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.4.5
-
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
               with:
                   node-version: '26'
+                  cache: npm
 
-            - name: Sync version from tag
-              run: node scripts/sync-version.ts --version "$GITHUB_REF_NAME"
+            - name: Verify version matches tag
+              env:
+                  PX_RELEASE_TAG: ${{ github.ref_name }}
+              run: node scripts/check-release-version.ts
 
             - name: Install
               env:
                   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-                  ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
-              run: bun install --frozen-lockfile
+              run: npm ci
 
-            # NSIS / dmg 等打包工具链下载缓存
-            - uses: actions/cache@v6
+            # NSIS / AppImage 等打包工具链下载缓存
+            - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
               with:
                   path: |
                       ~/.cache/electron-builder
                       ~/Library/Caches/electron-builder
                       ~/AppData/Local/electron-builder/Cache
-                  key: electron-builder-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+                  key: electron-builder-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
-            # 暂未配置代码签名与公证证书；空 CSC_LINK 会被 electron-builder 当成证书路径，
-            # 因此在 secrets 就绪前不注入签名变量。
+            # Windows 支持自签证书（WIN_CSC_LINK 放 PFX 的 base64）。未配置或只配一半时
+            # 按「未签名」路径走，打包脚本会清理空值与残缺值。
+            - name: Configure signing environment
+              id: signing
+              shell: bash
+              env:
+                  WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+                  WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+              run: |
+                  signed=false
+                  if [ "${{ matrix.platform }}" = "win" ] && [ -n "$WIN_CSC_LINK" ] && [ -n "$WIN_CSC_KEY_PASSWORD" ]; then
+                      signed=true
+                      printf 'CSC_LINK=%s\n' "$WIN_CSC_LINK" >> "$GITHUB_ENV"
+                      printf 'CSC_KEY_PASSWORD=%s\n' "$WIN_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+                  fi
+                  echo "signed=$signed" >> "$GITHUB_OUTPUT"
+                  echo "platform=${{ matrix.platform }} signed=$signed"
+
             - name: Build installer
-              run: bun run ${{ matrix.script }}
+              run: npm run ${{ matrix.script }}
 
-            - uses: actions/upload-artifact@v7
+            # 签名产物必须验签通过才允许发布：Windows 校验 Authenticode。
+            - name: Verify signature (Windows)
+              if: steps.signing.outputs.signed == 'true' && matrix.platform == 'win'
+              shell: pwsh
+              run: |
+                  Get-ChildItem 'dist/desktop/*.exe' | ForEach-Object {
+                      $sig = Get-AuthenticodeSignature $_.FullName
+                      # 自签私有签名在 CI runner 未安装根证书时状态为 UnknownError（仅缺证书链信任）；
+                      # 内容被改则是 HashMismatch，不会被这里放行。更新端的私有信任见
+                      # src/main/util/update-signature.ts（固定到当前应用自身签名证书）。
+                      $selfSigned = $sig.Status -eq 'UnknownError' -and $sig.StatusMessage -match 'not trusted|untrusted|trusted root|root certificate|certificate chain|根证书|不受信任|证书链'
+                      if ($sig.Status -ne 'Valid' -and -not $selfSigned) {
+                          throw "签名无效: $($_.Name) $($sig.Status)"
+                      }
+                      if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -notmatch 'CN=XEonSKY') {
+                          throw "签名证书不符合发布者: $($_.Name)"
+                      }
+                      Write-Host "签名有效 ($($sig.Status)): $($_.Name)"
+                  }
+
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
                   name: picturex-${{ matrix.platform }}-${{ matrix.arch }}
+                  # 发行版资产白名单：只上传 Windows 与 Linux 更新清单、安装包及各自 blockmap。
                   path: |
-                      dist/desktop/*.exe
-                      dist/desktop/*.dmg
+                      dist/desktop/latest-linux.yml
+                      dist/desktop/latest.yml
                       dist/desktop/*.AppImage
-                      dist/desktop/*.blockmap
-                      dist/desktop/*.yml
+                      dist/desktop/*-setup.exe
+                      dist/desktop/*-setup.exe.blockmap
                   if-no-files-found: error
                   retention-days: 3
 
@@ -106,13 +149,64 @@ jobs:
         permissions:
             contents: write
         steps:
-            - uses: actions/download-artifact@v8
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
               with:
                   path: artifacts
                   merge-multiple: true
 
-            - uses: softprops/action-gh-release@v3
+            # 正式版说明随标签固定在工作流中，完整正文和资产一并写入公开版。
+            - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+              if: ${{ !contains(github.ref_name, '-alpha.') && !contains(github.ref_name, '-beta.') && !contains(github.ref_name, '-rc.') }}
               with:
                   files: artifacts/**
-                  generate_release_notes: true
-                  prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}
+                  body: |
+                      # PictureX 0.3.0
+
+                      PictureX 0.3.0 正式版现已提供 **Windows（x64）和 Linux（x64）**。本版本不再提供 macOS 构建，旧版 macOS 客户端不会自动升级到此版本。
+
+                      ## 相册与本地资料
+
+                      - **照片资料管理**：导入、缩略图、标签和相册数据分层管理，支持统一查询、编辑、导出和回收站。
+                      - **任务与恢复**：显示导入进度，支持中断恢复和失败重试。已有相册保留现有文件布局，照片不会被重复搬迁。
+                      - **相册目录**：相册索引与媒体文件可独立存放，通过所选目录访问照片。删除的照片先进入回收站；清理重复照片前会显示待处理数量。
+                      - **图库浏览**：提供列表、瀑布流和矩阵布局，可缩放、滚动和按标签、收藏、拍摄时间筛选。
+
+                      ## Pixiv 与离线浏览
+
+                      - **登录与同步**：支持 Pixiv 账号登录、收藏与作品信息的增量同步、暂停后继续，以及失败条目的重试和补齐。同步期间界面可以继续操作。
+                      - **作品与缓存**：在查看器中展示作品标题、作者、标签和分P；可在设置中管理在线图片缓存，并单独清理作品资料。
+                      - **离线可用**：已下载的作品资料和图片可在应用内直接浏览，网络恢复后可重新同步。
+
+                      ## 查看、处理与导入
+
+                      - **查看器**：支持全屏、缩略图导航、缩放平移、图像直方图与像素查看，优化了切图和视频预览。
+                      - **编辑与导出**：支持裁剪、画笔和图层的编辑操作，以及图片格式导出、转码和批量处理。
+                      - **导入**：按文件或文件夹导入前可预览待导入项和重复项，支持拖放到相册卡片，导入时保留原始文件名。
+                      - **后台处理**：缩略图与图像分析排队执行，结果缓存可独立检查和清理。
+
+                      ## 设置与更新
+
+                      - **设置**：集中管理外观、语言、存储、网络、快捷键、更新和诊断；支持查找和迁移数据目录。
+                      - **正式版本**：使用纯版本号 `0.3.0`，应用版本、安装包名称和正式发行标签均不带额外的 `+` 构建号。
+                      - **更新保护**：应用内更新会校验下载包，已签名的 Windows 版本还会校验更新包签名；校验失败不会替换当前版本。
+                      - **安装平台**：提供 Windows x64 安装包与 Linux x64 AppImage，不再提供 macOS 构建；旧版 macOS 客户端不会自动升级。Windows 和 Linux 自动更新沿既有正式通道接收 0.3.0，开发预发行版已清理。
+                      - **本地文件**：导入和编辑不会修改无关的原照片；卸载应用不会删除相册文件夹。
+
+                      ## 安装与升级
+
+                      - **Windows**：使用 `PictureX-0.3.0-win-x64-setup.exe`，按当前用户安装。如果已安装旧版，请先关闭正在运行的 PictureX。
+                      - **Linux**：下载 `PictureX-0.3.0-linux-x86_64.AppImage`，赋予可执行权限后启动。
+                      - 切换版本前先保留照片备份和工作数据。升级后请重点核对相册、已有文件的原位置访问、Pixiv 同步和自动更新。
+                  draft: false
+                  prerelease: false
+
+            - name: Publish verified prerelease
+              if: ${{ contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.') || contains(github.ref_name, '-rc.') }}
+              shell: pwsh
+              run: |
+                  $release = gh release view $env:GITHUB_REF_NAME --json isDraft | ConvertFrom-Json
+                  if (-not $release.isDraft) {
+                      throw "$($env:GITHUB_REF_NAME) 必须先是草稿，避免覆盖已发布资产"
+                  }
+                  gh release edit $env:GITHUB_REF_NAME --title $env:GITHUB_REF_NAME --draft=false --prerelease
+                  if ($LASTEXITCODE -ne 0) { throw '无法发布预发行版' }

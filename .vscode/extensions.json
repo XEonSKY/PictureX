@@ -1,0 +1,10 @@
+{
+    "recommendations": [
+        "Vue.volar",
+        "esbenp.prettier-vscode",
+        "EditorConfig.EditorConfig",
+        "oxc.oxc-vscode",
+        "vitest.explorer"
+    ],
+    "unwantedRecommendations": ["dbaeumer.vscode-eslint", "Vue.vscode-typescript-vue-plugin"]
+}

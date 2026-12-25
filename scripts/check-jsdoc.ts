@@ -1,79 +1,99 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+/**
+ * JSDoc 门禁（AST 版）。
+ *
+ * 规则：每个顶层导出符号必须带「紧邻的中文 JSDoc 块」——
+ * 注释与声明之间只允许空白，且注释文本包含中文。检测走 oxc AST：
+ * 导出集合来自 ExportNamedDeclaration，注释来自解析器 comments 表，
+ * 不再用「24 行窗口里出现过 /\*\*」这类会漏判/误判的启发式。
+ *
+ * 覆盖范围：`src` 下的 `.ts` 与 `.vue`（script 块）。
+ * `.d.ts`、`*.test.ts` 与 script setup 内的非导出代码不参与。
+ */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import {
+    adjacentBlockComment,
+    collectFiles,
+    containsCjk,
+    lineOf,
+    onlyWhitespaceBetween,
+    parseModule,
+    parseVueFile,
+    repoRoot,
+    topLevelExports,
+} from './lib/frontend-scan.ts'
 
-const repoRoot = resolve(import.meta.dirname, '..')
-const targets = [
-    join(repoRoot, 'packages'),
-    join(repoRoot, 'apps', 'desktop', 'src'),
-    join(repoRoot, 'apps', 'web', 'src'),
-    join(repoRoot, 'apps', 'web', 'server.ts'),
-]
-const exportPattern =
-    /export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|interface|type|const|enum)\s+(\w+)/g
+const scanRoots = [resolve(repoRoot, 'src')]
+
+/** 违规项。 */
+const problems: string[] = []
+/** 扫描统计。 */
+let exportedCount = 0
+let fileCount = 0
 
 /**
- * 递归收集 TypeScript 源文件。
- * @param target 目录
- * @param files 结果数组
- * @returns 源文件列表
+ * 检查一段 TS 源码的导出 JSDoc。
+ *
+ * @param file 文件绝对路径
+ * @param content 源码
+ * @param offsetBias 源码在宿主文件中的偏移（.vue script 块为块起始，.ts 为 0）
+ * @param lineBias 行号偏移
+ * @returns 无
  */
-function collectTypeScript(target: string, files: string[] = []): string[] {
-    if (!existsSync(target)) {
-        return files
+function checkSource(file: string, content: string, lineBias: number): void {
+    let parsed
+    try {
+        parsed = parseModule(content)
+    } catch (error) {
+        problems.push(
+            `${file} 语法解析失败：${error instanceof Error ? error.message : String(error)}`,
+        )
+        return
     }
-    const targetStat = statSync(target)
-    if (targetStat.isFile()) {
-        if (
-            extname(target) === '.ts' &&
-            !target.endsWith('.test.ts') &&
-            !target.endsWith('.d.ts')
-        ) {
-            files.push(target)
-        }
-        return files
-    }
-    for (const entry of readdirSync(target, { withFileTypes: true })) {
-        const fullPath = join(target, entry.name)
-        if (entry.isDirectory()) {
-            if (entry.name === 'node_modules' || entry.name === 'dist') {
-                continue
-            }
-            collectTypeScript(fullPath, files)
+    const exported = topLevelExports(parsed)
+    exportedCount += exported.length
+    for (const symbol of exported) {
+        const comment = adjacentBlockComment(parsed.comments, symbol.start)
+        const adjacent =
+            comment !== null && onlyWhitespaceBetween(content, comment.end, symbol.start)
+        if (!adjacent) {
+            problems.push(
+                `${file}:${lineOf(content, symbol.start) + lineBias} 导出 ${symbol.name ?? '<anonymous>'} 缺少紧邻 JSDoc`,
+            )
             continue
         }
-        if (!statSync(fullPath).isFile() || extname(fullPath) !== '.ts') {
-            continue
+        if (!containsCjk(comment.value)) {
+            problems.push(
+                `${file}:${lineOf(content, symbol.start) + lineBias} 导出 ${symbol.name ?? '<anonymous>'} 的 JSDoc 不含中文`,
+            )
         }
-        if (entry.name.endsWith('.test.ts') || entry.name.endsWith('.d.ts')) {
-            continue
-        }
-        files.push(fullPath)
     }
-    return files
 }
 
-const problems: string[] = []
-
-for (const file of targets.flatMap((target) => collectTypeScript(target))) {
-    const lines = readFileSync(file, 'utf8').split(/\r?\n/)
-    lines.forEach((line, index) => {
-        for (const match of line.matchAll(exportPattern)) {
-            const name = match[1]
-            // 正常导出的 JSDoc 常带多段说明，窗口过窄会把合规注释误判为缺失。
-            const context = lines.slice(Math.max(0, index - 24), index).join('\n')
-            if (!context.includes('/**')) {
-                problems.push(`${file}:${index + 1} 导出 ${name} 缺少中文 JSDoc`)
-            }
+for (const root of scanRoots) {
+    for (const file of collectFiles(root, ['.ts'])) {
+        if (file.endsWith('.test.ts') || file.endsWith('.d.ts')) {
+            continue
         }
-    })
+        fileCount += 1
+        checkSource(file, readFileSync(file, 'utf8'), 0)
+    }
+    for (const file of collectFiles(root, ['.vue'])) {
+        fileCount += 1
+        const vue = parseVueFile(file)
+        if (vue.script === null) {
+            continue
+        }
+        checkSource(file, vue.script.content, vue.script.startLine - 1)
+    }
 }
 
 if (problems.length > 0) {
-    console.error('JSDoc 检查失败：')
+    console.error('JSDoc check failed:')
     for (const problem of problems) {
         console.error(`  ${problem}`)
     }
     process.exit(1)
 }
 
-console.log('JSDoc 检查通过。')
+console.log(`JSDoc check passed (${String(fileCount)} files, ${String(exportedCount)} exports).`)

@@ -1,82 +1,40 @@
 import vue from '@vitejs/plugin-vue'
-import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 
-const packagesDir = resolve(import.meta.dirname, 'packages')
-
 /**
- * 工作区包源码别名。
+ * 测试配置（5-15：projects 分域 + 显式 testTimeout）。
  *
- * 子路径（如 `@picturex/core/media/video`）统一映射回源码目录，
- * 由 Vite 按目录 index 解析；避免依赖各包 exports 的通配符完整度。
- */
-const workspaceAliases = [
-    { find: /^@picturex\/contracts$/, replacement: resolve(packagesDir, 'contracts/src/index.ts') },
-    { find: /^@picturex\/contracts\/(.*)$/, replacement: resolve(packagesDir, 'contracts/src/$1') },
-    { find: /^@picturex\/runtime$/, replacement: resolve(packagesDir, 'runtime/src/index.ts') },
-    { find: /^@picturex\/runtime\/(.*)$/, replacement: resolve(packagesDir, 'runtime/src/$1') },
-    { find: /^@picturex\/core$/, replacement: resolve(packagesDir, 'core/src/index.ts') },
-    {
-        find: /^@picturex\/core\/db$/,
-        replacement: resolve(packagesDir, 'core/src/database/index.ts'),
-    },
-    {
-        find: /^@picturex\/core\/db\/(.*)$/,
-        replacement: resolve(packagesDir, 'core/src/database/$1'),
-    },
-    { find: /^@picturex\/core\/(.*)$/, replacement: resolve(packagesDir, 'core/src/$1') },
-    { find: /^@picturex\/engine$/, replacement: resolve(packagesDir, 'engine/src/index.ts') },
-    { find: /^@picturex\/engine\/(.*)$/, replacement: resolve(packagesDir, 'engine/src/$1') },
-    {
-        find: /^@picturex\/plugin-api$/,
-        replacement: resolve(packagesDir, 'plugin-api/src/index.ts'),
-    },
-    {
-        find: /^@picturex\/plugin-pixiv$/,
-        replacement: resolve(packagesDir, 'plugin-pixiv/src/index.ts'),
-    },
-    {
-        find: /^@picturex\/plugin-pixiv\/(.*)$/,
-        replacement: resolve(packagesDir, 'plugin-pixiv/src/$1'),
-    },
-    {
-        find: /^@picturex\/plugin-viewer$/,
-        replacement: resolve(packagesDir, 'plugin-viewer/src/index.ts'),
-    },
-    {
-        find: /^@picturex\/plugin-viewer\/(.*)$/,
-        replacement: resolve(packagesDir, 'plugin-viewer/src/$1'),
-    },
-    {
-        find: /^@picturex\/renderer$/,
-        replacement: resolve(packagesDir, 'renderer/src/index.ts'),
-    },
-    {
-        find: /^@picturex\/renderer\/(.*)$/,
-        replacement: resolve(packagesDir, 'renderer/src/$1'),
-    },
-    { find: /^@xeonsky\/app-ui$/, replacement: resolve(packagesDir, 'app-ui/src/index.ts') },
-    { find: /^@xeonsky\/app-ui\/(.*)$/, replacement: resolve(packagesDir, 'app-ui/src/$1') },
-    {
-        find: /^@xeonsky\/app-shell$/,
-        replacement: resolve(packagesDir, 'app-shell/src/index.ts'),
-    },
-    {
-        find: /^@xeonsky\/app-shell\/(.*)$/,
-        replacement: resolve(packagesDir, 'app-shell/src/$1'),
-    },
-]
-
-/**
- * 测试配置。
- *
- * 默认 node 环境；需要挂载组件的用例在文件头用 `// @vitest-environment happy-dom` 单独切换。
- * Vue 插件只服务 .vue 单测，纯逻辑用例不受影响。
+ * 测试目录与 src 对齐：test/main（引擎/主进程）、test/scripts 用 node 环境，
+ * test/renderer（组件、util、contracts、pixiv）用 happy-dom；不再依赖文件头 pragma 切环境。
+ * Vue 插件只挂在需要的 project。
  */
 export default defineConfig({
     plugins: [vue()],
-    resolve: { alias: workspaceAliases },
     test: {
-        environment: 'node',
+        // 两个 project 并发跑全量时,多核全开会挤占 sharp/ffmpeg 的原生线程,压低并发换稳定。
+        maxWorkers: '50%',
+        testTimeout: 60_000,
+        projects: [
+            {
+                test: {
+                    name: 'engine',
+                    environment: 'node',
+                    include: ['test/main/**/*.test.ts', 'test/scripts/**/*.test.ts'],
+                    exclude: [
+                        '**/node_modules/**',
+                        // 30s 墙钟压力测试移出默认门禁，改由 `npm run test:stress` 单独跑（BLD-09）。
+                        'test/main/engine/stress-session.test.ts',
+                    ],
+                },
+            },
+            {
+                test: {
+                    name: 'renderer',
+                    environment: 'happy-dom',
+                    include: ['test/renderer/**/*.test.ts'],
+                    exclude: ['**/node_modules/**'],
+                },
+            },
+        ],
     },
 })

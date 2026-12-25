@@ -1,0 +1,40 @@
+{
+    "editor.formatOnSave": true,
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "prettier.requireConfig": true,
+    "oxc.enable": true,
+    "oxc.enable.oxlint": true,
+    "oxc.enable.oxfmt": false,
+    "oxc.requireConfig": true,
+    "typescript.tsdk": "node_modules/typescript/lib",
+    "typescript.enablePromptUseWorkspaceTsdk": true,
+    "explorer.fileNesting.enabled": true,
+    "explorer.fileNesting.expand": false,
+    "explorer.fileNesting.patterns": {
+        "package.json": "package-lock.json, .npmrc, .nvmrc, .editorconfig, .gitattributes, .prettierignore, .prettierrc.json, .oxlintrc.json, .oxlintrc.types.json",
+        "tsconfig.json": "tsconfig.*.json"
+    },
+    "files.exclude": {
+        "**/node_modules": true,
+        "**/dist": true,
+        "**/coverage": true,
+        "**/.vitepress/cache": true,
+        "**/.vitepress/.temp": true,
+        "**/*.tsbuildinfo": true
+    },
+    "search.exclude": {
+        "**/node_modules": true,
+        "**/dist": true,
+        "**/coverage": true,
+        "**/.vitepress/cache": true,
+        "**/.vitepress/.temp": true,
+        "**/package-lock.json": true
+    },
+    "files.watcherExclude": {
+        "**/node_modules/**": true,
+        "**/dist/**": true,
+        "**/coverage/**": true,
+        "**/.vitepress/cache/**": true,
+        "**/.vitepress/.temp/**": true
+    }
+}

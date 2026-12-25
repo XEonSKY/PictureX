@@ -1,0 +1,1 @@
+export { registerPixivModule } from './module'

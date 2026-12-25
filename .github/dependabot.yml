@@ -1,8 +1,8 @@
 version: 2
 
 updates:
-    # Bun workspace：根 lockfile 统一驱动全部 apps/packages。
-    - package-ecosystem: bun
+    # 单包仓库：根 lockfile 统一驱动全部依赖
+    - package-ecosystem: npm
       directory: /
       schedule:
           interval: weekly
@@ -23,7 +23,6 @@ updates:
                   - '@vitejs/plugin-vue'
                   - antdv-next
                   - '@antdv-next/*'
-                  - '@xeonsky/*'
               update-types: [minor, patch]
           electron:
               patterns:
@@ -33,11 +32,9 @@ updates:
           tooling:
               patterns:
                   - typescript
-                  - tsrs
                   - oxlint
                   - prettier
                   - knip
-                  - syncpack
                   - vitest
                   - '@vitest/*'
                   - happy-dom
@@ -46,8 +43,8 @@ updates:
                   - '@types/*'
               update-types: [minor, patch]
       ignore:
-          # Vue 侧（apps/web、app-ui、app-shell、renderer）锁定 TypeScript 6.x；
-          # 根工具链使用 TS 7，升级 TypeScript 大版本时人工处理。
+          # 全仓统一 TypeScript 6.0.3（decision 006：vue-tsc 依赖 typescript/lib/tsc，勿升 TS7）；
+          # 升级 TypeScript 大版本需先确认 vue-tsc 兼容，人工处理。
           - dependency-name: typescript
             update-types: ['version-update:semver-major']
 

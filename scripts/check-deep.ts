@@ -14,15 +14,8 @@ import { extname, join, resolve } from 'node:path'
 /** 仓库根目录。 */
 const repoRoot = resolve(import.meta.dirname, '..')
 
-/** 扫描范围：渲染层与共享组件库。 */
-const scanRoots = [
-    join(repoRoot, 'apps', 'web', 'src'),
-    join(repoRoot, 'packages', 'renderer', 'src'),
-    join(repoRoot, 'packages', 'app-ui', 'src'),
-    join(repoRoot, 'packages', 'app-shell', 'src'),
-    join(repoRoot, 'packages', 'plugin-pixiv', 'src', 'renderer'),
-    join(repoRoot, 'packages', 'plugin-viewer', 'src', 'renderer'),
-]
+/** 扫描范围：渲染层（含设计系统/外壳/插件模块）。 */
+const scanRoots = [join(repoRoot, 'src', 'renderer')]
 
 /** :deep 记号。 */
 const deepToken = ':deep('
@@ -201,14 +194,14 @@ const elementCount = usages.filter((usage) => usage.kind === 'element').length
 console.log(
     `样式穿透审计：${String(usages.length)} 处 / ${String(stats.size)} 个文件（:deep 用法）`,
 )
-console.log(`  组件库内部类（允许）  ${String(libraryCount).padStart(4)} 处`)
-console.log(`  自家类（违规）        ${String(ownCount).padStart(4)} 处`)
-console.log(`  元素/通配（违规）     ${String(elementCount).padStart(4)} 处`)
+console.log(`  library internal classes (allowed)  ${String(libraryCount).padStart(4)} entries`)
+console.log(`  own classes (violations)        ${String(ownCount).padStart(4)} entries`)
+console.log(`  elements/wildcards (violations)     ${String(elementCount).padStart(4)} entries`)
 
 const topFiles = [...stats.values()]
     .sort((left, right) => right.total - left.total || left.file.localeCompare(right.file))
     .slice(0, 8)
-console.log('Top 文件（总 / 库 / 违规）：')
+console.log('Top files (total / library / violations):')
 for (const stat of topFiles) {
     const bad = stat.own + stat.element
     console.log(
@@ -217,11 +210,11 @@ for (const stat of topFiles) {
 }
 
 console.log(
-    `已登记存量：${String(audited.length)} 处（可清理登记 ${String(stale.length)} 条），清单见本脚本的 AUDITED_LEGACY。`,
+    `已登记存量：${String(audited.length)} 处（可清理登记 ${String(stale.length)} items)，清单见本脚本的 AUDITED_LEGACY。`,
 )
 
 if (listMode) {
-    console.log('违规明细：')
+    console.log('Violation details:')
     for (const usage of violations) {
         const mark = isAudited(usage) ? '待办' : '新增'
         console.log(`  [${mark}] ${usage.file}:${String(usage.line)}  :deep(${usage.selector})`)
@@ -229,14 +222,18 @@ if (listMode) {
 }
 
 if (fresh.length > 0) {
-    console.error(`样式穿透门禁失败：新增 ${String(fresh.length)} 处自定义类/元素穿透。`)
+    console.error(
+        `Style deep-selector gate failed: new ${String(fresh.length)} custom class/element deep selectors.`,
+    )
     for (const usage of fresh) {
         console.error(
             `  ${usage.file}:${String(usage.line)}  :deep(${usage.selector})（${usage.kind === 'own' ? '自家类' : '元素/通配'}）`,
         )
     }
-    console.error('只允许穿透组件库内部类（.ant-*）；自家组件改用 props、变体或插槽。')
+    console.error(
+        'Only component-library internals (.ant-*) may be pierced; use props, variants or slots for own components.',
+    )
     process.exit(1)
 }
 
-console.log('样式穿透门禁通过：没有新增自定义类/元素穿透。')
+console.log('Style deep-selector gate passed: no new custom class/element deep selectors.')

@@ -1,0 +1,377 @@
+:global(.viewer) {
+    position: fixed;
+    z-index: var(--px-z-overlay);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--px-color-media-veil-flat);
+    color: var(--px-color-text-on-accent);
+    /* 遮罩只压暗并模糊身后的应用内容，不做整屏纯黑。 */
+    backdrop-filter: blur(var(--px-media-blur-base)) saturate(var(--px-media-saturate));
+    -webkit-backdrop-filter: blur(var(--px-media-blur-base)) saturate(var(--px-media-saturate));
+    inset: 0;
+}
+
+/* 性能模式没有背景模糊，改用高不透明度底色保证可读性。 */
+:global(html[data-visuals='performance'] .viewer) {
+    background: var(--px-color-media-veil-strong);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+/*
+ * 背景模糊层：缩略图作为 background-image 由脚本按需写入。
+ * 底下的渐变兜底保证缩略图缺失（或加载失败）时不会留下整块空白。
+ */
+.viewer__backdrop {
+    position: absolute;
+    z-index: 0;
+    inset: -64px;
+    background-color: var(--px-color-media-stage-deep);
+    background-image: radial-gradient(
+        circle at 50% 38%,
+        var(--px-color-media-veil-strong),
+        transparent 72%
+    );
+    background-position: center;
+    background-size: cover;
+    filter: blur(var(--px-media-blur-veil)) saturate(var(--px-media-saturate));
+    /* 压低自身存在感，让身后的应用内容仍然是「背景」。 */
+    opacity: 0.22;
+    pointer-events: none;
+    transform: scale(1.08);
+}
+
+.viewer__veil {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    /* 只压顶部与底部的渐变，基底透明度由 .viewer 统一给，避免叠成整屏纯黑。 */
+    background:
+        linear-gradient(to bottom, var(--px-color-media-scrim-top), transparent 22%),
+        linear-gradient(to top, var(--px-color-media-scrim-bottom), transparent 26%);
+    pointer-events: none;
+}
+
+.viewer__probe {
+    position: fixed;
+    z-index: var(--px-z-modal);
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    padding: var(--px-space-4) var(--px-space-8);
+    border: 1px solid var(--px-color-media-line-strong);
+    border-radius: var(--px-radius-8);
+    background: var(--px-color-media-panel-strong);
+    color: var(--px-color-media-ink-1);
+    font-size: var(--px-font-size-12);
+    pointer-events: none;
+}
+
+.viewer__probe-swatch {
+    width: 14px;
+    height: 14px;
+    border: 1px solid var(--px-color-media-line-strong);
+    border-radius: var(--px-radius-4);
+}
+
+.viewer__stage {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    align-items: center;
+    justify-content: center;
+}
+
+/*
+ * 指针静止两秒后收起光标：看图时画面里只留图片，不挂一个箭头。
+ * 舞台里的可交互元素都在本组件模板内，普通后代选择器已能覆盖，无需穿透。
+ */
+.viewer__stage--idle,
+.viewer__stage--idle * {
+    cursor: none;
+}
+
+/* 编辑层进出：只淡入淡出，画布不做位移，避免与查看器图片错层。 */
+.viewer-editor-enter-active,
+.viewer-editor-leave-active {
+    transition: opacity 180ms var(--px-ease-standard);
+}
+
+.viewer-editor-enter-from,
+.viewer-editor-leave-to {
+    opacity: 0;
+}
+
+/* 抽屉展开时直接收窄画布右边界；绝对定位子元素不吃父级 padding，改右边距才真正让位。 */
+.viewer__canvas {
+    transition: right 220ms var(--px-ease-emphasized);
+}
+
+.viewer--panel .viewer__canvas {
+    right: min(392px, calc(100% - var(--px-space-32)));
+}
+
+@media (max-width: 599px) {
+    .viewer--panel .viewer__canvas {
+        right: 0;
+    }
+}
+
+/*
+ * 媒体居中悬浮：上下各留出胶囊的呼吸位，左右 24px；
+ * 舞台本身不画边框，胶囊是唯一的浮层。
+ */
+.viewer__canvas {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: calc(var(--px-space-40) + var(--px-space-24)) var(--px-space-24)
+        calc(var(--px-space-40) + var(--px-space-16));
+    overflow: hidden;
+    inset: 0;
+    touch-action: none;
+}
+
+.viewer__canvas--zoomed {
+    cursor: grab;
+}
+
+.viewer__canvas--zoomed:active {
+    cursor: grabbing;
+}
+
+.viewer__jump {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-12);
+}
+
+.viewer__compare {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+}
+
+/* 叠加对比：改变不透明度时做一次短过渡，避免滑杆拖动时画面闪跳。 */
+.viewer__compare--overlay {
+    transition: opacity var(--px-motion-fast) var(--px-ease-standard);
+}
+
+/* 并排对比：两等分窗格，两张图各自等比缩放，中间用一条细线分隔。 */
+.viewer__split {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: stretch;
+}
+
+.viewer__split-pane {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 50%;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.viewer__split-pane--secondary {
+    border-inline-start: 1px solid var(--px-color-media-line-strong);
+}
+
+.viewer__split-image {
+    max-width: 100%;
+    max-height: 100%;
+}
+
+.viewer__image {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    border-radius: var(--px-radius-12);
+    box-shadow: var(--px-color-media-shadow-3);
+    object-fit: contain;
+    opacity: 0;
+    transform-origin: center;
+    transition:
+        transform var(--px-motion-fast) var(--px-ease-standard),
+        opacity var(--px-motion-base) var(--px-ease-standard);
+    will-change: transform;
+}
+
+.viewer__image--loaded {
+    opacity: 1;
+}
+
+/* 放大后不加投影：图片本身就是内容，不需要再模拟一层「框」。 */
+.viewer__image--dragging {
+    transition: none;
+}
+
+/*
+ * 编辑时隐藏底下的原图：编辑层按当前旋转重新排版，尺寸与位置未必与原图重合，
+ * 留着会让同一张图在舞台外再露出一份。用 visibility 而不是 display，
+ * 编辑层的落位仍能靠它的实时矩形测量。
+ */
+.viewer--editing .viewer__image {
+    visibility: hidden;
+}
+
+/* 减少动效偏好下图片不做位移与淡入过渡。 */
+@media (prefers-reduced-motion: reduce) {
+    .viewer__image {
+        transition: none;
+    }
+}
+
+/* 边缘热区：整条舞台高度可点击翻页，光标即指针形态。 */
+.viewer__edge {
+    position: absolute;
+    z-index: 2;
+    top: 0;
+    bottom: 0;
+    width: 56px;
+    /* 原生 button 与原来透明 div 外观保持一致（UI-15）。 */
+    border: 0;
+    padding: 0;
+    background: transparent;
+    appearance: none;
+}
+
+.viewer__edge--prev {
+    left: 0;
+    /* 自定义左箭头指针，形状与翻页方向一致；不支持 SVG 指针时回退到系统双向箭头。 */
+    cursor:
+        url('../../assets/cursor-prev.svg') 16 16,
+        w-resize;
+}
+
+.viewer__edge--next {
+    right: 0;
+    cursor:
+        url('../../assets/cursor-next.svg') 16 16,
+        e-resize;
+}
+
+/* 已是第一张/最后一张时不再提示可切换。 */
+.viewer__edge--disabled {
+    cursor: default;
+}
+
+/* 菜单打开时覆盖舞台，避免点击穿透到边缘热区造成翻页。 */
+.viewer__filmstrip {
+    position: absolute;
+    z-index: var(--px-z-sticky);
+    /* 让开底部元信息胶囊（高 27 + 底距 12 + 间距），否则会盖住缩略图下沿。 */
+    bottom: calc(var(--px-space-12) + var(--px-space-40));
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+.viewer__guard {
+    position: absolute;
+    z-index: 6;
+    inset: 0;
+}
+
+.viewer__notice {
+    position: absolute;
+    z-index: 6;
+    top: calc(var(--px-space-40) + var(--px-space-24));
+    left: 50%;
+    margin: 0;
+    padding: var(--px-space-4) var(--px-space-12);
+    border: 1px solid var(--px-color-media-line-strong);
+    border-radius: var(--px-radius-16);
+    background: var(--px-color-media-panel-soft);
+    color: var(--px-color-text-on-accent);
+    font-size: var(--px-font-size-12);
+    white-space: nowrap;
+    backdrop-filter: blur(var(--px-media-blur-base));
+    transform: translateX(-50%);
+}
+
+.viewer__notice--error {
+    color: var(--px-color-danger-fg);
+}
+.viewer__drawer {
+    position: absolute;
+    z-index: 5;
+    top: calc(var(--px-space-40) + var(--px-space-24));
+    right: var(--px-space-16);
+    bottom: var(--px-space-16);
+    display: flex;
+    width: min(360px, calc(100% - var(--px-space-32)));
+    overflow: hidden;
+    border: 1px solid var(--px-color-media-line-strong);
+    border-radius: var(--px-radius-20);
+    background: var(--px-color-media-panel-strong);
+    color: var(--px-color-text-on-accent);
+    backdrop-filter: blur(var(--px-media-blur-thick)) saturate(var(--px-media-saturate));
+    box-shadow: var(--px-color-media-shadow-3);
+    -webkit-app-region: no-drag;
+}
+
+/*
+ * 抽屉开合动画：只做透明度与位移，不参与布局。
+ * 抽屉贴着右边缘，从右侧 16px 处滑入 + 轻微缩放，关闭时反向退出。
+ */
+.viewer-drawer-enter-active,
+.viewer-drawer-leave-active {
+    transition:
+        opacity 160ms var(--px-ease-standard),
+        transform 200ms var(--px-ease-emphasized);
+}
+
+.viewer-drawer-enter-from,
+.viewer-drawer-leave-to {
+    opacity: 0;
+    transform: translateX(16px) scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .viewer-drawer-enter-active,
+    .viewer-drawer-leave-active {
+        transition: opacity var(--px-motion-fast) linear;
+    }
+
+    .viewer-drawer-enter-from,
+    .viewer-drawer-leave-to {
+        transform: none;
+    }
+}
+
+/* 高级视觉开启时的毛玻璃外壳：90% 不透明度，内容底板由面板自己取 80%。 */
+html[data-visuals='full'] .viewer__drawer {
+    background: var(--px-color-media-glass-outer);
+}
+
+/* 性能模式没有背景模糊，改用高不透明度底色保证文字对比度。 */
+html[data-visuals='performance'] .viewer__drawer {
+    background: var(--px-color-media-veil-strong);
+}
+
+@media (max-width: 599px) {
+    .viewer__canvas {
+        padding: calc(var(--px-space-40) + var(--px-space-16)) var(--px-space-8)
+            calc(var(--px-space-40) + var(--px-space-8));
+    }
+
+    .viewer__edge {
+        width: 40px;
+    }
+    .viewer__drawer {
+        top: calc(var(--px-space-40) + var(--px-space-16));
+        right: var(--px-space-8);
+        bottom: var(--px-space-8);
+        left: var(--px-space-8);
+        width: auto;
+    }
+}

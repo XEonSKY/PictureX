@@ -1,0 +1,262 @@
+.library {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+}
+
+/* 返回键：透明无边框，只留符号。 */
+.library__back {
+    border: 0;
+    background: transparent;
+}
+
+/* 窄屏：页头布局收进 PxPageHeader 的紧凑变体，这里只保留工具栏的显隐与换行。 */
+@media (max-width: 599px) {
+    /* 媒体页没有标签工具栏：让出宽度给标题，三个图标按钮保持一行。 */
+    .library--assets .library__header-tools {
+        display: none;
+    }
+
+    .library__toolbar {
+        flex: 0 0 auto;
+        min-width: 0;
+    }
+
+    /* 标签页的搜索/排序工具条独占一行，不参与页头挤压。 */
+    .library--tags .library__header-tools {
+        flex: 1 1 100%;
+    }
+}
+
+/* 资产页面容器：三个页面共用同一块内容区，切换时整块淡入并上移 6px。 */
+.asset-page {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+}
+
+.asset-page--enter {
+    animation: asset-page-enter 160ms var(--px-ease-standard) both;
+}
+
+@keyframes asset-page-enter {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .asset-page--enter {
+        animation: none;
+    }
+}
+
+/* 与相册页同一套胶囊页签：外边距只留水平与顶部，底部间距交给内容区。 */
+.library__tabs {
+    flex: 0 0 auto;
+    margin: var(--px-space-12) var(--px-page-gutter) 0;
+}
+
+/* 与相册页头一致的封面占位。 */
+.library__cover {
+    display: flex;
+    width: 44px;
+    height: 44px;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    margin-inline-start: var(--px-space-8);
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-12);
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-3);
+}
+
+@media (max-width: 599px) {
+    .library__cover {
+        width: 36px;
+        height: 36px;
+        border-radius: var(--px-radius-8);
+    }
+}
+
+.library__tab {
+    height: auto;
+    padding: var(--px-space-8) var(--px-space-12);
+    border: 0;
+    border-radius: 0;
+    border-block-end: 2px solid transparent;
+    background: transparent;
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-14);
+}
+
+.library__tab:hover {
+    background: transparent;
+    color: var(--px-color-text-1);
+}
+
+.library__tab--active,
+.library__tab--active:hover {
+    border-block-end-color: var(--px-color-brand);
+    color: var(--px-color-brand);
+    font-weight: var(--px-font-weight-medium);
+}
+
+/* 媒体工具栏与标签页工具栏同一条水平线：都在页签之下、内容之上。 */
+/* 工具栏进入页头后不再自带页边距。 */
+.library__toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    padding: 0;
+}
+
+.library__header-tools {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+}
+
+.library__toolbar-spacer {
+    flex: 1;
+}
+
+/* 筛选状态圆点不参与布局。 */
+.library__filter {
+    position: relative;
+}
+
+.library__filter-dot {
+    position: absolute;
+    width: 6px;
+    height: 6px;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
+    border-radius: var(--px-radius-full);
+    background: var(--px-color-brand);
+    pointer-events: none;
+}
+
+/* 图库的筛选卡比相册工具栏更宽：字段说明独占一行，280 与旧卡片一致。 */
+.library__filter-card {
+    width: 280px;
+}
+
+.library__filter-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    padding: 0 var(--px-page-gutter) var(--px-space-8);
+}
+
+/* 筛选条沿用扁平风：1px 描边 + 底色明度差，无阴影。 */
+.library__filter-bar :deep(.ant-tag) {
+    margin: 0;
+    border: 1px solid var(--px-color-border-subtle);
+    border-radius: var(--px-radius-8);
+    background: var(--px-color-bg-2);
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-12);
+}
+
+.library__filter-bar :deep(.ant-tag-close-icon) {
+    color: var(--px-color-text-3);
+}
+
+.library__filter-bar :deep(.ant-tag-close-icon:hover) {
+    color: var(--px-color-text-1);
+}
+
+.library__notice {
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    margin: 0 var(--px-page-gutter) var(--px-space-8);
+    padding: var(--px-space-8) var(--px-space-12);
+    border: 1px solid color-mix(in srgb, var(--px-color-danger) 32%, transparent);
+    border-radius: var(--px-radius-8);
+    background: color-mix(in srgb, var(--px-color-danger) 10%, transparent);
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-12);
+}
+
+.library__notice-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.library__tab {
+    height: auto;
+    padding: var(--px-space-4) var(--px-space-12);
+    border: 0;
+    border-radius: var(--px-radius-12);
+    background: transparent;
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-14);
+    cursor: pointer;
+    transition:
+        background var(--px-motion-fast) var(--px-ease-standard),
+        color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.library__tab:hover {
+    /* AntdvNext hover rules are more specific; keep the native tab look. */
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-text-1) 6%, transparent);
+    color: var(--px-color-text-1);
+}
+
+.library__tab--active {
+    background: color-mix(in srgb, var(--px-color-brand) 12%, transparent);
+    color: var(--px-color-brand);
+    font-weight: var(--px-font-weight-medium);
+}
+
+.library__tab--active:hover {
+    border: 0;
+    background: color-mix(in srgb, var(--px-color-brand) 12%, transparent);
+    color: var(--px-color-brand);
+}
+
+.library__tab:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
+}
+
+.library__search {
+    width: 220px;
+}
+
+.library__favorite {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-12);
+    white-space: nowrap;
+}
+
+.library__favorite-label {
+    cursor: default;
+}
+
+.library__hint {
+    margin: 0;
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-14);
+    line-height: var(--px-line-height-relaxed);
+}
+
+@media (max-width: 599px) {
+    .library__search {
+        width: 100%;
+        flex-basis: 100%;
+    }
+}

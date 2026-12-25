@@ -1,17 +1,9 @@
 {
-    "files": [],
-    "references": [
-        { "path": "./packages/contracts" },
-        { "path": "./packages/runtime" },
-        { "path": "./packages/core" },
-        { "path": "./packages/plugin-api" },
-        { "path": "./packages/plugin-sdk" },
-        { "path": "./packages/engine" },
-        { "path": "./packages/plugin-pixiv" },
-        { "path": "./packages/plugin-viewer" },
-        { "path": "./packages/app-ui" },
-        { "path": "./packages/app-shell" },
-        { "path": "./packages/renderer" },
-        { "path": "./apps/desktop" }
-    ]
+    "extends": "./tsconfig.base.json",
+    "compilerOptions": {
+        "rootDir": "src",
+        "lib": ["ES2025", "DOM", "DOM.Iterable"]
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["src/renderer/**/*.vue"]
 }

@@ -8,17 +8,18 @@ const allowedTopLevelDirs = new Set([
     // 本地工具目录，已在 .gitignore 中忽略。
     '.workbuddy',
     '.screenshots',
-    '.trae',
     '.qoder-input-images',
     '.git',
     '.github',
+    '.vscode',
     '.vitepress',
-    'apps',
+    'build',
     'dist',
+    'public',
+    'src',
+    'test',
     'docs',
-    'examples',
     'node_modules',
-    'packages',
     'scripts',
 ])
 const allowedTopLevelFiles = new Set([
@@ -33,18 +34,21 @@ const allowedTopLevelFiles = new Set([
     '.oxlintrc.types.json',
     '.prettierignore',
     '.prettierrc.json',
-    '.syncpackrc.json',
     'AGENTS.md',
+    'CONTRIBUTING.md',
     'LICENSE',
-    'LICENSE.md',
     'README.md',
-    'bun.lock',
-    'bun.lockb',
     'package-lock.json',
     'package.json',
     'tsconfig.base.json',
+    'tsconfig.main.json',
     'tsconfig.json',
+    'tsconfig.vue.json',
     'tsconfig.scripts.json',
+    'tsconfig.test.json',
+    'electron-builder.yml',
+    'electron.vite.config.ts',
+    'index.html',
     'vitest.config.ts',
 ])
 const ignoredDirs = new Set([
@@ -97,7 +101,7 @@ function scanTempFiles(directory: string): void {
 scanTempFiles(repoRoot)
 
 /** 只允许存放静态源码的目录。 */
-const sourceRoots = ['apps', 'packages', 'docs', 'scripts', '.vitepress']
+const sourceRoots = ['src', 'docs', 'scripts', '.vitepress']
 
 /** 源码目录内允许存在的生成物目录。 */
 const generatedDirs = new Set(['node_modules', 'dist', '.vite', '.vite-temp', '.vitest-cache'])
@@ -135,83 +139,12 @@ for (const root of sourceRoots) {
     }
 }
 
-/**
- * 计算目录内文件的路径与大小指纹。
- * @param directory 目录
- * @param output 结果数组
- * @returns 指纹数组
- */
-function treeSignature(directory: string, output: string[] = []): string[] {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-        const fullPath = join(directory, entry.name)
-        if (entry.isDirectory()) {
-            treeSignature(fullPath, output)
-            continue
-        }
-        output.push(`${fullPath.slice(directory.length)}:${String(statSync(fullPath).size)}`)
-    }
-    return output.sort()
-}
-
-/**
- * 检查 node_modules 中的工作区包是否为源码链接。
- *
- * 非符号链接即为安装异常留下的副本，会与源码漂移，
- * 让不经过 vite 别名的工具读到旧代码。
- *
- * @returns 无
- */
-function checkWorkspaceLinks(): void {
-    const packagesDir = join(repoRoot, 'packages')
-    if (!existsSync(packagesDir)) {
-        return
-    }
-    const warnings: string[] = []
-    const roots = [
-        join(repoRoot, 'node_modules'),
-        ...readdirSync(join(repoRoot, 'apps'), { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
-            .map((entry) => join(repoRoot, 'apps', entry.name, 'node_modules')),
-    ]
-    for (const root of roots) {
-        for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
-            if (!entry.isDirectory()) {
-                continue
-            }
-            const linked = join(root, '@picturex', entry.name)
-            if (!existsSync(linked) || statSync(linked).isSymbolicLink()) {
-                continue
-            }
-            const source = join(packagesDir, entry.name, 'src')
-            const copy = join(linked, 'src')
-            if (!existsSync(source) || !existsSync(copy)) {
-                continue
-            }
-            const left = treeSignature(source).join('|')
-            const right = treeSignature(copy).join('|')
-            if (left !== right) {
-                warnings.push(
-                    `${relative(repoRoot, linked)} 是副本且已与 packages/${entry.name}/src 漂移`,
-                )
-            }
-        }
-    }
-    if (warnings.length > 0) {
-        console.warn('依赖副本告警（不阻断，执行 bun install 可恢复符号链接）：')
-        for (const warning of warnings) {
-            console.warn(`  ${warning}`)
-        }
-    }
-}
-
-checkWorkspaceLinks()
-
 if (problems.length > 0) {
-    console.error('工作区洁净检查失败：')
+    console.error('Workspace hygiene check failed:')
     for (const problem of problems) {
         console.error(`  ${problem}`)
     }
     process.exit(1)
 }
 
-console.log('工作区洁净检查通过。')
+console.log('Workspace hygiene check passed.')

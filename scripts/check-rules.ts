@@ -1,0 +1,568 @@
+/**
+ * 项目硬约束门禁：把原先写在规则文档里的可机检条款转成断言。
+ *
+ * 覆盖 TypeScript 严格工程、依赖与版本基线、源码目录拓扑与导入边界、
+ * 环境变量前缀、业务代码中的 Agent 痕迹、字体资产完整性、设计系统档位、
+ * 发布资产白名单与 Agent 文件入库状态。
+ */
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { extname, join, relative, resolve } from 'node:path'
+
+/** 仓库根目录。 */
+const repoRoot = resolve(import.meta.dirname, '..')
+
+/** 违规项。 */
+const problems: string[] = []
+
+/**
+ * 读取仓库内文本文件。
+ *
+ * @param relativePath 相对仓库根的路径
+ * @returns 文件内容
+ */
+function readText(relativePath: string): string {
+    return readFileSync(join(repoRoot, relativePath), 'utf8')
+}
+
+/**
+ * 递归收集指定扩展名的文件。
+ *
+ * @param target 绝对路径目录
+ * @param extensions 允许的扩展名集合
+ * @param files 结果数组
+ * @returns 收集到的绝对路径列表
+ */
+function collectFiles(target: string, extensions: Set<string>, files: string[] = []): string[] {
+    if (!existsSync(target)) {
+        return files
+    }
+    for (const entry of readdirSync(target, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'dist') {
+            continue
+        }
+        const fullPath = join(target, entry.name)
+        if (entry.isDirectory()) {
+            collectFiles(fullPath, extensions, files)
+            continue
+        }
+        if (statSync(fullPath).isFile() && extensions.has(extname(fullPath).toLowerCase())) {
+            files.push(fullPath)
+        }
+    }
+    return files
+}
+
+/**
+ * 相对路径使用 POSIX 分隔符。
+ *
+ * @param file 绝对路径
+ * @returns 相对仓库根的 POSIX 路径
+ */
+function relativePosix(file: string): string {
+    return relative(repoRoot, file).replaceAll('\\', '/')
+}
+
+/** 检查全部 tsconfig 继承基线的严格项与运行目标。 */
+function checkTsconfigs(): void {
+    const base = JSON.parse(readText('tsconfig.base.json')) as {
+        compilerOptions?: Record<string, unknown>
+    }
+    const options = base.compilerOptions ?? {}
+    const requiredTrue = [
+        'strict',
+        'noUncheckedIndexedAccess',
+        'noImplicitOverride',
+        'noImplicitReturns',
+        'noFallthroughCasesInSwitch',
+        'noUncheckedSideEffectImports',
+        'verbatimModuleSyntax',
+        'isolatedModules',
+        'allowImportingTsExtensions',
+        'noUnusedLocals',
+        'noUnusedParameters',
+        'noEmit',
+    ]
+    for (const key of requiredTrue) {
+        if (options[key] !== true) {
+            problems.push(`tsconfig.base.json：compilerOptions.${key} 必须显式为 true`)
+        }
+    }
+    if (options['allowUnreachableCode'] !== false) {
+        problems.push('tsconfig.base.json：compilerOptions.allowUnreachableCode 必须为 false')
+    }
+    if (options['allowUnusedLabels'] !== false) {
+        problems.push('tsconfig.base.json：compilerOptions.allowUnusedLabels 必须为 false')
+    }
+    if (options['target'] !== 'ES2025') {
+        problems.push('tsconfig.base.json：target 必须为 ES2025')
+    }
+    const baseLib = Array.isArray(options['lib']) ? (options['lib'] as string[]) : []
+    if (!baseLib.includes('ES2025')) {
+        problems.push('tsconfig.base.json：lib 必须包含 ES2025')
+    }
+    if (options['moduleResolution'] !== 'Bundler') {
+        problems.push('tsconfig.base.json：moduleResolution 必须为 Bundler')
+    }
+    if (options['paths'] !== undefined) {
+        problems.push('tsconfig.base.json：不得声明 paths 别名')
+    }
+
+    const projects = [
+        'tsconfig.json',
+        'tsconfig.main.json',
+        'tsconfig.vue.json',
+        'tsconfig.scripts.json',
+        'tsconfig.test.json',
+        '.vitepress/tsconfig.json',
+    ]
+    for (const project of projects) {
+        const config = JSON.parse(readText(project)) as {
+            extends?: unknown
+            compilerOptions?: Record<string, unknown>
+        }
+        if (typeof config.extends !== 'string' || !config.extends.endsWith('tsconfig.base.json')) {
+            problems.push(`${project}：必须继承 tsconfig.base.json`)
+        }
+        if (config.compilerOptions?.['strict'] === false) {
+            problems.push(`${project}：不得关闭 strict`)
+        }
+        const paths = config.compilerOptions?.['paths']
+        if (paths !== undefined) {
+            // 仅 scripts 工程允许为 electron 类型声明单独映射，其余别名一律禁止。
+            const entries = paths !== null && typeof paths === 'object' ? Object.keys(paths) : []
+            if (project !== 'tsconfig.scripts.json' || entries.join(',') !== 'electron') {
+                problems.push(`${project}：不得声明 paths 别名`)
+            }
+        }
+        const lib = config.compilerOptions?.['lib']
+        if (Array.isArray(lib)) {
+            const hasDom = lib.some((item) => typeof item === 'string' && item.startsWith('DOM'))
+            if (project === 'tsconfig.main.json' && hasDom) {
+                problems.push('tsconfig.main.json：主进程不得引入 DOM 全局')
+            }
+            if (
+                (project === 'tsconfig.scripts.json' || project === '.vitepress/tsconfig.json') &&
+                hasDom
+            ) {
+                problems.push(`${project}：脚本/文档工程保持 Node-only（不得含 DOM）`)
+            }
+        }
+    }
+
+    for (const config of ['electron.vite.config.ts', 'vitest.config.ts']) {
+        const source = readText(config)
+        if (/resolve\s*:\s*\{[^}]*\balias\b/.test(source) || /\balias\s*:/.test(source)) {
+            problems.push(`${config}：不得配置路径别名（全仓统一相对路径）`)
+        }
+    }
+}
+
+/** 检查包清单中的技术与依赖基线。 */
+function checkManifest(): void {
+    const manifest = JSON.parse(readText('package.json')) as {
+        name?: unknown
+        private?: unknown
+        license?: unknown
+        version?: unknown
+        engines?: Record<string, unknown>
+        dependencies?: Record<string, string>
+        devDependencies?: Record<string, string>
+        scripts?: Record<string, unknown>
+    }
+    if (manifest.name !== 'picturex' || manifest.private !== true) {
+        problems.push('package.json：项目名必须为 picturex 且 private 为 true')
+    }
+    if (manifest.license !== 'Apache-2.0') {
+        problems.push('package.json：license 必须为 Apache-2.0')
+    }
+    if (
+        typeof manifest.version !== 'string' ||
+        !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(manifest.version)
+    ) {
+        problems.push('package.json：version 必须符合 SemVer')
+    }
+    if (manifest.engines?.['node'] !== '>=26.13.1') {
+        problems.push('package.json：engines.node 必须为 >=26.13.1')
+    }
+    if (manifest.engines?.['npm'] !== '>=11') {
+        problems.push('package.json：engines.npm 必须为 >=11')
+    }
+    const typescript = manifest.devDependencies?.['typescript']
+    if (typeof typescript !== 'string' || !typescript.startsWith('^6.')) {
+        problems.push('package.json：typescript 必须锁定在 6.x（vue-tsc 不兼容 TS7）')
+    }
+    for (const key of ['check', 'verify', 'test', 'build', 'lint', 'format', 'typecheck']) {
+        if (typeof manifest.scripts?.[key] !== 'string') {
+            problems.push(`package.json：缺少 npm script「${key}」`)
+        }
+    }
+    const dependencies = {
+        ...(manifest.dependencies ?? {}),
+        ...(manifest.devDependencies ?? {}),
+    }
+    for (const [name, range] of Object.entries(dependencies)) {
+        if (range.includes('workspace:')) {
+            problems.push(`package.json：${name} 不得使用 workspace:* 协议`)
+        }
+    }
+    for (const removed of ['onnxruntime-node', '@huggingface/transformers']) {
+        if (removed in dependencies) {
+            problems.push(`package.json：AI/推理依赖 ${removed} 已临时下线，不得重新引入`)
+        }
+    }
+}
+
+/** 检查源码目录拓扑、导入边界与环境变量前缀。 */
+function checkSourceBoundaries(): void {
+    const srcDirs = readdirSync(join(repoRoot, 'src'), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort()
+    const expectedDirs = ['main', 'preload', 'renderer']
+    if (srcDirs.join(',') !== expectedDirs.join(',')) {
+        problems.push(`src/ 顶层目录必须为 ${expectedDirs.join('/')}，实际为 ${srcDirs.join('/')}`)
+    }
+    for (const removed of ['shared', 'engine']) {
+        if (existsSync(join(repoRoot, 'src', removed))) {
+            problems.push(`src/${removed} 已废弃，不得恢复`)
+        }
+    }
+
+    const rendererFiles = collectFiles(join(repoRoot, 'src', 'renderer'), new Set(['.ts', '.vue']))
+    const nodeImportAllowed = new Set([
+        'src/renderer/contracts/hmac.ts',
+        'src/renderer/contracts/signing.ts',
+    ])
+    for (const file of rendererFiles) {
+        const rel = relativePosix(file)
+        const source = readFileSync(file, 'utf8')
+        if (
+            /from\s+['"]node:[^'"]+['"]|require\(\s*['"]node:/.test(source) &&
+            !nodeImportAllowed.has(rel)
+        ) {
+            problems.push(`${rel}：渲染层不得导入 node:*（浏览器安全边界）`)
+        }
+    }
+
+    const scannedFiles = [
+        ...collectFiles(join(repoRoot, 'src'), new Set(['.ts', '.vue'])),
+        ...collectFiles(join(repoRoot, 'scripts'), new Set(['.ts'])),
+        ...collectFiles(join(repoRoot, 'test'), new Set(['.ts', '.vue'])),
+    ]
+    const allowedEnv = new Set([
+        'PATH',
+        'SystemRoot',
+        'WINDIR',
+        'npm_package_version',
+        'ELECTRON_RENDERER_URL',
+        'GITHUB_ACTIONS',
+        'GITHUB_REPOSITORY',
+        'CSC_IDENTITY_AUTO_DISCOVERY',
+        'CSC_LINK',
+        'http_proxy',
+        'https_proxy',
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+    ])
+    const aliasImport = /from\s+['"](?:@\/|~\/|#\/|\/)/
+    const agentTrace = /(?:\.agents\b|AGENTS\.md|\bSKILL\.md\b|\bsubagent\b)/i
+    const drivePath = /['"`][A-Za-z]:\\[^'"`]*['"`]/g
+    for (const file of scannedFiles) {
+        const rel = relativePosix(file)
+        const source = readFileSync(file, 'utf8')
+        const isBusinessCode = rel.startsWith('src/') || rel.startsWith('test/')
+        if (isBusinessCode && agentTrace.test(source)) {
+            problems.push(`${rel}：业务/测试代码不得出现 Agent 痕迹或 .agents 路径`)
+        }
+        if (aliasImport.test(source)) {
+            problems.push(`${rel}：出现路径别名导入，内部引用必须使用相对路径`)
+        }
+        for (const match of source.matchAll(
+            /process\.env(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[\s*'([^']+)'\s*\])/g,
+        )) {
+            const name = match[1] ?? match[2] ?? ''
+            if (name.startsWith('PX_') || allowedEnv.has(name)) {
+                continue
+            }
+            problems.push(`${rel}：环境变量 ${name} 未使用 PX_ 前缀且不在平台白名单`)
+        }
+        if (
+            (rel.startsWith('src/') || rel.startsWith('scripts/')) &&
+            rel !== 'scripts/check-rules.ts'
+        ) {
+            for (const line of source.split(/\r?\n/)) {
+                const trimmed = line.trim()
+                if (
+                    trimmed.startsWith('*') ||
+                    trimmed.startsWith('//') ||
+                    trimmed.startsWith('/*')
+                ) {
+                    continue
+                }
+                for (const match of line.matchAll(drivePath)) {
+                    if (match[0].includes('C:\\\\Windows')) {
+                        continue
+                    }
+                    problems.push(`${rel}：出现绝对路径字面量 ${match[0]}`)
+                }
+            }
+        }
+    }
+}
+
+/** 检查完整字体资产与设计系统档位未被悄悄改动。 */
+function checkAssetsAndTokens(): void {
+    const fontPath = join(repoRoot, 'src', 'renderer', 'assets', 'fonts', 'HarmonyOS_Sans_SC.woff2')
+    if (!existsSync(fontPath)) {
+        problems.push('缺少完整字体资产 src/renderer/assets/fonts/HarmonyOS_Sans_SC.woff2')
+    } else {
+        const digest = createHash('sha256').update(readFileSync(fontPath)).digest('hex')
+        if (digest !== 'bac9c32086755513a7c45fe21953550e2da18c7d6666f16919061992a03d515a') {
+            problems.push('HarmonyOS_Sans_SC.woff2 被改动（禁止子集化/裁剪/重压缩该完整字体）')
+        }
+    }
+    if (!existsSync(join(repoRoot, 'src/renderer/assets/fonts/HarmonyOS-Sans-LICENSE.txt'))) {
+        problems.push('缺少字体许可证 HarmonyOS-Sans-LICENSE.txt')
+    }
+
+    const iconSource = readText('src/renderer/design-system/icon-size.ts')
+    const iconMatch = /export\s+type\s+PxIconSize\s*=([\s\S]*?)(?:\n\s*\n|$)/.exec(iconSource)
+    const iconValues = [...(iconMatch?.[1] ?? '').matchAll(/\d+/g)]
+        .map((match) => Number(match[0]))
+        .sort((left, right) => left - right)
+    if (iconValues.join(',') !== '12,14,16,20,24') {
+        problems.push('PxIconSize 必须只包含 12 / 14 / 16 / 20 / 24 五档')
+    }
+
+    const tokens = readText('src/renderer/design-system/tokens.css')
+    const frozen = [
+        '--px-control-h-lg: 48px;',
+        '--px-control-h-md: 40px;',
+        '--px-control-h-sm: 32px;',
+        '--px-settings-nav-width: 220px;',
+        '--px-titlebar-height: 56px;',
+        '--px-font-size-11: 11px;',
+        '--px-material-thin-bg:',
+        '--px-material-base-bg:',
+        '--px-material-thick-bg:',
+        '--px-material-solid-bg:',
+    ]
+    for (const declaration of frozen) {
+        if (!tokens.includes(declaration)) {
+            problems.push(`tokens.css 缺少冻结档位：${declaration}`)
+        }
+    }
+
+    const thumbs = readText('src/main/data/database/thumbs.ts')
+    if (!thumbs.includes("const THUMB_FORMAT_VERSION = 'webp75'")) {
+        problems.push('缩略图编码版本必须保持 webp75（变更需同步清理索引与重检门禁）')
+    }
+}
+
+/** 检查 CI、发布白名单与 Agent 文件的入库状态。 */
+function checkReleaseAndGitHygiene(): void {
+    const ci = readText('.github/workflows/ci.yml')
+    // 静态门禁与单测要么分别执行，要么合并为一次 verify（内部并行执行同样两项）。
+    const hasVerify = ci.includes('npm run verify')
+    const requiredCommands = hasVerify
+        ? ['npm run build']
+        : ['npm run check', 'npm test', 'npm run build']
+    for (const command of requiredCommands) {
+        if (!ci.includes(command)) {
+            problems.push(`.github/workflows/ci.yml：缺少 CI 步骤「${command}」`)
+        }
+    }
+    for (const forbidden of ['smoke', 'perf:', 'test:stress']) {
+        if (ci.includes(forbidden)) {
+            problems.push(`.github/workflows/ci.yml：冒烟/性能/压力测试不得进入 CI（${forbidden}）`)
+        }
+    }
+
+    const release = readText('.github/workflows/release.yml')
+    const uploadIndex = release.indexOf('actions/upload-artifact')
+    const pathIndex = release.indexOf('path: |', uploadIndex)
+    if (uploadIndex < 0 || pathIndex < 0) {
+        problems.push('.github/workflows/release.yml：未找到 upload-artifact 资产清单')
+    } else {
+        const lines = release.slice(pathIndex).split(/\r?\n/).slice(1)
+        const allowAsset =
+            /^dist\/desktop\/(?:latest\.yml|latest-linux\.yml|latest-mac\.yml|\*\.AppImage|\*\.dmg|\*\.dmg\.blockmap|\*-setup\.exe|\*-setup\.exe\.blockmap)$/
+        for (const line of lines) {
+            if (!line.startsWith('                      ')) {
+                break
+            }
+            const entry = line.trim()
+            if (!allowAsset.test(entry)) {
+                problems.push(`release.yml 上传白名单外资产：${entry}`)
+            }
+            if (entry.includes('builder-debug') || entry.includes('.zip')) {
+                problems.push(`release.yml 禁止上传 ${entry}`)
+            }
+        }
+    }
+
+    const builder = readText('electron-builder.yml')
+    if (/target:\s*zip/.test(builder)) {
+        problems.push('electron-builder.yml：macOS 仅允许 dmg，不得增加 zip 目标')
+    }
+
+    const gitignore = readText('.gitignore')
+    for (const entry of ['.agents/', 'AGENTS.md', '.dev/', 'dist/']) {
+        if (!gitignore.split(/\r?\n/).includes(entry)) {
+            problems.push(`.gitignore 缺少本地/构建目录忽略项：${entry}`)
+        }
+    }
+    try {
+        const tracked = execFileSync(
+            'git',
+            ['ls-files', '--', 'AGENTS.md', '.agents', '.npmrc', 'bunfig.toml'],
+            {
+                cwd: repoRoot,
+                encoding: 'utf8',
+            },
+        ).trim()
+        if (tracked.length > 0) {
+            problems.push(`Agent/本地配置文件不得入库：${tracked.split(/\r?\n/).join('、')}`)
+        }
+    } catch {
+        // 非 git 工作区（源码压缩包）不检查入库状态。
+    }
+}
+
+/** 检查 Agent 文档预算、技能 frontmatter、脚本类型与散落文件。 */
+function checkAgentDocs(): void {
+    const agentsPath = join(repoRoot, 'AGENTS.md')
+    if (existsSync(agentsPath) && statSync(agentsPath).size > 8192) {
+        problems.push('AGENTS.md 超过 8KB 常驻预算，请把可机检规则转成门禁并删减文字')
+    }
+
+    const skillsDir = join(repoRoot, '.agents', 'skills')
+    if (existsSync(skillsDir)) {
+        for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+            if (!entry.isDirectory()) {
+                continue
+            }
+            const skillPath = join(skillsDir, entry.name, 'SKILL.md')
+            if (!existsSync(skillPath)) {
+                continue
+            }
+            const content = readFileSync(skillPath, 'utf8')
+            const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(content)
+            if (!match) {
+                problems.push(`.agents/skills/${entry.name}/SKILL.md：缺少 frontmatter`)
+                continue
+            }
+            const fields = new Map<string, string>()
+            for (const line of (match[1] ?? '').split(/\r?\n/)) {
+                if (/^\s/.test(line) || line.trim() === '') {
+                    continue
+                }
+                const separator = line.indexOf(':')
+                if (separator <= 0) {
+                    continue
+                }
+                fields.set(line.slice(0, separator).trim(), line.slice(separator + 1).trim())
+            }
+            const allowedKeys = new Set([
+                'name',
+                'description',
+                'whenToUse',
+                'disable-model-invocation',
+                'user-invocable',
+                'metadata',
+            ])
+            for (const key of fields.keys()) {
+                if (!allowedKeys.has(key)) {
+                    problems.push(
+                        `.agents/skills/${entry.name}/SKILL.md：非法 frontmatter 键 ${key}（whenToUse 须小驼峰）`,
+                    )
+                }
+            }
+            const name = fields.get('name') ?? ''
+            if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name !== entry.name) {
+                problems.push(
+                    `.agents/skills/${entry.name}/SKILL.md：name 须为 kebab-case 且与目录名一致`,
+                )
+            }
+            const description = fields.get('description') ?? ''
+            if (description.length === 0 || description.length > 500) {
+                problems.push(
+                    `.agents/skills/${entry.name}/SKILL.md：description 必填且不超过 500 字符`,
+                )
+            }
+            for (const key of ['disable-model-invocation', 'user-invocable']) {
+                const value = fields.get(key)
+                if (value !== undefined && value !== 'true' && value !== 'false') {
+                    problems.push(
+                        `.agents/skills/${entry.name}/SKILL.md：${key} 必须为布尔字面量 true/false`,
+                    )
+                }
+            }
+        }
+    }
+
+    const scriptsDir = join(repoRoot, '.agents', 'scripts')
+    if (existsSync(scriptsDir)) {
+        for (const file of collectFiles(
+            scriptsDir,
+            new Set(['.ts', '.js', '.mjs', '.cjs', '.sh', '.ps1', '.md', '.json', '.txt']),
+        )) {
+            const rel = relativePosix(file)
+            if (extname(file) === '.ts') {
+                continue
+            }
+            problems.push(`${rel}：.agents/scripts 仅允许 TypeScript 脚本，不得放入说明或其他脚本`)
+        }
+    }
+
+    const ignored = new Set([
+        'node_modules',
+        '.git',
+        'dist',
+        '.dev',
+        '.agents',
+        '.vitepress',
+        '.screenshots',
+    ])
+    const forbiddenNames = new Set(['CLAUDE.md', '.cursorrules', 'AGENTS.md'])
+    const scanScattered = (directory: string): void => {
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            if (ignored.has(entry.name)) {
+                continue
+            }
+            const fullPath = join(directory, entry.name)
+            const rel = relativePosix(fullPath)
+            if (entry.isDirectory()) {
+                if (entry.name === '.dsh' || entry.name === '.cursor') {
+                    problems.push(`禁止散落 Agent 目录：${rel}`)
+                    continue
+                }
+                scanScattered(fullPath)
+                continue
+            }
+            if (forbiddenNames.has(entry.name) && rel !== 'AGENTS.md') {
+                problems.push(`禁止散落 Agent 文件：${rel}`)
+            }
+        }
+    }
+    scanScattered(repoRoot)
+}
+
+checkTsconfigs()
+checkManifest()
+checkSourceBoundaries()
+checkAssetsAndTokens()
+checkReleaseAndGitHygiene()
+checkAgentDocs()
+
+if (problems.length > 0) {
+    console.error('Project rules check failed:')
+    for (const problem of problems) {
+        console.error(`  ${problem}`)
+    }
+    process.exit(1)
+}
+
+console.log('Project rules check passed.')

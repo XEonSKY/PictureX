@@ -1,6 +1,7 @@
 {
     "name": "picturex",
-    "version": "0.2.0",
+    "main": "dist/out/desktop/main/index.js",
+    "version": "0.3.0",
     "private": true,
     "license": "Apache-2.0",
     "author": "XEonSKY",
@@ -9,184 +10,106 @@
         "type": "git",
         "url": "https://github.com/XEonSKY/PictureX.git"
     },
-    "main": "dist/out/desktop/main/index.js",
-    "packageManager": "bun@1.4.5",
     "engines": {
         "node": ">=26.13.1",
-        "bun": ">=1.4.5"
+        "npm": ">=11"
     },
-    "workspaces": [
-        "apps/*",
-        "packages/*"
-    ],
+    "overrides": {
+        "es-toolkit": "^1.54.0",
+        "@vueuse/core": "^15.1.0",
+        "@ant-design/colors": "^8.0.1",
+        "sharp": "^0.35.6"
+    },
     "dependencies": {
-        "@huggingface/transformers": "^4.3.2",
+        "@antdv-next/icons": "^1.1.2",
+        "@vueuse/core": "^15.1.0",
+        "antdv-next": "^1.8.6",
+        "electron-updater": "^6.8.11",
+        "es-toolkit": "^1.54.0",
         "exifr": "^7.1.3",
         "ffmpeg-static": "^5.3.0",
+        "ffprobe-static": "^3.1.0",
+        "gifenc": "^1.0.3",
         "heic-convert": "^2.1.0",
-        "onnxruntime-node": "^1.31.1",
+        "p-retry": "^9.0.0",
+        "pino": "^10.4.0",
+        "pinyin-pro": "^3.29.5",
+        "scroll-into-view-if-needed": "^3.2.1",
         "sharp": "^0.35.6",
-        "undici": "^8.14.1"
+        "undici": "^8.14.1",
+        "vue": "^3.5.48",
+        "write-file-atomic": "^8.0.0",
+        "zod": "^4.6.7"
     },
-    "trustedDependencies": [
-        "electron",
-        "electron-winstaller",
-        "esbuild",
-        "sharp",
-        "onnxruntime-node",
-        "ffmpeg-static",
-        "heic-convert",
-        "protobufjs"
-    ],
     "scripts": {
-        "dev": "bunx --cwd apps/desktop electron-vite dev",
-        "build": "bunx --cwd apps/desktop electron-vite build && node scripts/check-bundle.ts",
+        "dev": "node node_modules/electron-vite/bin/electron-vite.js dev --config electron.vite.config.ts",
+        "build": "node node_modules/electron-vite/bin/electron-vite.js build --config electron.vite.config.ts",
+        "perf:baseline": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/perf-baseline.ts",
+        "perf:baseline:update": "npm run perf:baseline -- --rounds 7 --update-baseline",
+        "perf:check": "npm run perf:baseline -- --assets 10000 --check",
+        "perf:accept": "npm run perf:baseline -- --assets 100000 --rounds 7",
         "lint": "oxlint",
-        "lint:types": "oxlint --type-aware -c .oxlintrc.types.json --ignore-pattern \"**/*.vue\" --ignore-pattern \"**/*.config.ts\" .",
         "format": "prettier --write .",
-        "format:check": "prettier --check . --cache",
         "typecheck": "node scripts/typecheck.ts",
-        "typecheck:serial": "tsc -b && tsc --noEmit -p tsconfig.scripts.json && tsc --noEmit -p .vitepress/tsconfig.json && bunx --cwd packages/app-ui vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd packages/app-shell vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd packages/renderer vue-tsc --noEmit -p tsconfig.vue.json && bunx --cwd apps/web vue-tsc --noEmit -p tsconfig.json",
         "test": "vitest run",
-        "test:changed": "vitest run --changed",
         "test:watch": "vitest",
-        "test:fast": "node scripts/check.ts --fast && bun run test",
+        "test:stress": "vitest run test/main/engine/stress-session.test.ts",
         "check": "node scripts/check.ts",
-        "check:serial": "bun run check:workspace && bun run check:tokens && bun run check:hardcode && bun run check:i18n && bun run check:jsdoc && bun run check:docs && bun run check:reuse && bun run check:deep && bun run check:versions && bun run check:dead",
-        "check:workspace": "node scripts/check-workspace.ts",
-        "check:tokens": "node scripts/check-tokens.ts",
-        "check:hardcode": "node scripts/check-hardcode.ts",
-        "check:jsdoc": "node scripts/check-jsdoc.ts",
-        "check:docs": "node scripts/check-docs.ts",
+        "check:commit": "node scripts/check-commit.ts",
+        "verify": "node scripts/check.ts --with-tests",
+        "security:audit": "npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org",
+        "desktop:dist:win": "npm run build && node scripts/desktop-builder.ts --win && node scripts/verify-package.ts",
+        "desktop:dist:linux": "npm run build && node scripts/desktop-builder.ts --linux && node scripts/verify-package.ts",
+        "desktop:dist:mac": "npm run build && node scripts/desktop-builder.ts --mac && node scripts/verify-package.ts",
         "docs:dev": "vitepress dev",
-        "docs:build": "vitepress build",
-        "verify": "node scripts/verify.ts",
-        "desktop:dist:win": "bun run build && node scripts/desktop-builder.ts --win && node scripts/verify-package.ts",
-        "desktop:dist:linux": "bun run build && node scripts/desktop-builder.ts --linux && node scripts/verify-package.ts",
-        "desktop:dist:mac": "bun run build && node scripts/desktop-builder.ts --mac && node scripts/verify-package.ts",
-        "check:i18n": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-i18n.ts",
-        "check:dead": "bunx knip --no-progress --no-config-hints",
-        "check:reuse": "node scripts/check-reuse.ts",
-        "check:deep": "node scripts/check-deep.ts",
-        "check:versions": "syncpack lint",
-        "web:dev": "bun run --cwd apps/web dev",
-        "web:build": "bun run --cwd apps/web build",
-        "web:start": "bun run --cwd apps/web preview"
+        "docs:build": "vitepress build"
     },
     "devDependencies": {
         "@types/node": "^26.6.12",
-        "@vitejs/plugin-vue": "^6.1.1",
+        "@types/write-file-atomic": "^4.0.3",
+        "@vitejs/plugin-vue": "^6.1.2",
+        "@vue/compiler-sfc": "^3.5.48",
         "@vue/test-utils": "^2.6.0",
-        "electron": "^45.7.0",
+        "electron": "^45.8.2",
         "electron-builder": "^26.18.0",
+        "electron-vite": "^6.0.0",
         "happy-dom": "^21.0.4",
-        "knip": "^6.55.0",
-        "oxlint": "^1.97.0",
-        "prettier": "^3.10.2",
-        "syncpack": "^15.5.0",
-        "tsrs": "^7.1.0-rc.3",
-        "typescript": "^7.0.2",
-        "vitepress": "^1.6.4",
+        "knip": "6.57.0",
+        "oxc-parser": "^0.163.0",
+        "oxlint": "^1.98.0",
+        "oxlint-tsgolint": "^7.1.2000",
+        "prettier": "^3.10.3",
+        "typescript": "^6.0.3",
+        "vite": "^8.4.4",
+        "vitepress": "^2.0.0-alpha.21",
         "vitest": "^5.1.2",
-        "vue": "^3.5.47"
+        "vue-tsc": "^3.4.3"
     },
     "knip": {
         "$schema": "https://unpkg.com/knip@6/schema.json",
-        "workspaces": {
-            ".": {
-                "entry": [
-                    "scripts/*.ts"
-                ],
-                "project": [
-                    "scripts/**/*.ts"
-                ]
-            },
-            "apps/desktop": {
-                "entry": [
-                    "src/main/index.ts",
-                    "src/preload/index.ts",
-                    "electron.vite.config.ts"
-                ],
-                "project": [
-                    "src/**/*.ts"
-                ]
-            },
-            "packages/contracts": {
-                "entry": [
-                    "src/index.ts"
-                ],
-                "project": [
-                    "src/**/*.ts"
-                ]
-            },
-            "packages/engine": {
-                "entry": [
-                    "src/index.ts"
-                ],
-                "project": [
-                    "src/**/*.ts"
-                ]
-            },
-            "packages/runtime": {
-                "entry": [
-                    "src/index.ts"
-                ],
-                "project": [
-                    "src/**/*.ts"
-                ]
-            },
-            "packages/app-ui": {
-                "entry": [
-                    "src/index.ts"
-                ],
-                "project": [
-                    "src/**/*.{ts,vue}"
-                ]
-            },
-            "packages/app-shell": {
-                "entry": [
-                    "src/index.ts"
-                ],
-                "project": [
-                    "src/**/*.{ts,vue}"
-                ]
-            },
-            "packages/plugin-viewer": {
-                "ignoreDependencies": [
-                    "@picturex/renderer",
-                    "@xeonsky/app-ui"
-                ]
-            },
-            "apps/web": {
-                "entry": [
-                    "src/main.ts",
-                    "plugin-runtime.ts",
-                    "server.ts",
-                    "vite.config.ts"
-                ],
-                "project": [
-                    "src/**/*.{ts,vue}",
-                    "*.ts"
-                ]
-            }
-        },
+        "entry": [
+            "scripts/*.ts",
+            "src/main/index.ts",
+            "src/preload/index.ts",
+            "src/renderer/main.ts"
+        ],
+        "project": [
+            "scripts/**/*.ts",
+            "src/**/*.{ts,vue}",
+            "test/**/*.{ts,vue}"
+        ],
         "ignoreDependencies": [
-            "tsrs",
-            "@huggingface/transformers",
-            "exifr",
-            "ffmpeg-static",
-            "onnxruntime-node",
-            "undici",
-            "electron-builder",
+            "ffprobe-static",
             "vue-tsc",
-            "heic-convert"
+            "oxlint-tsgolint"
         ],
         "ignoreBinaries": [
             "reg"
         ],
-        "ignoreUnresolved": [
-            "electron-builder/cli.js",
-            "electron/package.json"
-        ]
+        "exclude": []
+    },
+    "allowScripts": {
+        "electron-winstaller@5.4.0": true,
+        "ffmpeg-static@5.3.0": true
     }
 }

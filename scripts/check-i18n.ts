@@ -6,11 +6,12 @@
  */
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { enUS } from '../packages/renderer/src/lib/locale-messages.en-US.ts'
-import { zhCN } from '../packages/renderer/src/lib/locale-messages.zh-CN.ts'
+import { enUS } from '../src/renderer/util/locale-messages.en-US.ts'
+import { zhCN } from '../src/renderer/util/locale-messages.zh-CN.ts'
+import { findUnusedLocaleKeys } from './lib/i18n-usage.ts'
 
 const repoRoot = resolve(import.meta.dirname, '..')
-const localeDir = join(repoRoot, 'packages', 'renderer', 'src', 'lib')
+const localeDir = join(repoRoot, 'src', 'renderer', 'util')
 /** 词条按语言拆文件；重复键逐文件检查。 */
 const localeSources = [
     { label: 'zh-CN', path: join(localeDir, 'locale-messages.zh-CN.ts') },
@@ -73,12 +74,17 @@ for (const { label, path } of localeSources) {
     }
 }
 
+// 源码/测试/脚本中零引用的文案键：允许的静态字面量与动态前缀由共享扫描器判断。
+for (const key of findUnusedLocaleKeys(repoRoot, Object.keys(zh))) {
+    problems.push(`未使用文案键：${key}`)
+}
+
 if (problems.length > 0) {
-    console.error('文案检查失败：')
+    console.error('i18n copy check failed:')
     for (const problem of problems) {
         console.error(`  ${problem}`)
     }
     process.exit(1)
 }
 
-console.log(`文案检查通过（${String(Object.keys(zh).length)} 条 × 2 语言）。`)
+console.log(`i18n copy check passed (${String(Object.keys(zh).length)} keys x 2 locales).`)

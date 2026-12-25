@@ -1,0 +1,428 @@
+:global(.file-viewer) {
+    position: fixed;
+    inset: 0;
+    z-index: var(--px-z-overlay);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    /* 与主窗口一致：页面只铺一层薄薄的暗角，系统材质（亚克力 / vibrancy）透出来。 */
+    background: var(--px-color-media-veil-flat);
+    color: var(--px-color-text-on-accent);
+}
+
+/*
+ * 独立窗口：查看器必须回到正常文档流。
+ *
+ * -webkit-app-region: drag 只对文档流里的元素生效：固定定位 + z-index 的浮层
+ * 不会被窗口当作可拖区，按下鼠标什么也不会发生。因此这里改用相对定位铺满窗口，
+ * 并让宿主页面的 #app 退出布局（见脚本里的 data-standalone-viewer 标记）——
+ * 否则 #app 占满一屏会把整块查看器顶到视口下方，表现就是「有声音没画面」。
+ */
+:global(.file-viewer--standalone) {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--px-color-media-veil-strong);
+}
+
+/* 独立窗口的宿主页面只承载查看器：#app 不参与布局，查看器从视口左上角铺满。 */
+:global(html[data-standalone-viewer='true'] #app) {
+    display: none;
+}
+
+/*
+ * 背景层：把当前画面放大、模糊、压低对比后铺满窗口。
+ * 没有可用画面（例如视频还没有封面）时退化成主题色的两团柔光。
+ */
+.file-viewer__backdrop {
+    position: absolute;
+    z-index: 0;
+    inset: -64px;
+    /* 不铺不透明底色：让系统材质从模糊画面后面透出来。 */
+    background-color: transparent;
+    background-image:
+        radial-gradient(
+            60% 70% at 18% 18%,
+            color-mix(in srgb, var(--px-color-brand) 20%, transparent),
+            transparent 70%
+        ),
+        radial-gradient(
+            70% 80% at 82% 78%,
+            color-mix(in srgb, var(--px-color-media-ink-1) 12%, transparent),
+            transparent 72%
+        );
+    background-position: center;
+    background-size: cover;
+    filter: blur(var(--px-media-blur-veil)) saturate(var(--px-media-saturate));
+    opacity: 0.32;
+    pointer-events: none;
+    transform: scale(1.08);
+}
+
+/* 暗角：顶部与底部压暗，保证工具栏和控件条上的文字始终可读。 */
+.file-viewer__veil {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    background:
+        linear-gradient(
+            180deg,
+            var(--px-color-media-scrim-top),
+            transparent 14%,
+            transparent 76%,
+            var(--px-color-media-scrim-bottom)
+        ),
+        var(--px-color-media-veil-flat);
+    pointer-events: none;
+}
+
+/* 性能模式关掉模糊铺底，只保留深色底。 */
+html[data-visuals='performance'] .file-viewer__backdrop {
+    display: none;
+}
+
+:global(html[data-visuals='performance'] .file-viewer) {
+    background: var(--px-color-media-veil-strong);
+}
+
+/*
+ * 顶部栏：独立窗口的窗口拖动区与工具栏。整条 48px 在无边框窗口里都是拖动区，
+ * 文件名、工具栏空白同样可拖；按钮、输入框与窗口三键各自 no-drag。
+ */
+/*
+ * 顶栏脱离布局悬浮在画面之上：画面可以从它后面铺满整个窗口，
+ * 顶栏自带一层顶部暗角保证文件名与按钮的可读性。
+ */
+.file-viewer__topbar {
+    position: relative;
+    z-index: 3;
+    display: grid;
+    height: calc(var(--px-space-40) + var(--px-space-16));
+    align-items: center;
+    gap: var(--px-space-8);
+    grid-template-columns: minmax(0, 1fr) auto minmax(min-content, 1fr);
+    padding: 0 var(--px-space-16);
+    background: linear-gradient(180deg, var(--px-color-media-scrim-top), transparent);
+    transition: opacity var(--px-motion-base) var(--px-ease-standard);
+}
+
+/*
+ * 窗口拖动区：唯一实现是 -webkit-app-region: drag，没有任何 JS 搬窗口的兜底。
+ *
+ * 这条规则要求顶栏是顶栏那一带里最后绘制的内容，并且自身不带
+ * transform / filter / will-change / backdrop-filter：这些属性会把元素提升成
+ * 独立合成层，可拖区就上报不到窗口。播放器侧也遵守同一条约束，
+ * 因此图片与视频的窗口拖动表现完全一致。
+ *
+ * 顶栏永远不会 pointer-events: none —— 可拖区计算会跳过这类元素。
+ */
+.file-viewer__topbar--drag {
+    -webkit-app-region: drag;
+}
+
+/*
+ * 独立窗口的顶栏改成固定定位、高 z-index，并排在画面层之后绘制。
+ *
+ * 实测：可拖区只有在「最后绘制、且在画面层之上」时才会被窗口接收
+ * （否则 WM_NCHITTEST 一律返回 HTCLIENT，按下鼠标没有任何反应）。
+ * 顶栏因此放到 stage 之后，并固定在最上层；工具栏与窗口三键是它的子元素，
+ * 各自 no-drag，所以空白处拖窗口、按钮照常点击。
+ */
+.file-viewer--standalone .file-viewer__topbar {
+    position: fixed;
+    z-index: var(--px-z-sticky);
+    top: 0;
+    right: 0;
+    left: 0;
+}
+
+.file-viewer__topbar--hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* 全屏空闲：顶栏淡出，画面与右上角窗口三键保留。 */
+.file-viewer__topbar--idle {
+    opacity: 0;
+    pointer-events: none;
+}
+
+/* 文件名：顶部栏最左侧纯文字，不带胶囊底色；长文件名截断而不是压到工具栏上。 */
+.file-viewer__name {
+    position: relative;
+    z-index: var(--px-z-sticky-raised);
+    display: inline-flex;
+    min-width: 0;
+    max-width: min(240px, 38vw);
+    align-items: center;
+    gap: var(--px-space-8);
+    grid-column: 1;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--px-color-text-on-accent);
+    font-size: var(--px-font-size-12);
+    text-shadow: var(--px-shadow-text-on-media);
+}
+
+.file-viewer__topbar--drag .file-viewer__name {
+    -webkit-app-region: drag;
+}
+
+.file-viewer__name-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 小屏幕不显示文件名：顶栏列是显式定位的，隐藏后工具栏与窗口三键位置不变。 */
+@media (max-width: 599px) {
+    .file-viewer__name {
+        display: none;
+    }
+}
+
+/* 工具栏独占中列：文件名隐藏或变窄时也不会把窗口三键挤到中间。 */
+.file-viewer__chrome {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    grid-column: 2;
+    justify-content: center;
+    -webkit-app-region: no-drag;
+}
+
+/* 窗口三键固定在顶栏第三列；抬到拖动带之上才点得到。 */
+.file-viewer__controls {
+    position: relative;
+    z-index: var(--px-z-sticky-raised);
+    grid-column: 3;
+    justify-self: end;
+    -webkit-app-region: no-drag;
+}
+
+.file-viewer__panel {
+    flex: 0 0 auto;
+    padding: 0 var(--px-space-4);
+    border: 0;
+    border-radius: var(--px-radius-4);
+    background: var(--px-color-brand);
+    color: var(--px-color-text-on-accent);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: var(--px-font-size-12);
+    letter-spacing: var(--px-tracking-wide);
+    line-height: 14px;
+    -webkit-app-region: no-drag;
+}
+
+.file-viewer__panel:hover {
+    filter: brightness(1.08);
+}
+
+.file-viewer__notice {
+    position: absolute;
+    z-index: 6;
+    top: calc(var(--px-space-40) + var(--px-space-12));
+    left: 50%;
+    margin: 0;
+    padding: var(--px-space-4) var(--px-space-12);
+    border-radius: var(--px-radius-8);
+    background: var(--px-color-media-panel-soft);
+    color: var(--px-color-text-on-accent);
+    font-size: var(--px-font-size-12);
+    white-space: nowrap;
+    backdrop-filter: blur(var(--px-media-blur-base));
+    transform: translateX(-50%);
+}
+
+/*
+ * 舞台铺满整个窗口：图片与视频都可以落在工具栏后面，
+ * 工具栏、控件条与抽屉都是浮在它上面的独立层。
+ */
+.file-viewer__stage {
+    position: absolute;
+    z-index: 0;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    overflow: hidden;
+    touch-action: none;
+}
+
+/* 全屏时顶栏已经绝对定位，这里只补自动隐藏与安全区。 */
+.file-viewer--fullscreen .file-viewer__stage {
+    padding: 0;
+}
+
+/* 视频播放器铺满舞台：控件条才能按舞台宽度排版，而不是被视频默认 300px 撑开。 */
+.file-viewer__video {
+    width: 100%;
+    height: 100%;
+}
+
+/*
+ * 独立窗口：舞台让出顶栏那一带，媒体盒永不与窗口拖动区重叠。
+ *
+ * 这是 -webkit-app-region: drag 的结构保证：即使视频表面被系统提升成叠加层、
+ * 直接压在普通内容之上，它也不可能盖住顶栏的拖动区。图片与视频共用同一条规则，
+ * 因此任何宽高比、任何媒体类型下窗口都能拖。
+ */
+/*
+ * 安全区：上下各留出与顶栏同高的一条带。
+ *
+ * 图片直接缩媒体盒即可；视频必须缩「画面层」而不是媒体盒——
+ * 画面层是视频所在的合成层，只要它的外框盖到顶栏那一带，
+ * 顶栏的 -webkit-app-region: drag 就可能被这层挤掉。控件条是画面层的兄弟，
+ * 仍然贴着窗口下沿。
+ */
+.file-viewer--standalone:not(.file-viewer--fullscreen) .file-viewer__media {
+    max-height: calc(100% - 2 * (var(--px-space-40) + var(--px-space-16)));
+}
+
+/*
+ * 视频与图片共用同一个媒体盒：视频不再是铺满整窗的合成表面，
+ * 尺寸、圆角与投影都由播放器自身的媒体元素按图片那套规则决定。
+ */
+
+/*
+ * 全屏：画面铺满窗口，顶部工具栏改为悬浮层，指针活动时出现、静止 2.5 秒后淡出。
+ */
+.file-viewer--fullscreen .file-viewer__topbar {
+    position: absolute;
+    z-index: 6;
+    top: 0;
+    right: 0;
+    left: 0;
+}
+
+.file-viewer--fullscreen .file-viewer__stage {
+    padding: 0;
+}
+
+.file-viewer--fullscreen .file-viewer__media {
+    border-radius: 0;
+    box-shadow: none;
+}
+
+/* 画面铺满可用区域：小窗口里等于贴边，大屏全屏时也不会停在原始像素尺寸。 */
+.file-viewer--fullscreen .file-viewer__media {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.file-viewer__stage--zoomed {
+    cursor: grab;
+}
+
+.file-viewer__stage--zoomed:active {
+    cursor: grabbing;
+}
+
+.file-viewer__media {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    border-radius: var(--px-radius-12);
+    box-shadow: var(--px-color-media-shadow-3);
+    object-fit: contain;
+    opacity: 0;
+    transform-origin: center;
+    transition:
+        transform var(--px-motion-fast) var(--px-ease-standard),
+        opacity var(--px-motion-base) var(--px-ease-standard);
+    will-change: transform;
+}
+
+.file-viewer__media--loaded {
+    opacity: 1;
+}
+
+/* 拖动中不做过渡，避免画面追赶指针。 */
+.file-viewer__media--dragging {
+    transition: none;
+}
+
+.file-viewer__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--px-space-8);
+    color: var(--px-color-media-ink-2);
+    font-size: var(--px-font-size-14);
+}
+
+/* 抽屉沿用相册查看器同一几何：右缘内缩、360 上限、20 圆角。 */
+.file-viewer__drawer {
+    position: absolute;
+    z-index: 5;
+    top: calc(var(--px-space-40) + var(--px-space-16));
+    right: var(--px-space-16);
+    bottom: var(--px-space-16);
+    display: flex;
+    width: min(360px, calc(100% - var(--px-space-32)));
+    overflow: hidden;
+    border-radius: var(--px-radius-20);
+    background: var(--px-color-media-glass-outer);
+    color: var(--px-color-text-on-accent);
+    backdrop-filter: blur(var(--px-media-blur-thick)) saturate(var(--px-media-saturate));
+    box-shadow: var(--px-color-media-shadow-3);
+    -webkit-app-region: no-drag;
+}
+
+/* 性能模式没有背景模糊，改用高不透明度底色保证文字对比度。 */
+html[data-visuals='performance'] .file-viewer__drawer {
+    background: var(--px-color-media-veil-strong);
+}
+
+.file-viewer-drawer-enter-active,
+.file-viewer-drawer-leave-active {
+    transition:
+        opacity 160ms var(--px-ease-standard),
+        transform 200ms var(--px-ease-emphasized);
+}
+
+.file-viewer-drawer-enter-from,
+.file-viewer-drawer-leave-to {
+    opacity: 0;
+    transform: translateX(16px) scale(0.98);
+}
+
+/* 减少动效偏好下抽屉与图片都不做过渡。 */
+@media (prefers-reduced-motion: reduce) {
+    .file-viewer-drawer-enter-active,
+    .file-viewer-drawer-leave-active {
+        transition: none;
+    }
+
+    .file-viewer-drawer-enter-from,
+    .file-viewer-drawer-leave-to {
+        transform: none;
+    }
+
+    .file-viewer__media {
+        transition: none;
+    }
+}
+
+@media (max-width: 599px) {
+    .file-viewer__stage {
+        padding: calc(var(--px-space-40) + var(--px-space-16)) var(--px-space-8)
+            calc(var(--px-space-40) + var(--px-space-8));
+    }
+
+    .file-viewer__drawer {
+        top: calc(var(--px-space-40) + var(--px-space-16));
+        right: var(--px-space-8);
+        bottom: var(--px-space-8);
+        left: var(--px-space-8);
+        width: auto;
+    }
+}

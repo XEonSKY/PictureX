@@ -1,10 +1,11 @@
 # 依赖
 node_modules/
 
-# AI 协作文档只保留本地，不进入版本库
-AGENTS.md
-.agents/
+# 个人工作区目录仅本地保留
 .workbuddy/
+# Agent 规范、技能、记忆与临时文件仅本地保留，不入库（见 AGENTS.md §2.1）
+.agents/
+AGENTS.md
 
 # 开发期产物与数据
 .dev/
@@ -16,7 +17,6 @@ bunfig.toml
 # 构建产物与类型缓存
 dist/
 release/
-apps/*/dist/
 docs/.vitepress/dist/
 .vitepress/cache/
 .vitepress/.temp/
@@ -28,6 +28,8 @@ docs/.vitepress/dist/
 .tmp/
 .cache/
 .screenshots/
+coverage/
+.trae/
 
 # 宿主落盘的输入图片缓存（本地工具目录，不入库）
 .qoder-input-images/
@@ -50,4 +52,3 @@ docs/.vitepress/dist/
 # 系统文件
 .DS_Store
 Thumbs.db
-
