@@ -381,9 +381,13 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                     albumId,
                     deviceId,
                     taskCenter,
+                    // 复制与哈希同一遍完成：临时文件直接写在目标相册根目录，不再经 .px 中转。
                     // 透传取消信号：此前丢弃 signal，取消导入后哈希池仍满载运行（ENG-08）。
-                    hash: (path, signal) =>
-                        hashPool.run<string>({ kind: 'hash', payload: { path } }, signal),
+                    copyAndHash: (sourcePath, destinationPath, signal) =>
+                        hashPool.run<string>(
+                            { kind: 'hash', payload: { path: sourcePath, destinationPath } },
+                            signal,
+                        ),
                 },
                 {
                     sourceRoot,

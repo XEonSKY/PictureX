@@ -28,7 +28,7 @@ import {
     openAlbumStore,
 } from './data/album'
 import { cleanupStaleLocks, cleanupStaleWriteLocks } from './data/locks'
-import { hashFile } from './data/import'
+import { copyFileAndHash, hashFile } from './data/import'
 import { createComputePool, createTaskCenter, isTerminalTaskStatus } from './data/jobs'
 import { type ComputePoolLike, type ComputeTask } from './data/jobs'
 import { type TaskSummary } from '../renderer/contracts'
@@ -281,7 +281,13 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     const hashPoolOptions = {
         size: Math.min(4, computeCores),
         workerFile: 'hash-worker.js',
-        inline: (task: ComputeTask) => hashFile(textValue(task.payload['path'])),
+        inline: (task: ComputeTask) => {
+            const destinationPath = task.payload['destinationPath']
+            const sourcePath = textValue(task.payload['path'])
+            return typeof destinationPath === 'string'
+                ? copyFileAndHash(sourcePath, destinationPath)
+                : hashFile(sourcePath)
+        },
         label: '哈希',
     }
     // 每个分析任务内部还有 sharp/libvips 的 4 条线程，因此这里限制为 2 路：

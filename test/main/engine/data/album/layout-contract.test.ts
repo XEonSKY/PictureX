@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { albumScratchDir } from '../../../../../src/main/data/album/layout.ts'
+import { albumImportTempPath } from '../../../../../src/main/data/album/layout.ts'
 
 let workDir: string | undefined
 
@@ -24,9 +24,9 @@ function createWorkDir(): string {
 }
 
 describe('相册包 .px 布局契约', () => {
-    it('运行期附属目录全部落在 backup 下', () => {
-        const dataDir = join(createWorkDir(), 'album', '.px')
-        const posix = (target: string): string => relative(dataDir, target).replaceAll('\\', '/')
-        expect(posix(albumScratchDir(dataDir))).toBe('backup/tmp')
+    it('导入临时文件是相册根目录下的隐藏文件', () => {
+        const root = join(createWorkDir(), 'album')
+        const tempPath = albumImportTempPath(root, 'token', 'jpg')
+        expect(relative(root, tempPath).replaceAll('\\', '/')).toBe('.px-import-token.jpg')
     })
 })

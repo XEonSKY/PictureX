@@ -1,10 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { rmdirSync, statSync } from 'node:fs'
-import { copyFile, mkdir, rm } from 'node:fs/promises'
-
-/** 已创建的临时目录：导入循环内每个文件都会复制到同一目录，避免重复 mkdir。 */
-const readyScratchDirs = new Set<string>()
-import { basename, join } from 'node:path'
+import { statSync } from 'node:fs'
+import { mkdir, rm } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { AppError } from '../../../renderer/contracts'
 import { unbindAdoptedLoose } from '../album/loose'
 import type { AppDatabase } from '../database'
@@ -20,9 +17,9 @@ import type { TaskCenter } from '../jobs'
 import { mergeAssetTagIds, resolveTagIds } from '../tags'
 import { getGlobalTag } from '../tags/tags'
 import { deleteAssetsWithinLock } from '../media/trash'
-import { albumScratchDir } from '../album/layout'
+import { albumImportTempPath } from '../album/layout'
 import { openAlbumStore } from '../album/album-store'
-import { hashFile } from './hash'
+import { copyFileAndHash } from './hash'
 import { probeIoProfile } from './io-profile'
 import { probeImageSize, probeTakenAt } from './probe'
 import { scanMediaFiles, type MediaFile } from './scanner'
@@ -33,7 +30,7 @@ import { toUnixSeconds } from '../util/time'
 export interface ImportDependencies {
     /** 应用数据库 */
     readonly database: AppDatabase
-    /** 相册数据目录；序号、导入锁与临时文件都写在这里，不落媒体根 */
+    /** 相册数据目录；序号与导入锁写在这里，不落媒体根 */
     readonly dataDir: string
     /** 媒体根绝对路径 */
     readonly mediaRoot: string
@@ -46,12 +43,16 @@ export interface ImportDependencies {
     /** 可注入时钟 */
     readonly now?: () => number
     /**
-     * 可注入哈希实现，默认主线程流式计算。
+     * 可注入的「复制并哈希」实现，默认主线程流式完成。
      *
-     * 收到的 `path` 是已经复制到相册目录的临时副本（而非原文件），
-     * 因此哈希结果与最终落盘字节严格一致，也不会因源文件被移动而失效。
+     * 把源文件写到相册根目录里的临时文件，并在同一遍读取中返回摘要；
+     * 默认实现与哈希 worker 共用 {@link copyFileAndHash}，摘要对应最终落盘字节。
      */
-    readonly hash?: (path: string, signal?: AbortSignal) => Promise<string>
+    readonly copyAndHash?: (
+        sourcePath: string,
+        destinationPath: string,
+        signal?: AbortSignal,
+    ) => Promise<string>
     /** 覆盖探测得到的并发度 */
     readonly ioConcurrency?: number
 }
@@ -523,7 +524,7 @@ export async function runImport(
             `UPDATE import_items SET status = ?, sha256 = ?, asset_seq = ?, error = ?, updated_at = ?
              WHERE task_id = ? AND source_path = ?`,
         )
-        const hasher = dependencies.hash ?? hashFile
+        const copyAndHasher = dependencies.copyAndHash ?? copyFileAndHash
         /** 自动标签的显示名；每个资产入库后追加，跳过与失败的条目不受影响。 */
         const autoTagNames = readAutoTagNames(database, options.autoTagIds ?? [])
         /** 去重策略；未指定时按「自动」。 */
@@ -774,37 +775,26 @@ export async function runImport(
 
                 let preparedPath: string | null = null
                 try {
-                    // 先在锁外完成「复制 → 哈希 → 尺寸探测」，把最慢的磁盘 IO 并行起来；
-                    // 写锁内只保留去重检查、原子改名与登记，临界区缩到毫秒级。
+                    // 先在锁外把源文件直接流式复制到相册根目录的隐藏临时文件，同一遍读取算哈希；
+                    // 写锁内只保留去重检查、同目录原子改名与登记，临界区缩到毫秒级。
                     let sha256 = ''
                     let takenAt: number | null = null
                     let width = 0
                     let height = 0
                     // 临时文件名独立于序号，避免占用的序号在去重时被白扔掉。
-                    const scratchDir = albumScratchDir(dataDir)
-                    if (!readyScratchDirs.has(scratchDir)) {
-                        await mkdir(scratchDir, { recursive: true })
-                        readyScratchDirs.add(scratchDir)
-                    }
-                    preparedPath = join(scratchDir, `${randomBytes(8).toString('hex')}.${file.ext}`)
-                    try {
-                        await copyFile(file.path, preparedPath)
-                    } catch (error) {
-                        // 临时目录被外部清理时让缓存失效，下次导入重新 mkdir。
-                        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                            readyScratchDirs.delete(scratchDir)
-                        }
-                        throw error
-                    }
-                    ;[sha256, takenAt] = await Promise.all([
-                        // 哈希对象是已复制到相册目录的副本，与最终落盘字节完全一致。
-                        hasher(preparedPath, options.signal),
-                        file.kind === 'image'
-                            ? probeTakenAt(preparedPath).catch(() => null)
-                            : Promise.resolve(null),
-                    ])
+                    preparedPath = albumImportTempPath(
+                        mediaRoot,
+                        randomBytes(8).toString('hex'),
+                        file.ext,
+                    )
+                    // 哈希与落盘是同一批字节：源文件只读一遍，临时文件只写一遍且就在相册根内。
+                    sha256 = await copyAndHasher(file.path, preparedPath, options.signal)
                     if (file.kind === 'image') {
-                        const basic = await probeImageSize(preparedPath)
+                        const [probedTakenAt, basic] = await Promise.all([
+                            probeTakenAt(preparedPath).catch(() => null),
+                            probeImageSize(preparedPath),
+                        ])
+                        takenAt = probedTakenAt
                         width = basic?.width ?? 0
                         height = basic?.height ?? 0
                     }
@@ -994,6 +984,8 @@ export async function runImport(
         }
 
         try {
+            // 临时文件与最终媒体同在相册根目录，先确保根目录存在（用户可能在导入前外部删除了它）。
+            await mkdir(mediaRoot, { recursive: true })
             await Promise.all(
                 Array.from({ length: Math.min(concurrency, Math.max(1, files.length)) }, () =>
                     ingestWorker(),
@@ -1058,16 +1050,6 @@ export async function runImport(
         }
         writeLock?.release()
         releaseAlbumLock(database, albumId, taskId)
-        try {
-            // 导入结束后清掉空的临时目录：`backup/tmp` 是本次导入才创建的，
-            // 残留空目录会让相册包看起来多出一层无意义的 backup。
-            const scratchDir = albumScratchDir(dataDir)
-            rmdirSync(scratchDir)
-            // 目录已删：同步移除「已创建」标记，下次导入重新 mkdir。
-            readyScratchDirs.delete(scratchDir)
-        } catch {
-            // 目录仍有文件（失败遗留）或不存在时保持原样
-        }
     }
 
     return {

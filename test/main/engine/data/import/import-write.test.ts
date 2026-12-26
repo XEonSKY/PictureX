@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openAppDatabase, type AppDatabase } from '../../../../../src/main/data/database/index.ts'
 import { createAlbumPackage } from '../../../../../src/main/data/album/manifest.ts'
@@ -10,6 +10,7 @@ import {
     openAlbumStore,
 } from '../../../../../src/main/data/album/album-store.ts'
 import { runImport } from '../../../../../src/main/data/import/service.ts'
+import { copyFileAndHash } from '../../../../../src/main/data/import/hash.ts'
 
 const dirs: string[] = []
 const databases: AppDatabase[] = []
@@ -50,6 +51,7 @@ describe('导入落盘', () => {
             )
         }
 
+        const destinations: string[] = []
         const summary = await runImport(
             {
                 database,
@@ -57,6 +59,10 @@ describe('导入落盘', () => {
                 mediaRoot: root,
                 albumId,
                 deviceId: 'test-device',
+                copyAndHash: (sourcePath, destinationPath, signal) => {
+                    destinations.push(destinationPath)
+                    return copyFileAndHash(sourcePath, destinationPath, signal)
+                },
             },
             { sourceRoot: source },
         )
@@ -72,8 +78,16 @@ describe('导入落盘', () => {
         const rows = openAlbumStore(database, albumId).listFiles()
         expect(rows).toHaveLength(count)
         expect(rows.every((row) => existsSync(join(root, row.storage_key)))).toBe(true)
+        // 复制写入直接发生在相册根目录的隐藏临时文件，不经 .px 中转。
+        expect(destinations).toHaveLength(count)
+        expect(
+            destinations.every(
+                (path) => dirname(path) === root && basename(path).startsWith('.px-import-'),
+            ),
+        ).toBe(true)
         const scratch = join(root, '.px', 'backup', 'tmp')
         expect(existsSync(scratch) ? readdirSync(scratch) : []).toEqual([])
+        expect(readdirSync(root).filter((name) => name.startsWith('.px-import-'))).toEqual([])
     })
 
     it('已有同名资产时再次导入仍落盘在相册根目录', async () => {

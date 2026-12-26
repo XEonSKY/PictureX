@@ -1,27 +1,21 @@
 import { join } from 'node:path'
 
-/** 相册数据目录里的留档根目录名。 */
-const ALBUM_BACKUP_DIR_NAME = 'backup'
-
-/** `backup/` 下存放导入临时文件的子目录。 */
-const BACKUP_SCRATCH_DIR_NAME = 'tmp'
+/**
+ * 导入临时文件的隐藏前缀。
+ *
+ * 临时文件直接落在相册根目录（与最终目标同卷同目录，改名不复制数据）；
+ * 以点开头让目录扫描与自动监听跳过尚未落定的半成品。
+ */
+const IMPORT_TEMP_PREFIX = '.px-import-'
 
 /**
- * 计算相册留档根目录。
+ * 计算导入临时文件在相册根目录里的路径。
  *
- * @param dataDir 相册数据目录
- * @returns `<dataDir>/backup` 绝对路径
+ * @param mediaRoot 相册媒体根绝对路径
+ * @param token 随机文件名标识
+ * @param ext 扩展名，不含点
+ * @returns `<mediaRoot>/.px-import-<token>.<ext>` 绝对路径
  */
-function albumBackupDir(dataDir: string): string {
-    return join(dataDir, ALBUM_BACKUP_DIR_NAME)
-}
-
-/**
- * 计算导入临时文件目录。
- *
- * @param dataDir 相册数据目录
- * @returns `<dataDir>/backup/tmp` 绝对路径
- */
-export function albumScratchDir(dataDir: string): string {
-    return join(albumBackupDir(dataDir), BACKUP_SCRATCH_DIR_NAME)
+export function albumImportTempPath(mediaRoot: string, token: string, ext: string): string {
+    return join(mediaRoot, `${IMPORT_TEMP_PREFIX}${token}.${ext}`)
 }
