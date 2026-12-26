@@ -38,6 +38,7 @@ asarUnpack:
     - dist/out/desktop/main/hash-worker.js
     - dist/out/desktop/main/analyze-worker.js
     - dist/out/desktop/main/decode-worker.js
+    - dist/out/desktop/main/encode-worker.js
     - dist/out/desktop/main/chunks/**
 fileAssociations:
     - ext:

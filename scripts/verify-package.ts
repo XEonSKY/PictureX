@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
 import { join, resolve } from 'node:path'
 
 /** 仓库根目录。 */
@@ -144,6 +145,27 @@ for (const target of targets) {
     )
     check(workers.length > 0, `后台 worker 已打包（${workers.length} 个）`)
 
+    // worker 从 app.asar.unpacked 加载，裸模块只能命中解包目录里的 node_modules；
+    // 主进程桶文件带进来的第三方依赖（如 zod）在 asar 内，worker 启动即退出。
+    const unpackedWorkerDir = join(
+        resourcesDir,
+        'app.asar.unpacked',
+        'dist',
+        'out',
+        'desktop',
+        'main',
+    )
+    const unresolvedWorkerModules = collectUnresolvedWorkerRequires(
+        unpackedWorkerDir,
+        join(resourcesDir, 'app.asar.unpacked', 'node_modules'),
+    )
+    check(
+        unresolvedWorkerModules.length === 0,
+        unresolvedWorkerModules.length === 0
+            ? '后台 worker 的第三方依赖均可从 app.asar.unpacked 解析'
+            : `后台 worker 依赖未解包：${unresolvedWorkerModules.join(', ')}`,
+    )
+
     /**
      * 判断某个依赖是否以「已打包」或「已解包」的形式存在。
      *
@@ -252,6 +274,51 @@ function containsNativeOrBinary(dir: string): boolean {
         }
     }
     return false
+}
+
+/**
+ * 找出解包 worker 脚本里无法从解包目录解析的第三方 `require`。
+ *
+ * @param workerDir 解包后的 worker 主目录（含 chunks）
+ * @param unpackedNodeModules 解包后的 node_modules 目录
+ * @returns 缺失的包名列表（去重升序）
+ */
+function collectUnresolvedWorkerRequires(workerDir: string, unpackedNodeModules: string): string[] {
+    const files: string[] = []
+    const collect = (dir: string): void => {
+        let entries
+        try {
+            entries = readdirSync(dir, { withFileTypes: true })
+        } catch {
+            return
+        }
+        for (const entry of entries) {
+            const fullPath = join(dir, entry.name)
+            if (entry.isDirectory()) {
+                collect(fullPath)
+            } else if (entry.name.endsWith('.js')) {
+                files.push(fullPath)
+            }
+        }
+    }
+    collect(workerDir)
+    const missing = new Set<string>()
+    for (const file of files) {
+        const source = readFileSync(file, 'utf8')
+        for (const match of source.matchAll(/require\((["'])([^"']+)\1\)/g)) {
+            const specifier = match[2] ?? ''
+            if (specifier.startsWith('.') || isBuiltin(specifier)) {
+                continue
+            }
+            const packageName = specifier.startsWith('@')
+                ? specifier.split('/').slice(0, 2).join('/')
+                : (specifier.split('/')[0] ?? specifier)
+            if (!existsSync(join(unpackedNodeModules, packageName))) {
+                missing.add(packageName)
+            }
+        }
+    }
+    return [...missing].sort()
 }
 
 if (inspected === 0) {

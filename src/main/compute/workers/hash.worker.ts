@@ -1,4 +1,6 @@
-import { hashFile } from '../../data/import'
+// 直接指向具体模块：经 `data/import` 桶文件会连带拉起主进程依赖，打包后 worker
+// 运行在 app.asar.unpacked，无法解析这些未解包的第三方包。
+import { hashFile } from '../../data/import/hash'
 import { createWorkerTransport } from '../transport'
 
 /** 哈希任务消息。 */
