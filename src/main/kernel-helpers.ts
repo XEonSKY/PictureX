@@ -2,9 +2,11 @@ import { AppError } from '../renderer/contracts'
 export { escapeLike } from './data/util'
 import type { AppDatabase } from './data/database'
 import { nowSeconds } from './data/util/time'
-
-/** 示例数据的机器 ID 前缀。 */
-const sampleMachineId = '00000001'
+import { join } from 'node:path'
+import { createAlbumPackage } from './data/album/manifest'
+import { defaultAlbumRoot } from './data/util/system-dir'
+import { openAlbumStore } from './data/album/album-store'
+import { insertAlbumRecord, listAlbumRecords } from './data/album/registry'
 
 /** 全库图库游标版本前缀：`seq` 只在相册内唯一，v2 起把相册 ID 一并写进排序键。 */
 export const LIBRARY_CURSOR_VERSION = 'v2'
@@ -41,15 +43,20 @@ export function decodeCursor(cursor: string): { time: number; key: string } | nu
  */
 export function decodeLibraryCursor(
     cursor: string,
-): { value: number; albumId: string; seq: number } | null {
+): { value: number; albumId: number; seq: number } | null {
     const parts = cursor.split(':')
     if (parts.length !== 4 || parts[0] !== LIBRARY_CURSOR_VERSION) {
         return null
     }
     const value = Number(parts[1])
-    const albumId = parts[2] ?? ''
+    const albumId = Number(parts[2])
     const seq = Number(parts[3])
-    if (!Number.isInteger(value) || albumId.length === 0 || !Number.isInteger(seq)) {
+    if (
+        !Number.isInteger(value) ||
+        !Number.isInteger(albumId) ||
+        albumId < 1 ||
+        !Number.isInteger(seq)
+    ) {
         return null
     }
     return { value, albumId, seq }
@@ -68,7 +75,7 @@ export function decodeLibraryCursor(
 export function decodeAlbumCursor(
     cursor: string,
     sort: AlbumSortKey,
-): { value: string | number; id: string } | null {
+): { value: string | number; id: number } | null {
     if (sort === 'name') {
         const separator = cursor.lastIndexOf(':')
         if (separator <= 0 || separator === cursor.length - 1) {
@@ -76,13 +83,15 @@ export function decodeAlbumCursor(
         }
         try {
             const value = decodeURIComponent(cursor.slice(0, separator))
-            return value.length > 0 ? { value, id: cursor.slice(separator + 1) } : null
+            const id = Number(cursor.slice(separator + 1))
+            return value.length > 0 && Number.isInteger(id) ? { value, id } : null
         } catch {
             return null
         }
     }
     const decoded = decodeCursor(cursor)
-    return decoded ? { value: decoded.time, id: decoded.key } : null
+    const id = decoded ? Number(decoded.key) : Number.NaN
+    return decoded && Number.isInteger(id) ? { value: decoded.time, id } : null
 }
 
 /**
@@ -92,10 +101,9 @@ export function decodeAlbumCursor(
  * @param albumId 相册 ID
  * @returns 相册根路径，不存在时返回 null
  */
-export function albumRootPathOf(database: AppDatabase, albumId: string): string | null {
-    const row = database.prepare('SELECT root_path FROM albums WHERE id = ?').get(albumId) as
-        { root_path: string } | undefined
-    return row?.root_path && row.root_path.length > 0 ? row.root_path : null
+export function albumRootPathOf(database: AppDatabase, albumId: number): string | null {
+    const row = listAlbumRecords(database).find((album) => album.album_id === albumId)
+    return row && row.path.length > 0 ? row.path : null
 }
 
 /** 全部导入重复策略，顺序固定供运行时校验与契约测试共用。 */
@@ -178,59 +186,46 @@ export function assertValidAssetFilename(value: string, field = '文件名'): vo
  * @param database 应用数据库
  * @returns 无
  */
-export function seedSampleData(database: AppDatabase): void {
-    const albumCount = database.prepare('SELECT COUNT(*) AS total FROM albums').get() as {
-        total: number
-    }
+export function seedSampleData(database: AppDatabase, dataDir = ''): void {
     const now = nowSeconds()
 
     database.transaction(() => {
-        if (albumCount.total === 0) {
-            const insertAlbum = database.prepare(
-                `INSERT INTO albums (id, root_path, name, format_version, revision,
-                    capabilities_json, status, last_opened_at, last_synced_at)
-                 VALUES (?, ?, ?, 0, 0, '{}', 'online', ?, ?)`,
-            )
-            const samples: [string, string][] = [
-                ['0a1b2c3d4e5f', '示例相册'],
-                ['1a2b3c4d5e6f', '旅行'],
-                ['2a3b4c5d6e7f', '收藏'],
-            ]
-            samples.forEach(([id, name], index) => {
-                insertAlbum.run(id, '', name, now - index, now - index)
-            })
-        }
-
-        const assetCount = database.prepare('SELECT COUNT(*) AS total FROM assets').get() as {
-            total: number
-        }
-        if (assetCount.total > 0) {
+        if (listAlbumRecords(database).length > 0) {
             return
         }
-        const albums = database.prepare('SELECT id FROM albums').all() as { id: string }[]
-        const insertAsset = database.prepare(
-            `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
-                filename, ext, mime, kind, size, width, height, taken_at, added_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'jpg', 'image/jpeg', 'image', 1024, 1600, 1200, ?, ?)`,
-        )
+        const samples = ['示例相册', '旅行', '收藏']
         let offset = 0
-        for (const album of albums) {
-            for (let seq = 1; seq <= 6; seq += 1) {
-                offset += 1
-                const hex = seq.toString(16).padStart(8, '0')
-                const takenAt = now - offset
-                insertAsset.run(
-                    album.id,
-                    seq,
-                    hex,
-                    sampleMachineId,
-                    `${sampleMachineId}-${album.id}-${hex}`,
-                    `0000/${hex}.jpg`,
-                    `${hex}.jpg`,
-                    takenAt,
-                    takenAt,
-                )
+        samples.forEach((name, index) => {
+            const path =
+                dataDir === '' ? '' : join(defaultAlbumRoot(dataDir), `sample-${String(index + 1)}`)
+            const albumId = insertAlbumRecord(database, {
+                path,
+                type: 'normal',
+                name,
+                now: now - index,
+            })
+            if (path !== '') {
+                createAlbumPackage(path, { name, albumId, now: now - index })
+                const store = openAlbumStore(database, albumId)
+                store.transaction(() => {
+                    for (let seq = 1; seq <= 6; seq += 1) {
+                        offset += 1
+                        const takenAt = now - offset
+                        const hex = seq.toString(16).padStart(8, '0')
+                        store.insertFile({
+                            file_id: seq,
+                            storage_key: `${hex}.jpg`,
+                            mime: 'image/jpeg',
+                            kind: 'image',
+                            size: 1024,
+                            added_at: takenAt,
+                            width: 1600,
+                            height: 1200,
+                            taken_at: takenAt,
+                        })
+                    }
+                })
             }
-        }
+        })
     })
 }

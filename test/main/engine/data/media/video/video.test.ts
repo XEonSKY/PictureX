@@ -129,7 +129,7 @@ describe('转码参数与缓存键', () => {
     it('缓存文件名与路径符合约定', () => {
         expect(transcodeCacheFileName('abc123', 'deadbeef')).toBe('abc123-deadbeef.mp4')
         expect(transcodeCachePath('/data/cache', 'abc123', 'deadbeef')).toBe(
-            join('/data/cache', 'video-transcode', 'abc123-deadbeef.mp4'),
+            join('/data/cache', 'video', 'transcode', 'abc123-deadbeef.mp4'),
         )
     })
 

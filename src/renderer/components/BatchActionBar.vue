@@ -34,7 +34,7 @@ type BatchAction = 'delete' | 'restore' | 'favorite' | 'unfavorite'
 const props = withDefaults(
     defineProps<{
         /** 目标相册 id；为空表示由父组件负责提交。 */
-        albumId?: string
+        albumId?: number
         /** 选中的资产序号，相册页用法。 */
         seqs?: number[]
         /** 选中数量；未给出时回落到 `seqs` 长度。 */
@@ -57,7 +57,7 @@ const props = withDefaults(
         selectableCount?: number
     }>(),
     {
-        albumId: '',
+        albumId: 0,
         seqs: () => [],
         count: 0,
         trash: false,

@@ -250,7 +250,7 @@ async function load(): Promise<void> {
     try {
         const page = await listTasks(
             statusFilter.value || undefined,
-            albumFilter.value || undefined,
+            albumFilter.value ? Number(albumFilter.value) : undefined,
             200,
         )
         // 过期响应直接丢弃，不覆盖列表，也不清除当前错误。
@@ -526,7 +526,7 @@ onMounted(() => {
         .then((page) => {
             albumOptions.value = [
                 { label: t('tasks.allAlbums'), value: '' },
-                ...page.items.map((album) => ({ label: album.name, value: album.id })),
+                ...page.items.map((album) => ({ label: album.name, value: String(album.id) })),
             ]
         })
         .catch(() => {

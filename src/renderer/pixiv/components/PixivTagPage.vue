@@ -23,8 +23,6 @@ const props = defineProps<{
     revision: number
     /** 资料补全信号，递增即强制重抓一次 */
     profileRevision: number
-    /** 同步进行中：不因为同步进度重载列表 */
-    syncing: boolean
 }>()
 
 /** 组件事件。 */
@@ -128,7 +126,6 @@ async function completeProfile(): Promise<void> {
         kind="tag"
         :source="props.source"
         :revision="props.revision"
-        :syncing="props.syncing"
         :has-detail="detail !== null"
         :error="error"
         @back="emit('back')"

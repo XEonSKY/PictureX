@@ -130,7 +130,7 @@ export function createPixivCacheStatsReader(
  * @returns 删除的字节数与文件数
  */
 export async function clearPixivCache(
-    database: AppDatabase,
+    _database: AppDatabase,
     dataDir: string,
     partitions: readonly PixivImagePartition[] = PIXIV_IMAGE_PARTITIONS,
 ): Promise<{ removedBytes: number; removedEntries: number }> {
@@ -145,13 +145,5 @@ export async function clearPixivCache(
         removedEntries += item.entries
     }
     await cache.clear(partitions)
-    try {
-        const placeholders = partitions.map(() => '?').join(', ')
-        database
-            .prepare(`DELETE FROM pixiv_image_cache WHERE partition IN (${placeholders})`)
-            .run(...partitions)
-    } catch {
-        // 表不存在时忽略：文件已删除，索引本就可重建
-    }
     return { removedBytes, removedEntries }
 }

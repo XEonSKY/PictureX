@@ -23,6 +23,7 @@ export const windowIpcChannels = {
     appApplyNetwork: 'app:apply-network',
     appApplyWindow: 'app:apply-window',
     appOpenDataDir: 'app:open-data-dir',
+    appShowItemInFolder: 'app:show-item-in-folder',
     appMetricsWatchStart: 'app:metrics-watch-start',
     appMetricsWatchStop: 'app:metrics-watch-stop',
     appOpenExternal: 'app:open-external',

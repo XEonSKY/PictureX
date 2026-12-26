@@ -32,8 +32,6 @@ const props = withDefaults(
         authorId?: string
         /** 本地列表刷新信号 */
         revision: number
-        /** 同步进行中：不因为同步进度重载列表 */
-        syncing: boolean
         /** 是否已有资料：没有资料才把错误态显示在头部 */
         hasDetail?: boolean
         /** 资料错误文案 */
@@ -185,7 +183,6 @@ function onSeriesCardSelect(item: PixivCardItem): void {
             :id="props.id"
             :kind="listKind"
             active
-            :syncing="props.syncing"
             @select="emit('select', $event)"
             @download="emit('download', $event)"
             @notice="emit('notice', $event)"

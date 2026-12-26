@@ -15,7 +15,8 @@ import type { PixivIllustSearchPage, PixivTagDetailInfo, PixivUserDetail } from 
 import type { PixivImageCache } from './image-cache'
 import { fromUnixSeconds, toUnixSeconds } from '../../data/util/time'
 import { coreLogger } from '../../data/util/logger'
-import { resolveTagIcon, type PixivTagCoverOptions } from './works'
+import { cacheKeyOfUrl, resolveTagIcon, type PixivTagCoverOptions } from './works'
+import { localPagesOf } from './local-match'
 
 /** 资料新鲜度窗口：24 小时内的抓取结果直接复用，不重复打上游。 */
 const PROFILE_FRESH_MS = 24 * 60 * 60 * 1000
@@ -79,7 +80,7 @@ export interface PixivAuthorViewOptions {
      *
      * 省略时封面一律为 null：查询层不持有媒体签名密钥。
      */
-    readonly thumbUrl?: (albumId: string, seq: number) => string | null
+    readonly thumbUrl?: (albumId: number, seq: number) => string | null
     /**
      * 把已落盘的作者封面缓存键转成签名地址。
      *
@@ -154,8 +155,6 @@ interface AuthorProfileRow {
     readonly comment: string
     /** 头像地址 */
     readonly avatar_url: string | null
-    /** 头像已落盘缓存键 */
-    readonly avatar_local_key: string | null
     /** 本地记录是否已关注 */
     readonly following: number
     /** 上游公开作品总数 */
@@ -215,47 +214,44 @@ function readAuthorAggregates(
     localPages: number
     assetCount: number
     latestName: string
-    cover: { albumId: string; seq: number } | null
+    cover: { albumId: number; seq: number } | null
 } {
     const ownFilter = authorKeyFilter('', userId)
-    const ownedFilter = authorKeyFilter('owned.', userId)
     const worksRow = database
-        .prepare(`SELECT COUNT(*) AS works FROM pixiv_illusts WHERE ${ownFilter.clause}`)
+        .prepare(`SELECT COUNT(*) AS works FROM main.pixiv_illusts WHERE ${ownFilter.clause}`)
         .get(...ownFilter.params) as { works: number } | undefined
-    const linkedRow = database
-        .prepare(
-            `SELECT COUNT(DISTINCT link.illust_id || ':' || link.page_index) AS local_pages,
-                    COUNT(*) AS asset_count
-             FROM pixiv_links AS link
-             JOIN pixiv_illusts AS owned ON owned.id = link.illust_id
-             JOIN assets AS asset
-                ON asset.album_id = link.album_id AND asset.seq = link.asset_seq
-             WHERE asset.deleted_at IS NULL AND ${ownedFilter.clause}`,
-        )
-        .get(...ownedFilter.params) as { local_pages: number; asset_count: number } | undefined
+    const ownedIds = database
+        .prepare(`SELECT illust_id AS id FROM main.pixiv_illusts WHERE ${ownFilter.clause}`)
+        .all(...ownFilter.params) as unknown as { id: string }[]
+    let localPages = 0
+    let assetCount = 0
+    let cover: { albumId: number; seq: number } | null = null
+    for (const owned of ownedIds) {
+        const pages = localPagesOf(database, owned.id)
+        localPages += pages.size
+        assetCount += pages.size
+        for (const match of pages.values()) {
+            if (
+                cover === null ||
+                match.albumId < cover.albumId ||
+                (match.albumId === cover.albumId && match.seq < cover.seq)
+            ) {
+                cover = { albumId: match.albumId, seq: match.seq }
+            }
+        }
+    }
     const nameRow = database
         .prepare(
-            `SELECT user_name FROM pixiv_illusts
-             WHERE ${ownFilter.clause} ORDER BY fetched_at DESC, id DESC LIMIT 1`,
+            `SELECT user_name FROM main.pixiv_illusts
+             WHERE ${ownFilter.clause} ORDER BY fetched_at DESC, illust_id DESC LIMIT 1`,
         )
         .get(...ownFilter.params) as { user_name: string | null } | undefined
-    const coverRow = database
-        .prepare(
-            `SELECT link.album_id AS album_id, link.asset_seq AS asset_seq
-             FROM pixiv_links AS link
-             JOIN pixiv_illusts AS owned ON owned.id = link.illust_id
-             JOIN assets AS asset
-                ON asset.album_id = link.album_id AND asset.seq = link.asset_seq
-             WHERE asset.deleted_at IS NULL AND ${ownedFilter.clause}
-             ORDER BY link.album_id ASC, link.asset_seq ASC LIMIT 1`,
-        )
-        .get(...ownedFilter.params) as { album_id: string; asset_seq: number } | undefined
     return {
         works: worksRow?.works ?? 0,
-        localPages: linkedRow?.local_pages ?? 0,
-        assetCount: linkedRow?.asset_count ?? 0,
+        localPages,
+        assetCount,
         latestName: nameRow?.user_name ?? '',
-        cover: coverRow ? { albumId: coverRow.album_id, seq: coverRow.asset_seq } : null,
+        cover,
     }
 }
 
@@ -278,12 +274,7 @@ export function readAuthorDetail(
     const row = database
         .prepare(
             `SELECT user_id, user_name, account, comment, avatar_url, following,
-                total_works, fetched_at, cover_local_key, cover_url, status,
-                (SELECT CASE WHEN source = 'profile' THEN cache_key
-                             ELSE cache_key || '.' || ext END
-                 FROM pixiv_image_cache
-                 WHERE partition = 'avatar' AND url = pixiv_authors.avatar_url
-                 LIMIT 1) AS avatar_local_key
+                total_works, fetched_at, cover_local_key, cover_url, status
              FROM pixiv_authors WHERE user_id = ?`,
         )
         .get(userId) as AuthorProfileRow | undefined
@@ -300,10 +291,10 @@ export function readAuthorDetail(
         account: row?.account ?? '',
         comment: row?.comment ?? '',
         avatarUrl: row?.avatar_url ?? null,
-        avatarLocalUrl:
-            row?.avatar_local_key !== null && row?.avatar_local_key !== undefined
-                ? (view.avatarUrl?.(row.avatar_local_key) ?? null)
-                : null,
+        avatarLocalUrl: (() => {
+            const key = cacheKeyOfUrl(row?.avatar_url ?? null)
+            return key === null ? null : (view.avatarUrl?.(key) ?? null)
+        })(),
         following: (row?.following ?? 0) === 1,
         totalWorks: row?.total_works ?? 0,
         fetchedAt,
@@ -329,7 +320,7 @@ export function readAuthorDetail(
  */
 function authorDetailCoverUrl(
     row: AuthorProfileRow | undefined,
-    aggregates: { cover: { albumId: string; seq: number } | null },
+    aggregates: { cover: { albumId: number; seq: number } | null },
     view: PixivAuthorViewOptions,
 ): string | null {
     const localKey = row?.cover_local_key ?? null
@@ -388,7 +379,7 @@ export async function refreshAuthorProfile(
             // 上游已删除或不可见：在本地资料表记一笔 missing，之后不再反复请求作者详情。
             options.database
                 .prepare(
-                    `INSERT INTO pixiv_authors (user_id, fetched_at, status)
+                    `INSERT INTO main.pixiv_authors (user_id, fetched_at, status)
                      VALUES (?, ?, 'missing')
                      ON CONFLICT(user_id) DO UPDATE SET
                         status = 'missing',
@@ -417,7 +408,7 @@ export async function refreshAuthorProfile(
     const uploaded = await resolveAuthorCover(options, existing)
     options.database
         .prepare(
-            `INSERT INTO pixiv_authors
+            `INSERT INTO main.pixiv_authors
                 (user_id, user_name, account, comment, avatar_url, following, total_works,
                  fetched_at, cover_url, cover_local_key, cover_fetched_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -515,7 +506,7 @@ export async function setFollow(options: SetPixivFollowOptions): Promise<PixivFo
     }
     options.database
         .prepare(
-            `INSERT INTO pixiv_authors (user_id, following) VALUES (?, ?)
+            `INSERT INTO main.pixiv_authors (user_id, following) VALUES (?, ?)
              ON CONFLICT(user_id) DO UPDATE SET following = excluded.following`,
         )
         .run(options.userId, following ? 1 : 0)
@@ -541,13 +532,7 @@ export function readTagDetail(
     const row = database
         .prepare(
             `SELECT translated_name, fetched_at, cover_url, cover_local_key, cover_fetched_at,
-                    cover_source,
-                    (SELECT CASE WHEN cache.source = 'profile' THEN cache.cache_key
-                                 ELSE cache.cache_key || '.' || cache.ext END
-                     FROM pixiv_image_cache AS cache
-                     WHERE cache.partition = 'cover' AND cache.url = pixiv_tags.cover_url
-                       AND pixiv_tags.cover_source = 'pixpedia'
-                     LIMIT 1) AS cover_cache_key
+                    cover_source
              FROM pixiv_tags WHERE tag = ?`,
         )
         .get(tag) as
@@ -558,36 +543,26 @@ export function readTagDetail(
               cover_local_key: string | null
               cover_fetched_at: number | null
               cover_source: string | null
-              cover_cache_key: string | null
           }
         | undefined
-    const worksRow = database
+    const taggedWorks = database
         .prepare(
-            `SELECT COUNT(*) AS works FROM pixiv_illusts AS w
-             WHERE instr(w.tags_json, ?) > 0
-               AND EXISTS (SELECT 1 FROM json_each(w.tags_json) AS probe WHERE probe.value = ?)`,
+            `SELECT DISTINCT it.illust_id AS illust_id
+             FROM main.pixiv_illust_tags AS it
+             JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
+             WHERE t.tag = ?`,
         )
-        .get(JSON.stringify(tag), tag) as { works: number } | undefined
-    const linkedRow = database
-        .prepare(
-            `SELECT COUNT(DISTINCT link.illust_id || ':' || link.page_index) AS local_pages,
-                    COUNT(*) AS asset_count
-             FROM pixiv_illusts AS owner
-             JOIN pixiv_links AS link ON link.illust_id = owner.id
-             JOIN assets AS asset
-                ON asset.album_id = link.album_id AND asset.seq = link.asset_seq
-             WHERE asset.deleted_at IS NULL
-               AND EXISTS (
-                   SELECT 1 FROM json_each(owner.tags_json) AS probe WHERE probe.value = ?
-               )`,
-        )
-        .get(tag) as { local_pages: number; asset_count: number } | undefined
+        .all(tag) as unknown as { illust_id: string }[]
+    let localPages = 0
+    for (const work of taggedWorks) {
+        localPages += localPagesOf(database, work.illust_id).size
+    }
     const fetchedAt = fromUnixSeconds(row?.fetched_at ?? 0)
     const icon = resolveTagIcon(
         {
             cover_url: row?.cover_url ?? null,
             cover_local_key: row?.cover_local_key ?? null,
-            cover_cache_key: row?.cover_cache_key ?? null,
+            cover_cache_key: cacheKeyOfUrl(row?.cover_url ?? null),
             cover_fetched_at: row?.cover_fetched_at ?? null,
             cover_source: row?.cover_source ?? '',
         },
@@ -597,9 +572,9 @@ export function readTagDetail(
         tag,
         translatedName: row?.translated_name ?? '',
         ...icon,
-        works: worksRow?.works ?? 0,
-        localPages: linkedRow?.local_pages ?? 0,
-        assetCount: linkedRow?.asset_count ?? 0,
+        works: taggedWorks.length,
+        localPages,
+        assetCount: localPages,
         fetchedAt,
         complete: fetchedAt > 0,
     }
@@ -657,7 +632,7 @@ export async function refreshTagProfile(
         // 已有标签详情图标但这次上游没配图：保留旧图标，只刷新时间戳与译名。
         options.database
             .prepare(
-                `UPDATE pixiv_tags
+                `UPDATE main.pixiv_tags
                  SET translated_name = CASE WHEN ? <> '' THEN ? ELSE translated_name END,
                      fetched_at = ?,
                      cover_fetched_at = ?
@@ -678,7 +653,7 @@ export async function refreshTagProfile(
     }
     options.database
         .prepare(
-            `INSERT INTO pixiv_tags
+            `INSERT INTO main.pixiv_tags
                 (tag, translated_name, fetched_at, cover_url, cover_local_key, cover_fetched_at,
                  cover_source)
              VALUES (?, ?, ?, ?, ?, ?, 'pixpedia')

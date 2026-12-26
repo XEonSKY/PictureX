@@ -58,8 +58,8 @@ export function useLibraryBatch(options: LibraryBatchOptions) {
     const selectedCount = computed<number>(() => selectedAssets.value.length)
     const crossAlbum = computed<boolean>(() => isCrossAlbum(selectedAssets.value))
     /** 单相册选择对应的相册 id；跨相册时为空，打标签与重命名不可用。 */
-    const singleAlbumId = computed<string>(() =>
-        crossAlbum.value ? '' : (selectedAssets.value[0]?.albumId ?? ''),
+    const singleAlbumId = computed<number>(() =>
+        crossAlbum.value ? 0 : (selectedAssets.value[0]?.albumId ?? 0),
     )
     /** 单相册选择对应的序号，供相册级弹窗使用。 */
     const singleAlbumSeqs = computed<number[]>(() =>

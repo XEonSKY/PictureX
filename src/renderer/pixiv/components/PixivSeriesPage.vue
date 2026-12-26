@@ -29,8 +29,6 @@ const props = withDefaults(
         source: 'local' | 'online'
         /** 本地列表刷新信号 */
         revision: number
-        /** 同步进行中：不因为同步进度重载列表 */
-        syncing: boolean
         /** 系列内的本地作品：按 series.order 排序交给页面 */
         works?: PixivWorkSummary[]
     }>(),
@@ -77,7 +75,6 @@ const total = computed<number>(() => ordered.value.length)
         :items="items"
         :source="props.source"
         :revision="props.revision"
-        :syncing="props.syncing"
         has-detail
         @back="emit('back')"
         @select="emit('select', $event)"

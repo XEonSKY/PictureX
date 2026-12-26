@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { albumIdSchema } from './schemas'
 
 /**
  * 散装媒体逻辑相册占位根目录。
@@ -26,8 +25,8 @@ const albumIncludedSegmentSchema = z.object({
  * 所有时间字段统一为 Unix 秒级时间戳。
  */
 export const albumIndexJsonSchema = z.object({
-    /** 12 位相册 ID */
-    id: albumIdSchema,
+    /** 本地自增相册 ID（对应 app.db.albums.album_id） */
+    album_id: z.number().int().positive(),
     /** 显示名称 */
     name: z.string().min(1),
     /** 格式版本 */

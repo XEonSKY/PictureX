@@ -48,13 +48,7 @@ export interface ComputeHostResult {
 /** 计算任务（与引擎侧协议一致，结构化克隆传输）。 */
 interface HostTask {
     readonly kind:
-        | 'hash'
-        | 'analyze'
-        | 'encode'
-        | 'encode-buffer'
-        | 'encode-profile'
-        | 'image-metadata'
-        | 'sql-query'
+        'hash' | 'analyze' | 'encode' | 'encode-buffer' | 'encode-profile' | 'image-metadata'
     readonly payload: Record<string, unknown>
 }
 

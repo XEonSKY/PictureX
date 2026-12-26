@@ -386,7 +386,7 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      * @returns 可展示地址；失败时为 null
      */
     async function readLocalPage(
-        albumId: string,
+        albumId: number,
         seq: number,
         page: number,
     ): Promise<string | null> {
@@ -425,7 +425,7 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      * @param seq 资产序号
      * @returns 原图地址；不可用时为 null
      */
-    async function readLocalOriginal(albumId: string, seq: number): Promise<string | null> {
+    async function readLocalOriginal(albumId: number, seq: number): Promise<string | null> {
         const key = `${albumId}:${String(seq)}`
         const cached = localOriginals.get(key)
         if (cached !== undefined) {

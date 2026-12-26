@@ -1,8 +1,7 @@
-import { mkdirSync, existsSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, existsSync, renameSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { availableParallelism } from 'node:os'
-import { join, resolve } from 'node:path'
-import { nowSeconds } from './data/util/time'
+import { join } from 'node:path'
 import {
     AppError,
     createRouter,
@@ -13,44 +12,29 @@ import {
     textValue,
 } from '../renderer/contracts'
 import { LruMap, setCoreLogger } from './data/util'
-import { queryInChunks } from './data/util/in-chunks'
-import { cleanupLegacyDataLayout, DATA_LAYOUT_DIRS } from './data/util/data-layout'
+import { DATA_LAYOUT_DIRS } from './data/util/data-layout'
 import { registerPixivModule } from './domain/pixiv'
-import { type ThumbTier } from './asset-rows'
-import { linkFolder } from './data/album/linked'
 import { ensureLooseAlbum, populateLooseThumb } from './data/album/loose'
-import { openAppDatabase, deleteAlbumData } from './data/database'
-import {
-    flushAlbumSyncOutbox,
-    openAlbumDatabase,
-    replayAlbumSyncOutbox,
-} from './data/album/album-db'
-import { flushProfileIndex } from './domain/pixiv/profile-pack'
+import { startAlbumAutoWatch } from './data/album/auto-watch'
+import { openAppDatabase } from './data/database'
+import { closeAllThumbsDatabases } from './data/database/thumbs'
 import { createFileLogger } from './system/log'
 import { createSystemMessage } from './system/messages'
 import {
-    closeAlbumDatabase,
-    closeAllAlbumDatabases,
-    createAlbumData,
-    importAlbumDatabase,
-    openAlbumData,
-    refreshAlbumState,
-    saveAlbumStatus,
-    syncAlbumMeta,
+    bumpAlbumStoreRevision,
+    closeAllAlbumStores,
+    getAlbumRecord,
+    listAlbumRecords,
+    openAlbumStore,
 } from './data/album'
-import { generateAlbumId, getOrCreateMachineId } from './data/id'
-import { cleanupStaleLocks, cleanupStaleWriteLocks, withAlbumWriteLock } from './data/locks'
+import { cleanupStaleLocks, cleanupStaleWriteLocks } from './data/locks'
 import { hashFile } from './data/import'
 import { createComputePool, createTaskCenter, isTerminalTaskStatus } from './data/jobs'
 import { type ComputePoolLike, type ComputeTask } from './data/jobs'
 import { type TaskSummary } from '../renderer/contracts'
-import { analyzeAssetFile, resolveFfmpegPath } from './data/media'
-import { configureHashTaskRunner } from './data/import/hash'
+import { analyzeAssetFile, countPendingAnalysis, resolveFfmpegPath } from './data/media'
 import { renderThumbnail } from './data/media/image'
-import { configureThumbRenderPool } from './data/media/thumbs/warm'
-import { repairLinkedLegacyStorageKeys, restoreAllOwnedMediaLayouts } from './data/media/layout'
-import { reclaimVideoCaches } from './data/media/video/reclaim'
-import { auditOrphanFiles } from './data/media/orphan-audit'
+import { configureThumbRenderPool } from './data/media/thumbs/render'
 import {
     VideoTranscodeQueue,
     detectAvailableEncoders,
@@ -64,7 +48,7 @@ import {
     mergeAssetTagIds,
     removeAssetTagIds,
     resolveTagIds,
-    normalizeTagStore,
+    getGlobalTag,
 } from './data/tags'
 import { getSettingsStore } from './data/settings'
 import { configureNetwork } from './data/net/proxy'
@@ -76,11 +60,10 @@ import { registerGroupRoutes } from './domain/groups.route.ts'
 import { registerExportRoutes } from './domain/exports.route.ts'
 import { registerImportRoutes } from './domain/imports.route.ts'
 import { registerTaskRoutes } from './domain/tasks.route.ts'
-import { registerMediaRoutes } from './domain/media.route.ts'
 import { registerTagRoutes } from './domain/tags.route.ts'
 import { registerSettingsRoutes } from './domain/settings.route.ts'
 import { createTaskOrchestrator } from './task-orchestrator'
-import { albumCountColumns, createEngineReader, type AlbumSummaryView } from './kernel-read'
+import { createEngineReader } from './kernel-read'
 import { resolveAssetFile, toGroupSummary } from './media-resolve'
 import {
     albumRootPathOf,
@@ -129,7 +112,6 @@ export interface EngineOptions {
         readonly hash?: ComputePoolLike
         readonly analyze?: ComputePoolLike
         readonly encode?: ComputePoolLike
-        readonly query?: ComputePoolLike
     }
     /** 媒体 URL 签名密钥（由主进程直接注入，避免依赖进程环境变量） */
     mediaSecret?: string
@@ -210,136 +192,23 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     let engineDatabasesClosed = false
     const startedAt = Date.now()
     mkdirSync(options.dataDir, { recursive: true })
-    // 先清掉旧插件/旧 Pixiv 布局残留（plugin-data 等套娃目录），再打开数据库。
-    cleanupLegacyDataLayout(options.dataDir)
     const dbPath = join(options.dataDir, 'app.db')
     const database = openAppDatabase(dbPath)
-    // 历史版本按相册存放标签，这里统一到全局表并重建各相册缓存。
-    normalizeTagStore(database)
     if (options.seedSample) {
-        seedSampleData(database)
-    } else {
-        // 旧版本遗留的 root_path 为空记录：逐册走完整删除路径（清理计数/关联表/索引），裸 DELETE 会留 stale 计数（ENG-25）。
-        const legacyAlbums = database
-            .prepare("SELECT id FROM albums WHERE root_path = ''")
-            .all() as { id: string }[]
-        database.transaction(() => {
-            for (const album of legacyAlbums) {
-                deleteAlbumData(database, album.id)
-            }
-        })
+        seedSampleData(database, options.dataDir)
     }
     // 逻辑相册始终存在：即使还没有散装文件，相册列表里也能看到入口。
     ensureLooseAlbum(database, options.dataDir)
-    const registeredAlbums = database
-        .prepare("SELECT id, root_path, data_dir FROM albums WHERE root_path <> ''")
-        .all() as { id: string; root_path: string; data_dir: string }[]
-    // 启动时把所有已登记相册的旧 index.db 结构就地升级（含备份），避免仅在后续写操作时才触发。
-    for (const album of registeredAlbums) {
-        if (album.root_path === '') {
-            continue
-        }
-        const albumDataDir =
-            album.data_dir.length > 0 ? album.data_dir : join(album.root_path, '.px')
-        if (!existsSync(join(albumDataDir, 'index.db'))) {
-            continue
-        }
-        try {
-            openAlbumDatabase(albumDataDir)
-            closeAlbumDatabase(albumDataDir)
-        } catch (error) {
-            logger.warn('Album index database migration failed', {
-                albumId: album.id,
-                error: error instanceof Error ? error.message : String(error),
-            })
-        }
-    }
+    const registeredAlbums = listAlbumRecords(database).filter((album) => album.path !== '')
     // 进程崩溃后残留的写入锁会让后续写入永久超时，启动时先清理可判定的陈旧锁。
     // 锁写在相册数据目录内，因此按数据目录清理，不再触碰媒体根。
     const cleanedWriteLocks = cleanupStaleWriteLocks(
-        registeredAlbums.map((album) =>
-            album.data_dir.length > 0 ? album.data_dir : join(album.root_path, '.px'),
-        ),
+        registeredAlbums
+            .filter((album) => album.type === 'normal')
+            .map((album) => join(album.path, '.px')),
     )
     if (cleanedWriteLocks > 0) {
         logger.warn(`Cleaned ${String(cleanedWriteLocks)} stale album write locks`)
-    }
-    // 媒体扁平布局恢复属于维护任务：移入就绪后的后台队列，避免启动路径被慢盘整库扫描阻塞。
-    /** 在首屏之后执行启动维护：旧分片媒体搬回相册根与相册状态补齐。 */
-    async function runStartupMaintenance(): Promise<void> {
-        if (closing) {
-            return
-        }
-        // 先重放上次崩溃/退出前尚未物化的相册索引变更，再执行媒体布局恢复与状态补齐。
-        try {
-            replayAlbumSyncOutbox(database)
-        } catch (error) {
-            logger.warn('Replaying album sync outbox failed', {
-                error: error instanceof Error ? error.message : String(error),
-            })
-        }
-        try {
-            const layoutRestore = await restoreAllOwnedMediaLayouts(database, logger)
-            if (layoutRestore.moved > 0 || layoutRestore.updated > 0 || layoutRestore.missing > 0) {
-                logger.info('Flat media layout restore completed', layoutRestore)
-            }
-        } catch (error) {
-            logger.warn('Flat media layout restore failed', {
-                error: error instanceof Error ? error.message : String(error),
-            })
-        }
-        try {
-            const repaired = await repairLinkedLegacyStorageKeys(database, logger)
-            if (repaired.updated > 0) {
-                logger.info('Legacy linked album storage key repair completed', repaired)
-            }
-        } catch (error) {
-            logger.warn('Legacy linked album storage key repair failed', {
-                error: error instanceof Error ? error.message : String(error),
-            })
-        }
-        await refreshRegisteredAlbums()
-    }
-
-    /**
-     * 后台补齐已登记相册的索引与状态。
-     *
-     * 启动时不再同步遍历全部相册：相册数量多或位于慢盘上时，这一步会把
-     * engine.ready 拖后数秒。首屏只需要相册列表，状态可以在就绪后逐册补齐。
-     * 每册只做恢复索引与状态刷新，旧分片布局恢复由启动维护的整库遍历统一负责。
-     *
-     * @returns 无
-     */
-    async function refreshRegisteredAlbums(): Promise<void> {
-        const albums = database
-            .prepare("SELECT id, root_path, data_dir FROM albums WHERE root_path <> ''")
-            .all() as { id: string; root_path: string; data_dir: string }[]
-        for (let index = 0; index < albums.length; index += 1) {
-            const album = albums[index]!
-            if (closing) {
-                return
-            }
-            try {
-                // 运行时索引为空时，从相册自己的数据库恢复内容；随后刷新状态。
-                importAlbumDatabase(database, album.id)
-                syncAlbumMeta(database, album.id)
-                flushAlbumSyncOutbox(database)
-                refreshAlbumState(
-                    database,
-                    album.id,
-                    album.root_path,
-                    {},
-                    album.data_dir.length > 0 ? album.data_dir : undefined,
-                )
-            } catch (error) {
-                saveAlbumStatus(database, album.id, 'error')
-                logger.warn('Album status refresh failed', { albumId: album.id, error })
-            }
-            // 大相册库导入/状态探测很重：每 4 册让出事件循环，避免首屏请求被启动刷新堵住。
-            await new Promise<void>((resolve) => {
-                setImmediate(resolve)
-            })
-        }
     }
     const mediaSecret =
         options.mediaSecret ?? process.env['PX_MEDIA_SECRET'] ?? randomBytes(32).toString('hex')
@@ -431,9 +300,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     }
     const hashPool: ComputePoolLike =
         options.computePools?.hash ?? createComputePool(hashPoolOptions)
-    configureHashTaskRunner((path, signal) =>
-        hashPool.run<string>({ kind: 'hash', payload: { path } }, signal),
-    )
     const analyzePool: ComputePoolLike =
         options.computePools?.analyze ?? createComputePool(analyzePoolOptions)
     // 缩略图按需生成与预热统一进编码 worker：主线程只做调度与 pack 写入，
@@ -454,20 +320,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             },
         })
     configureThumbRenderPool(encodePool)
-    // 列表/搜索等重只读查询放到独立 worker 连接执行，主线程只做参数拼装与结果映射；
-    // 取消信号由 ComputePool 统一处理（排队中移除、在途结果丢弃）。
-    const queryPool: ComputePoolLike =
-        options.computePools?.query ??
-        createComputePool({
-            size: Math.min(2, computeCores),
-            workerFile: 'query-worker.js',
-            label: '只读查询',
-            inline: async (task: ComputeTask) => {
-                const sql = String(task.payload['sql'])
-                const args = (task.payload['args'] ?? []) as (string | number)[]
-                return database.prepare(sql).all(...args)
-            },
-        })
     logger.info('app.db opened', { dbPath })
 
     // 路由内抛出的非 AppError 异常由 router 统一兜底并降级为 INTERNAL，无需逐路由重复 try/catch。
@@ -486,7 +338,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     // 任务编排抽成独立工厂：导入/分析/预热只依赖显式注入的资源，
     // 引擎主体不再用巨型闭包承载后台流水线。
     // oxlint-disable typescript/unbound-method -- 任务编排工厂返回的是闭包（不依赖 this），解绑安全
-    const { refreshAlbumCounts, launchAnalysis, launchImport, launchWarm, drainInFlight } =
+    const { refreshAlbumCounts, launchAnalysis, launchImport, drainInFlight } =
         createTaskOrchestrator({
             // oxlint-enable typescript/unbound-method
             database,
@@ -505,16 +357,16 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      *
      * 取代原 旧 core/hooks 全局总线：不再有进程级事件表，模块通过引擎注册的回调联动。
      */
-    const albumDeletedListeners = new Set<(albumId: string) => void>()
+    const albumDeletedListeners = new Set<(albumId: number) => void>()
     /** 相册解除关联的显式监听者；载荷只传相册 ID。 */
-    const albumUnlinkedListeners = new Set<(albumId: string) => void>()
+    const albumUnlinkedListeners = new Set<(albumId: number) => void>()
     /**
      * 通知全部相册删除监听者；单个监听器异常只记日志，不影响其余。
      *
      * @param albumId 相册 ID
      * @returns 无
      */
-    function notifyAlbumDeleted(albumId: string): void {
+    function notifyAlbumDeleted(albumId: number): void {
         for (const listener of albumDeletedListeners) {
             try {
                 listener(albumId)
@@ -529,7 +381,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * @param albumId 相册 ID
      * @returns 无
      */
-    function notifyAlbumUnlinked(albumId: string): void {
+    function notifyAlbumUnlinked(albumId: number): void {
         for (const listener of albumUnlinkedListeners) {
             try {
                 listener(albumId)
@@ -544,181 +396,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         logger,
         onAlbumUnlinked: notifyAlbumUnlinked,
     })
-    /**
-     * 创建「关联本地文件夹」相册。
-     *
-     * 目录里不写任何东西：直接把源目录登记为相册根，扫描其中的媒体文件并只写本地索引。
-     *
-     * @param body 名称与源目录
-     * @returns 相册摘要
-     * @throws {AppError} 目录不存在或已被登记时抛出
-     */
-    async function createLinkedAlbum(body: {
-        name: string
-        rootPath?: string
-    }): Promise<AlbumSummaryView> {
-        const raw = body.rootPath?.trim() ?? ''
-        if (raw === '') {
-            throw new AppError('BAD_REQUEST', '关联相册需要指定文件夹')
-        }
-        const target = resolve(raw)
-        const stat = (() => {
-            try {
-                return statSync(target)
-            } catch {
-                return null
-            }
-        })()
-        if (!stat || !stat.isDirectory()) {
-            throw new AppError('NOT_FOUND', '文件夹不存在')
-        }
-        // 同一路径再次关联时复用原相册：文件夹被删除后记录与数据都保留，等待重新关联。
-        const registered = database
-            .prepare('SELECT id, data_dir FROM albums WHERE root_path = ?')
-            .get(target) as { id: string; data_dir: string } | undefined
-        if (registered) {
-            database
-                .prepare(
-                    'UPDATE albums SET name = ?, last_opened_at = ?, last_synced_at = ? WHERE id = ?',
-                )
-                .run(body.name.trim(), nowSeconds(), nowSeconds(), registered.id)
-            const lockDir =
-                registered.data_dir.length > 0
-                    ? registered.data_dir
-                    : join(options.dataDir, 'link', registered.id)
-            await withAlbumWriteLock(lockDir, () =>
-                linkFolder({
-                    database,
-                    albumId: registered.id,
-                    root: target,
-                    deviceId: getOrCreateMachineId(options.dataDir),
-                }),
-            )
-            importAlbumDatabase(database, registered.id)
-            logger.info('Re-linked existing album', { albumId: registered.id, root: target })
-            return reader.readAlbumSummary(registered.id)
-        }
-        const embedded =
-            existsSync(join(target, '.px', 'index.json')) ||
-            existsSync(join(target, '.px', 'album.json'))
-        // 目录自带 `.px` 时复用清单里的相册 ID：新生成的 ID 与 index.db 里的
-        // album_id 不一致会让既有资产一条都导不进来，同一文件夹还会出现第二重身份。
-        const embeddedPackage = embedded ? openAlbumData(join(target, '.px'), target) : null
-        if (embeddedPackage) {
-            const registeredById = database
-                .prepare('SELECT id FROM albums WHERE id = ?')
-                .get(embeddedPackage.manifest.id) as { id: string } | undefined
-            if (registeredById) {
-                database
-                    .prepare(
-                        `UPDATE albums SET name = ?, root_path = ?, data_dir = ?,
-                            last_opened_at = ?, last_synced_at = ? WHERE id = ?`,
-                    )
-                    .run(
-                        body.name.trim(),
-                        target,
-                        embeddedPackage.dataDir,
-                        nowSeconds(),
-                        nowSeconds(),
-                        registeredById.id,
-                    )
-                await withAlbumWriteLock(embeddedPackage.dataDir, () =>
-                    linkFolder({
-                        database,
-                        albumId: registeredById.id,
-                        root: target,
-                        deviceId: getOrCreateMachineId(options.dataDir),
-                    }),
-                )
-                importAlbumDatabase(database, registeredById.id)
-                logger.info('Re-linked existing album by embedded manifest', {
-                    albumId: registeredById.id,
-                    root: target,
-                })
-                return reader.readAlbumSummary(registeredById.id)
-            }
-        }
-        const albumId = embeddedPackage ? embeddedPackage.manifest.id : generateAlbumId()
-        const now = nowSeconds()
-        const dataDir = embeddedPackage
-            ? embeddedPackage.dataDir
-            : join(options.dataDir, 'link', albumId)
-        if (!embeddedPackage) {
-            createAlbumData(dataDir, { name: body.name.trim(), id: albumId }, target)
-        }
-        database
-            .prepare(
-                `INSERT INTO albums (id, root_path, name, format_version, revision,
-                    capabilities_json, status, last_opened_at, last_synced_at, kind, data_dir)
-                 VALUES (?, ?, ?, 0, 0, '{}', 'online', ?, ?, 'linked', ?)`,
-            )
-            .run(albumId, target, body.name.trim(), now, now, dataDir)
-        try {
-            // 文件夹自带 `.px` 时先把它记录的资产恢复进来，再扫描补齐新增文件。
-            importAlbumDatabase(database, albumId)
-            await withAlbumWriteLock(dataDir, () =>
-                linkFolder({
-                    database,
-                    albumId,
-                    root: target,
-                    deviceId: getOrCreateMachineId(options.dataDir),
-                }),
-            )
-            syncAlbumMeta(database, albumId)
-        } catch (error) {
-            // 扫描失败时撤销登记，避免留下一个空壳相册。
-            database.prepare('DELETE FROM albums WHERE id = ?').run(albumId)
-            if (!embedded) {
-                closeAlbumDatabase(dataDir)
-                rmSync(dataDir, { recursive: true, force: true })
-            }
-            throw error
-        }
-        logger.info('Linked album created', { albumId, root: target, dataDir })
-        return reader.readAlbumSummary(albumId)
-    }
-
-    /** 相册资产计数缓存：翻页时避免对全表 assets 反复做 GROUP BY。 */
-    let albumCountCache: {
-        readonly at: number
-        readonly rows: Map<string, { assets: number; images: number; videos: number }>
-    } | null = null
-    const albumCountTtlMs = 30_000
-
-    /**
-     * 读取相册计数快照。
-     *
-     * @returns 相册 ID 到计数的映射
-     */
-    function readAlbumCounts(): Map<string, { assets: number; images: number; videos: number }> {
-        const now = Date.now()
-        if (albumCountCache && now - albumCountCache.at < albumCountTtlMs) {
-            return albumCountCache.rows
-        }
-        const rows = database
-            .prepare(
-                `SELECT album_id, ${albumCountColumns}
-                 FROM assets INDEXED BY assets_album_kind_idx
-                 WHERE deleted_at IS NULL GROUP BY album_id`,
-            )
-            .all() as {
-            album_id: string
-            asset_count: number
-            image_count: number
-            video_count: number
-        }[]
-        const map = new Map<string, { assets: number; images: number; videos: number }>()
-        for (const row of rows) {
-            map.set(row.album_id, {
-                assets: row.asset_count,
-                images: row.image_count,
-                videos: row.video_count,
-            })
-        }
-        albumCountCache = { at: now, rows: map }
-        return map
-    }
-
     /** 总数缓存：同一过滤条件在短时间内重复翻页时复用 COUNT 结果。 */
     const totalCache = new LruMap<string, { value: number; expiresAt: number }>({ maxEntries: 64 })
     const totalCacheTtlMs = 3_000
@@ -758,26 +435,22 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * @param albumId 相册 ID
      * @returns 无
      */
-    function backfillLooseThumbs(albumId: string): void {
-        const rows = database
+    function backfillLooseThumbs(albumId: number): void {
+        // 只取前 20 条主键与存储键，避免仅回填少量散装缩略图就全量加载整册。
+        const files = openAlbumStore(database, albumId)
             .prepare(
-                `SELECT a.seq, a.storage_key FROM assets a
-                 WHERE a.album_id = ? AND a.deleted_at IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM thumbs.thumb_index t
-                       WHERE t.album_id = a.album_id AND t.asset_seq = a.seq
-                         AND t.size = 256 AND t.state = 'ready'
-                   )
-                 ORDER BY a.seq LIMIT 20`,
+                `SELECT file_id, storage_key FROM album_files
+                 WHERE album_id = ? AND deleted_at IS NULL
+                 ORDER BY file_id ASC LIMIT 20`,
             )
-            .all(albumId) as { seq: number; storage_key: string }[]
-        for (const row of rows) {
+            .all(albumId) as { file_id: number; storage_key: string }[]
+        for (const file of files) {
             populateLooseThumb({
                 database,
                 dataDir: options.dataDir,
                 albumId,
-                seq: row.seq,
-                filePath: row.storage_key,
+                seq: Number(file.file_id),
+                filePath: String(file.storage_key),
             })
         }
     }
@@ -789,24 +462,27 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * @param seqs 候选序号
      * @returns 命中的序号与扩展名，按序号升序
      */
-    function readAliveSeqs(albumId: string, seqs: number[]): { seq: number; ext: string }[] {
+    function readAliveSeqs(albumId: number, seqs: number[]): { seq: number; ext: string }[] {
         const uniqueSeqs = [...new Set(seqs)]
         if (uniqueSeqs.length === 0) {
             return []
         }
-        // 固定分块 IN：避免超 SQLite 变量上限，并让语句形态稳定命中缓存。
-        return queryInChunks(
-            uniqueSeqs,
-            (placeholders, batch) =>
-                database
-                    .prepare(
-                        `SELECT seq, ext FROM assets
-                     WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})
-                     ORDER BY seq ASC`,
-                    )
-                    .all(albumId, ...batch) as { seq: number; ext: string }[],
-        )
-            .flat()
+        const store = openAlbumStore(database, albumId)
+        return uniqueSeqs
+            .flatMap((seq) => {
+                const file = store.getFile(seq, false)
+                if (file === undefined) {
+                    return []
+                }
+                return [
+                    {
+                        seq,
+                        ext: file.filename.includes('.')
+                            ? file.filename.slice(file.filename.lastIndexOf('.'))
+                            : '',
+                    },
+                ]
+            })
             .sort((left, right) => left.seq - right.seq)
     }
 
@@ -821,7 +497,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * @returns 实际处理到的资产数
      */
     function tagAssetsInBatch(
-        albumId: string,
+        albumId: number,
         seqs: number[],
         tagIds: string[],
         mode: 'add' | 'remove' | 'replace',
@@ -830,13 +506,10 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         if (uniqueTagIds.length === 0) {
             return 0
         }
-        const tagPlaceholders = uniqueTagIds.map(() => '?').join(', ')
-        const tagRows = database
-            .prepare(
-                `SELECT id, name FROM global_tags WHERE id IN (${tagPlaceholders})
-                 ORDER BY name_key ASC`,
-            )
-            .all(...uniqueTagIds) as { id: string; name: string }[]
+        const tagRows = uniqueTagIds
+            .map((id) => getGlobalTag(database, id))
+            .filter((tag): tag is NonNullable<typeof tag> => tag !== null)
+            .sort((left, right) => left.nameKey.localeCompare(right.nameKey))
         if (tagRows.length === 0) {
             return 0
         }
@@ -848,7 +521,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         )
         const assetRows = readAliveSeqs(albumId, seqs)
         let affected = 0
-        database.transaction(() => {
+        openAlbumStore(database, albumId).transaction(() => {
             for (const row of assetRows) {
                 if (mode === 'add') {
                     mergeAssetTagIds(database, albumId, row.seq, resolvedTagIds)
@@ -874,51 +547,56 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * @returns 实际更新的行数
      */
     function renameAssetsInBatch(
-        albumId: string,
+        albumId: number,
         seqs: number[],
         template: { prefix: string; start: number; pad: number },
     ): number {
         // 与单文件重命名共用同一套字符约束：文件名只用于展示与识别，
         // 但任何路径分隔符/控制字符都会污染后续按 filename 的解析与导出。
         assertValidAssetFilename(template.prefix, '文件名前缀')
-        const ordered = [...new Set(seqs)].sort((left, right) => left - right)
-        const extBySeq = new Map(readAliveSeqs(albumId, ordered).map((row) => [row.seq, row.ext]))
-        const targets: { seq: number; filename: string }[] = []
-        ordered.forEach((seq, index) => {
-            const rawExt = extBySeq.get(seq)
-            if (rawExt === undefined) {
-                return
-            }
-            // 扩展名统一带前导点，兼容历史记录里不带点的写法。
-            const suffix = rawExt.length === 0 ? '' : rawExt.startsWith('.') ? rawExt : `.${rawExt}`
-            const serial = String(template.start + index).padStart(template.pad, '0')
-            targets.push({ seq, filename: `${template.prefix}${serial}${suffix}` })
-        })
-        if (targets.length === 0) {
-            return 0
+        const record = getAlbumRecord(database, albumId)
+        if (!record || record.type !== 'normal') {
+            throw new AppError('CONFLICT', '关联相册是只读引用，不支持批量重命名')
         }
-        // 单条 UPDATE + CASE 批量落库，避免逐行往返；按固定块拆分，避免变量数超 SQLite 上限。
-        return database.transaction(() => {
-            let updated = 0
-            for (let start = 0; start < targets.length; start += 200) {
-                const batch = targets.slice(start, start + 200)
-                const cases = batch.map(() => 'WHEN ? THEN ?').join(' ')
-                const where = batch.map(() => '?').join(', ')
-                const args: (string | number)[] = []
-                for (const target of batch) {
-                    args.push(target.seq, target.filename)
-                }
-                args.push(albumId, ...batch.map((target) => target.seq))
-                const result = database
-                    .prepare(
-                        `UPDATE assets SET filename = CASE seq ${cases} ELSE filename END
-                         WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${where})`,
-                    )
-                    .run(...args)
-                updated += Number(result.changes)
+        const store = openAlbumStore(database, albumId)
+        const ordered = [...new Set(seqs)].sort((left, right) => left - right)
+        const files = new Map<number, NonNullable<ReturnType<typeof store.getFile>>>()
+        for (const seq of ordered) {
+            const file = store.getFile(seq, false)
+            if (file !== undefined) {
+                files.set(seq, file)
             }
-            return updated
+        }
+        let updated = 0
+        store.transaction(() => {
+            ordered.forEach((seq, index) => {
+                const file = files.get(seq)
+                if (!file) {
+                    return
+                }
+                const rawExt = file.filename.includes('.')
+                    ? file.filename.slice(file.filename.lastIndexOf('.'))
+                    : ''
+                const serial = String(template.start + index).padStart(template.pad, '0')
+                const filename = `${template.prefix}${serial}${rawExt}`
+                const nextKey = `${filename}`
+                if (nextKey === file.storage_key) {
+                    updated += 1
+                    return
+                }
+                const oldPath = join(record.path, file.storage_key)
+                const newPath = join(record.path, nextKey)
+                if (existsSync(newPath)) {
+                    return
+                }
+                if (existsSync(oldPath)) {
+                    renameSync(oldPath, newPath)
+                }
+                store.updateFile(seq, { storage_key: nextKey })
+                updated += 1
+            })
         })
+        return updated
     }
 
     /** 任务类型的中文名，用于系统消息标题。 */
@@ -955,7 +633,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             return
         }
         const task = taskCenter.get(taskId)
-        if (!task || task.type === 'warm') {
+        if (!task) {
             return
         }
         const level =
@@ -1064,6 +742,80 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     }
 
     /**
+     * 启动后分批检查各相册的待分析资产，并在后台自动补齐缩略图与 pHash。
+     *
+     * 每处理一个相册让出一次事件循环，避免大库在启动时集中扫描卡住界面；
+     * 已有排队/运行/暂停中的分析任务时不重复创建，应用关闭时由清理函数取消定时器。
+     *
+     * @returns 无
+     */
+    function schedulePendingAlbumAnalysis(): void {
+        if (!initialSettings.autoResumeTasks || closing) {
+            return
+        }
+        const records = listAlbumRecords(database)
+        let index = 0
+        const step = (): void => {
+            analysisScheduleTimer = null
+            if (closing) {
+                return
+            }
+            let delayMs = 0
+            while (index < records.length) {
+                const record = records[index]
+                index += 1
+                if (!record) {
+                    continue
+                }
+                try {
+                    const active = taskCenter
+                        .list({ albumId: record.album_id, limit: 50 })
+                        .items.some(
+                            (item) =>
+                                item.type === 'analyze' &&
+                                (item.status === 'pending' ||
+                                    item.status === 'running' ||
+                                    item.status === 'paused'),
+                        )
+                    if (active) {
+                        continue
+                    }
+                    const pending = countPendingAnalysis(database, record.album_id, mediaCacheRoot)
+                    if (pending === 0) {
+                        continue
+                    }
+                    const task = taskCenter.create({
+                        type: 'analyze',
+                        albumId: record.album_id,
+                        payload: { source: 'startup' },
+                    })
+                    launchAnalysis(task)
+                    logger.info('Pending album analysis scheduled', {
+                        albumId: record.album_id,
+                        pending,
+                    })
+                } catch (error) {
+                    logger.warn('Pending album analysis scheduling failed', {
+                        albumId: record.album_id,
+                        error: error instanceof Error ? error.message : String(error),
+                    })
+                }
+                // 一个相册一次调度后让出事件循环，避免多个大相册连续扫描阻塞窗口。
+                delayMs = 80
+                break
+            }
+            if (closing || index >= records.length) {
+                return
+            }
+            analysisScheduleTimer = setTimeout(step, delayMs)
+            analysisScheduleTimer.unref?.()
+        }
+        // 等首屏与在线数据先加载完成，再开始后台分析。
+        analysisScheduleTimer = setTimeout(step, 2_000)
+        analysisScheduleTimer.unref?.()
+    }
+
+    /**
      * 按任务类型启动后台执行。
      *
      * @param task 待启动任务
@@ -1124,28 +876,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             launchAnalysis(taskCenter.get(task.id) ?? task)
             return taskCenter.get(task.id) ?? task
         }
-        if (task.type === 'warm') {
-            const payload = task.payload as { size?: unknown; seqs?: unknown } | null
-            const rawSize = payload?.size
-            const size: ThumbTier =
-                rawSize === 64 ||
-                rawSize === 256 ||
-                rawSize === 1024 ||
-                rawSize === 2048 ||
-                rawSize === 4096
-                    ? rawSize
-                    : 64
-            const seqs = Array.isArray(payload?.seqs)
-                ? (payload.seqs as unknown[]).filter(
-                      (value): value is number => typeof value === 'number',
-                  )
-                : undefined
-            if (!task.albumId) {
-                throw new AppError('CONFLICT', '预热任务缺少相册')
-            }
-            launchWarm(task.id, task.albumId, size, seqs)
-            return taskCenter.get(task.id) ?? task
-        }
         // 外部模块可自行登记任务重启逻辑；引擎不认识具体任务类型。
         const externalLauncher = taskLaunchers.get(task.type)
         if (externalLauncher) {
@@ -1180,11 +910,13 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 | 'asset.field'
                 | 'album.deleted'
                 | 'album.updated'
-            albumId: string
+            albumId: number
             seqs: Set<number>
         }
     >()
     let libraryFlushTimer: ReturnType<typeof setTimeout> | null = null
+    /** 启动后待分析相册调度定时器。 */
+    let analysisScheduleTimer: ReturnType<typeof setTimeout> | null = null
 
     /** 冲刷合并后的图库变更事件，保持首次出现顺序。 */
     function flushLibraryChanges(): void {
@@ -1215,10 +947,11 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             | 'asset.field'
             | 'album.deleted'
             | 'album.updated',
-        albumId: string,
+        albumId: number,
         seqs: readonly number[],
     ): void {
-        const key = `${kind}\u0000${albumId}`
+        bumpAlbumStoreRevision(albumId)
+        const key = `${kind}\u0000${String(albumId)}`
         let pending = pendingLibraryChanges.get(key)
         if (!pending) {
             pending = { kind, albumId, seqs: new Set<number>() }
@@ -1239,67 +972,58 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * 而是调用引擎注入的这几个回调。相册删除 / 解绑额外通知内置模块（Pixiv）清理自有表。
      */
     const libraryEvents = {
-        assetWritten: (albumId: string, seq: number): void => {
+        assetWritten: (albumId: number, seq: number): void => {
             forwardLibraryChange('asset.written', albumId, [seq])
         },
-        assetDeleted: (albumId: string, seq: number): void => {
+        assetDeleted: (albumId: number, seq: number): void => {
             forwardLibraryChange('asset.deleted', albumId, [seq])
         },
-        assetRestored: (albumId: string, seq: number): void => {
+        assetRestored: (albumId: number, seq: number): void => {
             forwardLibraryChange('asset.restored', albumId, [seq])
         },
-        assetField: (albumId: string, seq: number): void => {
+        assetField: (albumId: number, seq: number): void => {
             forwardLibraryChange('asset.field', albumId, [seq])
         },
-        assetPurged: (albumId: string, seqs: readonly number[]): void => {
+        assetPurged: (albumId: number, seqs: readonly number[]): void => {
             forwardLibraryChange('asset.purged', albumId, seqs)
         },
-        albumDeleted: (albumId: string): void => {
+        albumDeleted: (albumId: number): void => {
             forwardLibraryChange('album.deleted', albumId, [])
             notifyAlbumDeleted(albumId)
         },
-        albumUpdated: (albumId: string): void => {
+        albumUpdated: (albumId: number): void => {
             forwardLibraryChange('album.updated', albumId, [])
         },
-        albumUnlinked: (albumId: string): void => {
+        albumUnlinked: (albumId: number): void => {
             notifyAlbumUnlinked(albumId)
         },
     }
+    const stopAlbumAutoWatch = startAlbumAutoWatch({
+        database,
+        logger,
+        onChanged: (albumId, changed) => {
+            libraryEvents.albumUpdated(albumId)
+            if (changed.added > 0 || changed.modified > 0) {
+                const active = taskCenter
+                    .list({ albumId, limit: 50 })
+                    .items.find(
+                        (item) =>
+                            item.type === 'analyze' &&
+                            (item.status === 'pending' || item.status === 'running'),
+                    )
+                if (!active) {
+                    const task = taskCenter.create({
+                        type: 'analyze',
+                        albumId,
+                        payload: { source: 'watch' },
+                    })
+                    launchAnalysis(task)
+                }
+            }
+        },
+    })
 
     options.events?.({ type: 'engine.ready', seq: 1, pid: process.pid })
-    // 启动维护定时器：统一登记，引擎关闭时全部撤销，避免在已关闭的数据库上触发后台任务。
-    const startupTimers: ReturnType<typeof setTimeout>[] = []
-    // 就绪后执行启动维护（旧分片布局恢复 + 相册状态补齐），避免启动路径被整库/逐册 IO 拖住。
-    startupTimers.push(
-        setTimeout(() => {
-            if (closing) {
-                return
-            }
-            void runStartupMaintenance()
-        }, 3500),
-    )
-    // 视频派生缓存按 mtime 后台回收：错峰到首屏请求之后，避免启动瞬间争抢磁盘。
-    startupTimers.push(
-        setTimeout(() => {
-            if (closing) {
-                return
-            }
-            void reclaimVideoCaches(options.dataDir).catch((error: unknown) => {
-                logger.warn('Video derived cache reclamation failed', { error })
-            })
-        }, 5000),
-    )
-    // 孤儿媒体文件对账：只读求差集，结果进日志供人工确认；进一步推迟降低启动 IO 峰值。
-    startupTimers.push(
-        setTimeout(() => {
-            if (closing) {
-                return
-            }
-            void auditOrphanFiles(database, registeredAlbums, logger).catch((error: unknown) => {
-                logger.warn('Orphan media file reconciliation failed', { error })
-            })
-        }, 9000),
-    )
     // 内置路由模块：生命周期与引擎进程一致，直接注册到路由表（无模块宿主）。
     registerSystemRoutes(router, {
         startedAt,
@@ -1310,29 +1034,21 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     })
     registerAlbumRoutes(router, {
         database,
+        taskCenter,
+        launchAnalysis,
         mediaSecret,
         options,
         logger,
         libraryEvents,
         // oxlint-disable-next-line typescript/unbound-method -- 读取器工厂返回的是闭包（不依赖 this）
         readAlbumSummary: reader.readAlbumSummary,
-        readAlbumCounts,
         // oxlint-disable-next-line typescript/unbound-method -- 读取器工厂返回的是闭包（不依赖 this）
         linkedStatusOf: reader.linkedStatusOf,
-        createLinkedAlbum,
         backfillLooseThumbs,
         unreadableLinkedAlbums: reader.unreadableAlbums,
         decodeAlbumCursor,
         escapeLike,
     })
-    registerMediaRoutes(router, {
-        options,
-        database,
-        taskCenter,
-        launchAnalysis,
-        launchWarm,
-    })
-
     registerAssetRoutes(router, {
         database,
         mediaSecret,
@@ -1347,11 +1063,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         resolveAssetFile,
         readCachedTotal,
         rememberCachedTotal,
-        readQuery: (sql, args, signal) =>
-            queryPool.run<Record<string, unknown>[]>(
-                { kind: 'sql-query', payload: { dbPath, sql, args } },
-                signal,
-            ),
         invalidateTotalCache: () => {
             totalCache.clear()
         },
@@ -1400,11 +1111,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         router,
         taskCenter,
         mediaSecret,
-        readQuery: (sql, args, signal) =>
-            queryPool.run<Record<string, unknown>[]>(
-                { kind: 'sql-query', payload: { dbPath, sql, args: args ?? [] } },
-                signal,
-            ) as Promise<unknown[]>,
         logger,
         emit: (event) => options.events?.(event),
         registerTaskLauncher: (type, launcher) => {
@@ -1433,6 +1139,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * 才登记重启器，提前续跑会因「引擎不认识该任务类型」而失败，用户的同步任务就再也接不上。
      */
     resumeInterruptedTasks()
+    schedulePendingAlbumAnalysis()
 
     return {
         dataDir: options.dataDir,
@@ -1452,21 +1159,10 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             })
         },
         checkpoint: () => {
-            if (closing) {
-                return
-            }
-            try {
-                flushAlbumSyncOutbox(database)
-                flushProfileIndex()
-                database.handle.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-            } catch (error) {
-                logger.warn('WAL checkpoint failed', error)
-            }
+            // 所有持久化写入均已同步提交，无需额外刷盘。
         },
         close: () => {
             beginEngineShutdown()
-            flushAlbumSyncOutbox(database)
-            flushProfileIndex()
             closeEngineDatabases()
         },
         shutdown: async () => {
@@ -1488,8 +1184,6 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 )
                 return
             }
-            flushAlbumSyncOutbox(database)
-            flushProfileIndex()
             closeEngineDatabases()
         },
     }
@@ -1505,8 +1199,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         }
         engineShutdownStarted = true
         closing = true
-        for (const timer of startupTimers.splice(0)) {
-            clearTimeout(timer)
+        if (analysisScheduleTimer !== null) {
+            clearTimeout(analysisScheduleTimer)
+            analysisScheduleTimer = null
         }
         if (libraryFlushTimer !== null) {
             clearTimeout(libraryFlushTimer)
@@ -1559,6 +1254,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             return
         }
         engineDatabasesClosed = true
+        stopAlbumAutoWatch()
         // 冻结任务快照后再关库：后台流水线的收尾只会读快照，不会写已关闭的数据库。
         taskCenter.close()
         // 转码子进程必须显式终止，否则引擎退出后仍会占着 ffmpeg 与半成品文件。
@@ -1567,8 +1263,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         void hashPool.close()
         void analyzePool.close()
         void encodePool.close()
-        void queryPool.close()
-        closeAllAlbumDatabases()
+        closeAllAlbumStores()
+        closeAllThumbsDatabases()
         database.close()
         logger.info('app.db closed')
     }

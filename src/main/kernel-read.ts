@@ -1,25 +1,23 @@
 import type { AppDatabase } from './data/database'
 import { existsSync, statSync } from 'node:fs'
-import { AppError } from '../renderer/contracts'
 import { fromUnixSeconds } from './data/util/time'
-import { albumDataDirOf } from './data/album'
-import { detectLegacyAlbumPackage } from './data/album/layout'
-import { isLooseAlbum } from './data/album/loose'
+import { isLooseAlbum, looseRootPath, unbindLooseAssets } from './data/album/loose'
 import { unlinkMissingAssetsAsync } from './data/album/linked'
-import { unbindLooseAssets } from './data/album/loose'
+import { openAlbumStore, type AlbumStore } from './data/album/album-store'
+import { listAlbumRecords, type AlbumRecord } from './data/album/registry'
+import { readAlbumMeta } from './data/album/album-meta'
 import {
+    assetIdOf,
     buildMediaUrl,
     buildThumbUrls,
     toAlbumStatus,
-    type AlbumRow,
     type AlbumStatusValue,
 } from './asset-rows'
 
 /**
- * 相册读取与状态扫描。
+ * 相册读取与状态扫描（0.4.0）。
  *
- * 这些函数原来散落在 createEngine 的巨型闭包里，只依赖数据库、签名密钥与日志；
- * 抽成工厂后引擎主体只负责生命周期与路由接线，读取逻辑可以单独推理与测试。
+ * 相册摘要的计数与封面从相册库实时读取；全局相册（loose）汇总全部相册。
  */
 
 /** 相册读取依赖。 */
@@ -34,55 +32,18 @@ export interface EngineReaderDeps {
         warn(message: string, meta?: unknown): void
     }
     /**
-     * 关联相册清理出失效文件后的回调；载荷只传相册 ID。
-     *
-     * 用于让内置模块（如 Pixiv）清理自有孤儿行，取代原全局事件总线。
+     * 关联相册清理出失效文件后的回调。
      *
      * @param albumId 相册 ID
      * @returns 无
      */
-    readonly onAlbumUnlinked?: (albumId: string) => void
+    readonly onAlbumUnlinked?: (albumId: number) => void
 }
-
-/**
- * 相册计数聚合列。
- *
- * 以 `assets` 按 `album_id` 分组统计资产、图片与视频数量，列别名与
- * {@link AlbumSummaryView} 的计数字段一一对应；单册摘要与相册列表共用这一份口径，
- * 避免两处 `kind` 判定或删除过滤条件漂移。调用方负责提供 `FROM`、`WHERE` 与 `GROUP BY`。
- */
-export const albumCountColumns = `COUNT(*) AS asset_count,
-                    SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END) AS image_count,
-                    SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END) AS video_count`
-
-/**
- * 封面资产选择子句。
- *
- * 列表与单册摘要共用同一份 SQL：显式封面被删除时回退到最新一张，
- * 两处各写一遍极易出现一处改、一处漏。
- */
-export const albumCoverColumns = `(SELECT x.global_id FROM assets x
-                     WHERE x.album_id = a.id AND x.deleted_at IS NULL
-                     AND x.seq = COALESCE(
-                         (SELECT z.seq FROM assets z
-                          WHERE z.album_id = a.id AND z.seq = a.cover_seq
-                            AND z.deleted_at IS NULL),
-                         (SELECT y.seq FROM assets y
-                          WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                          ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1))
-                     LIMIT 1) AS cover_asset_id,
-                    COALESCE(
-                        (SELECT z.seq FROM assets z
-                         WHERE z.album_id = a.id AND z.seq = a.cover_seq
-                           AND z.deleted_at IS NULL),
-                        (SELECT y.seq FROM assets y
-                         WHERE y.album_id = a.id AND y.deleted_at IS NULL
-                         ORDER BY COALESCE(y.taken_at, y.added_at) DESC, y.seq DESC LIMIT 1)) AS cover_seq`
 
 /** 相册摘要。 */
 export interface AlbumSummaryView {
     /** 相册 ID */
-    id: string
+    id: number
     /** 名称 */
     name: string
     /** 资产数 */
@@ -99,15 +60,13 @@ export interface AlbumSummaryView {
     coverUrl: string | null
     /** 封面多档地址 */
     coverUrls: Partial<Record<number, string>> | null
-    /** 更新时间 */
+    /** 更新时间（毫秒） */
     updatedAt: number
     /** 生效状态 */
     status: AlbumStatusValue
-    /** 离线原因；命中 0.1.0 旧布局时为 `'legacy-layout'`，正常省略 */
-    statusReason?: 'legacy-layout'
     /** 是否 Pixiv 模式 */
     pixivMode: boolean
-    /** 相册形态 */
+    /** 相册形态（契约兼容命名） */
     kind: 'owned' | 'linked'
     /** 相册根目录 */
     rootPath: string | null
@@ -116,38 +75,79 @@ export interface AlbumSummaryView {
 /** 相册读取器。 */
 export interface EngineReader {
     /** 读取单个相册摘要 */
-    readAlbumSummary(albumId: string): AlbumSummaryView
+    readAlbumSummary(albumId: number): AlbumSummaryView
     /** 计算关联相册的生效状态 */
-    linkedStatusOf(
-        albumId: string,
+    linkedStatusOf: (
+        albumId: number,
         kind: string,
         rootPath: string,
         stored: string,
-    ): AlbumStatusValue
+    ) => AlbumStatusValue
     /** 清理失效的关联记录 */
-    sweepLinkedAlbums(): Promise<void>
+    sweepLinkedAlbums: () => Promise<void>
     /** 节流清理失效的关联记录 */
-    sweepLinkedAlbumsThrottled(): Promise<void>
-    /** 本轮扫描读不到内容的关联相册；路由层会按需增删 */
-    readonly unreadableAlbums: Set<string>
-    /** 引擎关闭前调用：取消尚未执行的延迟扫描，避免关闭后访问数据库 */
-    dispose(): void
+    sweepLinkedAlbumsThrottled: () => Promise<void>
+    /** 本轮扫描读不到内容的关联相册 */
+    readonly unreadableAlbums: Set<number>
+    /** 引擎关闭前调用 */
+    dispose: () => void
+}
+
+/** 摘要所需的资产引用。 */
+interface AlbumAssetRef {
+    album_id: number
+    file_id: number
+}
+
+/** 单册摘要统计。 */
+interface AlbumAssetStats {
+    assetCount: number
+    imageCount: number
+    videoCount: number
+    cover: (AlbumAssetRef & { sortAt: number }) | null
 }
 
 /**
- * 只读判定普通相册是否为 0.1.0 旧布局。
+ * 在相册库内聚合活动资产计数与最新封面，避免把整册资产行读入内存。
  *
- * 关联相册与散装媒体不是 0.1.0 相册包，直接跳过。命中即返回离线原因，调用方据此覆盖状态。
- *
- * @param kind 相册形态
- * @param rootPath 相册根目录
- * @returns 命中旧布局时返回 `'legacy-layout'`，否则 `undefined`
+ * @param store 相册库
+ * @returns 单册统计
  */
-function legacyLayoutReasonOf(kind: string, rootPath: string | null): 'legacy-layout' | undefined {
-    if (kind !== 'owned' || rootPath === null || rootPath.length === 0) {
-        return undefined
+function readAlbumAssetStats(store: AlbumStore): AlbumAssetStats {
+    const counts = store
+        .prepare(
+            `SELECT COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN f.kind = 'video' THEN 1 ELSE 0 END), 0) AS videos
+             FROM album_files f
+             WHERE f.album_id = ? AND f.deleted_at IS NULL`,
+        )
+        .get(store.albumId) as { total: number; videos: number } | undefined
+    const total = Number(counts?.total ?? 0)
+    const videos = Number(counts?.videos ?? 0)
+    const latest = store
+        .prepare(
+            `SELECT f.album_id AS album_id, f.file_id AS file_id,
+                    COALESCE(e.taken_at, f.added_at) AS sort_at
+             FROM album_files f
+             LEFT JOIN album_file_exts e
+               ON e.album_id = f.album_id AND e.file_id = f.file_id
+             WHERE f.album_id = ? AND f.deleted_at IS NULL
+             ORDER BY sort_at DESC, f.album_id DESC, f.file_id DESC
+             LIMIT 1`,
+        )
+        .get(store.albumId) as { album_id: number; file_id: number; sort_at: number } | undefined
+    return {
+        assetCount: total,
+        imageCount: total - videos,
+        videoCount: videos,
+        cover: latest
+            ? {
+                  album_id: Number(latest.album_id),
+                  file_id: Number(latest.file_id),
+                  sortAt: Number(latest.sort_at ?? 0),
+              }
+            : null,
     }
-    return detectLegacyAlbumPackage(albumDataDirOf(rootPath)) ? 'legacy-layout' : undefined
 }
 
 /**
@@ -158,6 +158,7 @@ function legacyLayoutReasonOf(kind: string, rootPath: string | null): 'legacy-la
  */
 export function createEngineReader(deps: EngineReaderDeps): EngineReader {
     const { database, mediaSecret, logger, onAlbumUnlinked } = deps
+
     /**
      * 读取单个相册摘要。
      *
@@ -165,138 +166,128 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
      * @returns 相册摘要
      * @throws {AppError} 相册不存在时抛出
      */
-    function readAlbumSummary(albumId: string): {
-        id: string
-        name: string
-        assetCount: number
-        imageCount: number
-        videoCount: number
-        coverAssetId: string | null
-        coverSeq: number | null
-        coverUrl: string | null
-        coverUrls: Partial<Record<number, string>> | null
-        updatedAt: number
-        status: AlbumStatusValue
-        pixivMode: boolean
-        kind: 'owned' | 'linked'
-        rootPath: string | null
-    } {
-        const row = database
-            .prepare(
-                `SELECT a.id, a.name, a.status, a.pixiv_mode, a.kind, a.root_path,
-                    COALESCE(a.last_synced_at, a.last_opened_at, 0) AS updated_at,
-                    COALESCE(c.asset_count, 0) AS asset_count,
-                    COALESCE(c.image_count, 0) AS image_count,
-                    COALESCE(c.video_count, 0) AS video_count,
-                    ${albumCoverColumns}
-                 FROM albums a
-                 LEFT JOIN (
-                     SELECT album_id, ${albumCountColumns}
-                     FROM assets INDEXED BY assets_album_kind_idx
-                     WHERE deleted_at IS NULL AND album_id = ?
-                     GROUP BY album_id
-                 ) c ON c.album_id = a.id
-                 WHERE a.id = ?`,
-            )
-            .get(albumId, albumId) as AlbumRow | undefined
-        if (!row) {
-            throw new AppError('NOT_FOUND', '相册不存在')
+    function readAlbumSummary(albumId: number): AlbumSummaryView {
+        const record = listAlbumRecords(database).find((item) => item.album_id === albumId)
+        if (!record) {
+            throw new Error(`相册不存在：${String(albumId)}`)
         }
-        if (isLooseAlbum(row.kind, row.root_path)) {
-            // 全局相册即全局图库：计数与封面取全部相册的资产，打开后也是全库列表。
-            const totals = database
-                .prepare(
-                    `SELECT COUNT(*) AS assets,
-                        COALESCE(SUM(CASE WHEN kind <> 'video' THEN 1 ELSE 0 END), 0) AS images,
-                        COALESCE(SUM(CASE WHEN kind = 'video' THEN 1 ELSE 0 END), 0) AS videos
-                     FROM assets INDEXED BY assets_album_kind_idx WHERE deleted_at IS NULL`,
-                )
-                .get() as { assets: number; images: number; videos: number }
-            const cover = database
-                .prepare(
-                    `SELECT album_id, seq, global_id FROM assets
-                     WHERE deleted_at IS NULL
-                     ORDER BY COALESCE(taken_at, added_at) DESC, album_id DESC, seq DESC LIMIT 1`,
-                )
-                .get() as { album_id: string; seq: number; global_id: string } | undefined
-            return {
-                id: row.id,
-                name: row.name,
-                assetCount: totals.assets,
-                imageCount: totals.images,
-                videoCount: totals.videos,
-                coverAssetId: cover?.global_id ?? null,
-                coverSeq: cover?.seq ?? null,
-                coverUrl:
-                    cover === undefined
-                        ? null
-                        : buildMediaUrl(mediaSecret, cover.album_id, cover.seq, 'thumb'),
-                coverUrls:
-                    cover === undefined
-                        ? null
-                        : buildThumbUrls(mediaSecret, cover.album_id, cover.seq),
-                updatedAt: fromUnixSeconds(row.updated_at),
-                status: linkedStatusOf(row.id, row.kind, row.root_path, row.status),
-                pixivMode: false,
-                kind: 'linked',
-                rootPath: row.root_path,
+        if (isLooseAlbum(record.type, record.path)) {
+            let assetCount = 0
+            let imageCount = 0
+            let videoCount = 0
+            let cover: AlbumAssetStats['cover'] = null
+            for (const album of listAlbumRecords(database)) {
+                try {
+                    const stats = readAlbumAssetStats(openAlbumStore(database, album.album_id))
+                    assetCount += stats.assetCount
+                    imageCount += stats.imageCount
+                    videoCount += stats.videoCount
+                    const candidate = stats.cover
+                    if (
+                        candidate &&
+                        (cover === null ||
+                            candidate.sortAt > cover.sortAt ||
+                            (candidate.sortAt === cover.sortAt &&
+                                (candidate.album_id > cover.album_id ||
+                                    (candidate.album_id === cover.album_id &&
+                                        candidate.file_id > cover.file_id))))
+                    ) {
+                        cover = candidate
+                    }
+                } catch {
+                    // 离线相册跳过。
+                }
+            }
+            return buildSummary(record, {
+                assetCount,
+                imageCount,
+                videoCount,
+                cover,
+            })
+        }
+        const store = openAlbumStore(database, albumId)
+        const meta = readAlbumMeta(database, albumId)
+        const stats = readAlbumAssetStats(store)
+        let cover: AlbumAssetStats['cover'] = stats.cover
+        if (meta?.coverFileId !== null && meta?.coverFileId !== undefined) {
+            const explicit = store.getFile(meta.coverFileId, false)
+            if (explicit) {
+                cover = { album_id: explicit.album_id, file_id: explicit.file_id, sortAt: 0 }
             }
         }
-        const statusReason = legacyLayoutReasonOf(row.kind, row.root_path)
+        return buildSummary(record, {
+            assetCount: stats.assetCount,
+            imageCount: stats.imageCount,
+            videoCount: stats.videoCount,
+            cover,
+        })
+    }
+
+    /**
+     * 组装摘要。
+     *
+     * @param record 相册登记
+     * @param stats 计数与封面
+     * @returns 摘要
+     */
+    function buildSummary(
+        record: AlbumRecord,
+        stats: {
+            assetCount: number
+            imageCount: number
+            videoCount: number
+            cover: AlbumAssetRef | null
+        },
+    ): AlbumSummaryView {
+        const kind: 'owned' | 'linked' = record.type === 'link' ? 'linked' : 'owned'
+        const loose = isLooseAlbum(record.type, record.path)
+        const storedStatus =
+            record.type === 'link'
+                ? linkedStatusOf(record.album_id, kind, record.path, 'online')
+                : existsSync(record.path)
+                  ? 'online'
+                  : 'offline'
+        const status = loose ? 'online' : storedStatus
+        const meta =
+            record.type === 'normal' || record.type === 'link'
+                ? readAlbumMeta(database, record.album_id)
+                : null
+        const cover = stats.cover
         return {
-            id: row.id,
-            name: row.name,
-            assetCount: row.asset_count,
-            imageCount: row.image_count,
-            videoCount: row.video_count,
-            coverAssetId: row.cover_asset_id,
-            coverSeq: row.cover_seq,
-            coverUrl:
-                row.cover_seq === null
-                    ? null
-                    : buildMediaUrl(mediaSecret, row.id, row.cover_seq, 'thumb'),
-            coverUrls:
-                row.cover_seq === null ? null : buildThumbUrls(mediaSecret, row.id, row.cover_seq),
-            updatedAt: fromUnixSeconds(row.updated_at),
-            // 命中 0.1.0 旧布局：强制离线并带上原因，提示先用 0.2.0 升级；磁盘零改动。
-            status:
-                statusReason === 'legacy-layout'
-                    ? 'offline'
-                    : linkedStatusOf(row.id, row.kind, row.root_path, row.status),
-            ...(statusReason === undefined ? {} : { statusReason }),
-            pixivMode: row.pixiv_mode === 1,
-            kind: row.kind === 'linked' ? ('linked' as const) : ('owned' as const),
-            rootPath: row.root_path,
+            id: record.album_id,
+            name: record.name,
+            assetCount: stats.assetCount,
+            imageCount: stats.imageCount,
+            videoCount: stats.videoCount,
+            coverAssetId: cover ? assetIdOf(cover.album_id, cover.file_id) : null,
+            coverSeq: cover?.file_id ?? null,
+            coverUrl: cover
+                ? buildMediaUrl(mediaSecret, cover.album_id, cover.file_id, 'thumb')
+                : null,
+            coverUrls: cover ? buildThumbUrls(mediaSecret, cover.album_id, cover.file_id) : null,
+            updatedAt: fromUnixSeconds(record.updated_at),
+            status,
+            pixivMode: meta?.pixivMode === true,
+            kind,
+            rootPath: loose ? looseRootPath : record.path,
         }
     }
 
-    /** 本轮扫描中源目录树读不到内容的关联相册；只存在于内存，下次成功扫描即清除。 */
-    const unreadableLinkedAlbums = new Set<string>()
-
-    /**
-     * 关联相册在线状态的短缓存。
-     *
-     * 源目录可能位于机械硬盘、移动硬盘或网络盘，一次 stat 在冷启动时能到数百毫秒；
-     * 相册列表每行都会问一次状态，没有缓存时翻页与首页会被反复拖慢。
-     */
+    const unreadableLinkedAlbums = new Set<number>()
     const linkedStatusCache = new Map<string, { at: number; status: AlbumStatusValue }>()
     const linkedStatusTtlMs = 30_000
 
     /**
      * 关联相册按源目录是否仍存在决定在线状态。
      *
-     * 文件被移走或删除时相册自动转为离线（数据仍留在本地库，目录恢复后自动回到在线），
-     * 挂载点还在但内容读不到的相册报错而不是离线，提示用户去检查网络盘，
-     * 相册包保持引擎记录的原始状态。
-     *
      * @param albumId 相册 ID
-     * @param kind 相册形态
+     * @param kind 相册形态（owned/linked）
      * @param rootPath 相册根目录
-     * @param stored 引擎记录的状态
+     * @param stored 存储状态
      * @returns 生效状态
      */
     function linkedStatusOf(
-        albumId: string,
+        albumId: number,
         kind: string,
         rootPath: string,
         stored: string,
@@ -304,14 +295,13 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
         if (kind !== 'linked') {
             return toAlbumStatus(stored)
         }
-        // 散装媒体没有源目录：记录各自带绝对路径，不存在整册离线。
-        if (isLooseAlbum(kind, rootPath)) {
+        if (isLooseAlbum('link', rootPath)) {
             return 'online'
         }
         if (unreadableLinkedAlbums.has(albumId)) {
             return 'error'
         }
-        const key = `${albumId}:${rootPath}`
+        const key = `${String(albumId)}:${rootPath}`
         const now = Date.now()
         const cached = linkedStatusCache.get(key)
         if (cached && now - cached.at < linkedStatusTtlMs) {
@@ -336,16 +326,11 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
         return status
     }
 
-    /** 全局库首次读取时的失效关联清理是否已执行。 */
     let linkedSweepDone = false
-    /** 引擎是否已关闭：延迟扫描在关闭后必须直接退出。 */
     let disposed = false
 
     /**
      * 清理所有关联相册中已消失文件的记录。
-     *
-     * 只在每个引擎进程第一次读取全局图库时执行一次：用户删掉/移走文件后，
-     * 全局库里那几条记录会在下一次进入图库时自动消失，无需手动刷新相册。
      *
      * @returns 无
      */
@@ -354,57 +339,53 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
             return
         }
         linkedSweepDone = true
-        const rows = database
-            .prepare("SELECT id, root_path FROM albums WHERE kind = 'linked'")
-            .all() as { id: string; root_path: string }[]
+        const rows = listAlbumRecords(database).filter((row) => row.type === 'link')
         for (const row of rows) {
             if (disposed) {
                 return
             }
-            // 散装媒体逐条校验绝对路径：文件不在了、或已被别的相册收录，就解绑。
-            if (isLooseAlbum('linked', row.root_path)) {
+            if (isLooseAlbum(row.type, row.path)) {
                 try {
-                    const removed = unbindLooseAssets(database, row.id).removed
+                    const removed = unbindLooseAssets(database, row.album_id).removed
                     if (removed > 0) {
                         logger.info('Loose media unlinked stale records', {
-                            albumId: row.id,
+                            albumId: row.album_id,
                             removed,
                         })
                     }
                 } catch (error) {
                     logger.warn('Loose media cleanup failed', {
-                        albumId: row.id,
+                        albumId: row.album_id,
                         error: error instanceof Error ? error.message : String(error),
                     })
                 }
                 continue
             }
-            if (!existsSync(row.root_path)) {
+            if (!existsSync(row.path)) {
                 continue
             }
             try {
-                const result = await unlinkMissingAssetsAsync(database, row.id, row.root_path)
+                const result = await unlinkMissingAssetsAsync(database, row.album_id, row.path)
                 if (result.skipped) {
-                    // 读不到内容或待删比例过大：保留记录，只把相册标成异常，等用户确认。
-                    unreadableLinkedAlbums.add(row.id)
-                    logger.warn('Skipped linked-album cleanup this round', { albumId: row.id })
+                    unreadableLinkedAlbums.add(row.album_id)
+                    logger.warn('Skipped linked-album cleanup this round', {
+                        albumId: row.album_id,
+                    })
                     continue
                 }
-                unreadableLinkedAlbums.delete(row.id)
-                // 清理出失效文件后通知内置模块（如 Pixiv）回收孤儿行；无删除时不打扰。
+                unreadableLinkedAlbums.delete(row.album_id)
                 if (result.removed > 0) {
-                    onAlbumUnlinked?.(row.id)
+                    onAlbumUnlinked?.(row.album_id)
                 }
             } catch (error) {
                 logger.warn('Linked-album cleanup failed', {
-                    albumId: row.id,
+                    albumId: row.album_id,
                     error: error instanceof Error ? error.message : String(error),
                 })
             }
         }
     }
 
-    /** 关联相册状态扫描节流：避免每次翻页对网络盘做多次 stat。 */
     let lastLinkedSweepAt = 0
     const linkedSweepIntervalMs = 30_000
 
@@ -419,8 +400,6 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
             return
         }
         lastLinkedSweepAt = now
-        // 让当前请求先返回：首轮扫描要访问可能很慢的磁盘（机械盘/网络盘），
-        // 不能把它算进图库首屏的响应时间。
         await new Promise((resolve) => {
             setTimeout(resolve, 0)
         })
@@ -430,7 +409,6 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
         try {
             await sweepLinkedAlbums()
         } catch (error) {
-            // 后台扫描失败只记日志：它不承载用户请求，不应变成未处理的拒绝。
             logger.warn('Linked-album sweep failed', {
                 error: error instanceof Error ? error.message : String(error),
             })

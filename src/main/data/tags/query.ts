@@ -1,7 +1,6 @@
 import type { AppDatabase } from '../database'
-import { toUnixSeconds } from '../util/time'
 import { findTagIdsByPinyin, hasAsciiLetters } from './pinyin'
-import { toTagRow, type RawTagRow, type TagRow } from './tags'
+import { listGlobalTags, listTags, type TagRow } from './tags'
 
 /** 标签排序方式。 */
 type TagSort = 'count' | 'name' | 'recent'
@@ -12,7 +11,7 @@ export interface TagQuery {
     readonly sort?: TagSort
     readonly limit?: number
     readonly cursor?: string | null
-    readonly albumId?: string | null
+    readonly albumId?: number | null
 }
 
 /** 标签分页结果。 */
@@ -25,16 +24,13 @@ export interface TagPage {
 const DEFAULT_LIMIT = 60
 const MAX_LIMIT = 512
 
-function orderColumns(sort: TagSort): { primary: string; secondary: string; direction: string } {
-    if (sort === 'name') {
-        return { primary: 'g.name_key', secondary: 'g.id', direction: 'ASC' }
-    }
-    if (sort === 'recent') {
-        return { primary: 'g.updated_at', secondary: 'g.name_key', direction: 'DESC' }
-    }
-    return { primary: 'asset_count', secondary: 'g.name_key', direction: 'DESC' }
-}
-
+/**
+ * 编码标签游标。
+ *
+ * @param row 当前行
+ * @param sort 排序方式
+ * @returns 游标字符串
+ */
 function encodeCursor(row: TagRow, sort: TagSort): string {
     const payload =
         sort === 'name'
@@ -45,6 +41,13 @@ function encodeCursor(row: TagRow, sort: TagSort): string {
     return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
 }
 
+/**
+ * 解码标签游标。
+ *
+ * @param cursor 游标字符串
+ * @param sort 排序方式
+ * @returns 游标字段；非法返回 null
+ */
 function decodeCursor(cursor: string, sort: TagSort): (string | number)[] | null {
     try {
         const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown
@@ -63,7 +66,41 @@ function decodeCursor(cursor: string, sort: TagSort): (string | number)[] | null
 }
 
 /**
- * 分页查询标签：搜索、排序与游标都在 SQL 里完成。
+ * 判断标签是否排在游标之后。
+ *
+ * @param row 候选行
+ * @param decoded 游标字段
+ * @param sort 排序方式
+ * @returns 应包含在下一页时为 true
+ */
+function afterCursor(row: TagRow, decoded: (string | number)[], sort: TagSort): boolean {
+    if (sort === 'name') {
+        const nameKey = String(decoded[0])
+        const id = String(decoded[1])
+        return row.nameKey > nameKey || (row.nameKey === nameKey && row.id > id)
+    }
+    if (sort === 'recent') {
+        const updatedAt = Number(decoded[0])
+        const nameKey = String(decoded[1])
+        const id = String(decoded[2])
+        return (
+            row.updatedAt < updatedAt ||
+            (row.updatedAt === updatedAt &&
+                (row.nameKey > nameKey || (row.nameKey === nameKey && row.id > id)))
+        )
+    }
+    const count = Number(decoded[0])
+    const nameKey = String(decoded[1])
+    const id = String(decoded[2])
+    return (
+        row.assetCount < count ||
+        (row.assetCount === count &&
+            (row.nameKey > nameKey || (row.nameKey === nameKey && row.id > id)))
+    )
+}
+
+/**
+ * 分页查询标签（实时读取相册标签后归并排序）。
  *
  * @param database 应用数据库
  * @param query 查询条件
@@ -73,100 +110,52 @@ function decodeCursor(cursor: string, sort: TagSort): (string | number)[] | null
 export function queryTags(database: AppDatabase, query: TagQuery = {}): TagPage {
     const sort: TagSort = query.sort ?? 'count'
     const limit = Math.min(MAX_LIMIT, Math.max(1, query.limit ?? DEFAULT_LIMIT))
-    const keyword = (query.search ?? '').trim()
+    const keyword = (query.search ?? '').trim().toLowerCase()
     const albumId = query.albumId ?? null
-    const order = orderColumns(sort)
-
-    const conditions: string[] = []
-    const params: (string | number)[] = []
-    const albumParams: (string | number)[] = []
-    if (albumId !== null) {
-        conditions.push('c.album_id = ?')
-        albumParams.push(albumId)
-    }
+    let tags = albumId === null ? listGlobalTags(database) : listTags(database, albumId)
     if (keyword.length > 0) {
-        const escaped = keyword.replace(/[\\%_]/g, (ch) => '\\' + ch)
-        const like = '%' + escaped + '%'
-        if (hasAsciiLetters(keyword)) {
-            // 拼音/首字母命中与原名 LIKE 取并集：输入 yuanshen 也能找到「原神」。
-            const ids = findTagIdsByPinyin(database, keyword)
-            if (ids.length > 0) {
-                const placeholders = ids.map(() => '?').join(', ')
-                conditions.push(
-                    `(g.name LIKE ? ESCAPE '\\' OR g.display_name LIKE ? ESCAPE '\\' OR g.id IN (${placeholders}))`,
-                )
-                params.push(like, like, ...ids)
-            } else {
-                conditions.push("(g.name LIKE ? ESCAPE '\\' OR g.display_name LIKE ? ESCAPE '\\')")
-                params.push(like, like)
-            }
-        } else {
-            conditions.push("(g.name LIKE ? ESCAPE '\\' OR g.display_name LIKE ? ESCAPE '\\')")
-            params.push(like, like)
-        }
+        const pinyinIds = hasAsciiLetters(keyword)
+            ? new Set(findTagIdsByPinyin(database, keyword))
+            : new Set<string>()
+        tags = tags.filter(
+            (tag) =>
+                tag.name.toLowerCase().includes(keyword) ||
+                tag.displayName.toLowerCase().includes(keyword) ||
+                pinyinIds.has(tag.id),
+        )
     }
-    const cursor = query.cursor ?? null
-    const baseConditions = [...conditions]
-    const baseParams = [...params]
-    if (cursor !== null && cursor.length > 0) {
-        const decoded = decodeCursor(cursor, sort)
+    tags.sort((left, right) => {
+        if (sort === 'name') {
+            return left.nameKey.localeCompare(right.nameKey) || left.id.localeCompare(right.id)
+        }
+        if (sort === 'recent') {
+            return (
+                right.updatedAt - left.updatedAt ||
+                left.nameKey.localeCompare(right.nameKey) ||
+                left.id.localeCompare(right.id)
+            )
+        }
+        return (
+            right.assetCount - left.assetCount ||
+            left.nameKey.localeCompare(right.nameKey) ||
+            left.id.localeCompare(right.id)
+        )
+    })
+    const total = tags.length
+    let decoded: (string | number)[] | null = null
+    if (query.cursor !== null && query.cursor !== undefined && query.cursor.length > 0) {
+        decoded = decodeCursor(query.cursor, sort)
         if (!decoded) {
             throw new RangeError('标签游标格式不正确')
         }
-        if (sort === 'name') {
-            conditions.push('(g.name_key > ? OR (g.name_key = ? AND g.id > ?))')
-            params.push(String(decoded[0]), String(decoded[0]), String(decoded[1]))
-        } else if (sort === 'recent') {
-            conditions.push(
-                '(g.updated_at < ? OR (g.updated_at = ? AND (g.name_key > ? OR (g.name_key = ? AND g.id > ?))))',
-            )
-            params.push(
-                toUnixSeconds(Number(decoded[0])),
-                toUnixSeconds(Number(decoded[0])),
-                String(decoded[1]),
-                String(decoded[1]),
-                String(decoded[2]),
-            )
-        } else {
-            conditions.push(
-                '(COALESCE(c.assets, 0) < ? OR (COALESCE(c.assets, 0) = ? AND (g.name_key > ? OR (g.name_key = ? AND g.id > ?))))',
-            )
-            params.push(
-                Number(decoded[0]),
-                Number(decoded[0]),
-                String(decoded[1]),
-                String(decoded[1]),
-                String(decoded[2]),
-            )
-        }
+        const cursorValues = decoded
+        tags = tags.filter((tag) => afterCursor(tag, cursorValues, sort))
     }
-    const where = conditions.length > 0 ? 'WHERE ' + conditions.join(' AND ') : ''
-    const from =
-        albumId === null
-            ? 'global_tags AS g LEFT JOIN tag_counts AS c ON c.tag_id = g.id'
-            : 'tag_album_counts AS c JOIN global_tags AS g ON g.id = c.tag_id'
-    const select = 'SELECT g.*, COALESCE(c.assets, 0) AS asset_count FROM ' + from
-    const countWhere = baseConditions.length > 0 ? 'WHERE ' + baseConditions.join(' AND ') : ''
-    const countRow = database
-        .prepare('SELECT COUNT(*) AS count FROM ' + from + ' ' + countWhere)
-        .get(...albumParams, ...baseParams) as { count: number } | undefined
-    const orderBy =
-        ' ORDER BY ' +
-        order.primary +
-        ' ' +
-        order.direction +
-        ', ' +
-        order.secondary +
-        ' ASC, g.id ASC'
-    const rows = database
-        .prepare(select + ' ' + where + orderBy + ' LIMIT ?')
-        .all(...albumParams, ...params, limit + 1) as unknown as RawTagRow[]
-    const page = rows.slice(0, limit).map(toTagRow)
-    // total 是满足当前筛选条件的标签总数（不受游标影响），列表分页仍由 LIMIT+1 判断是否还有下一页。
+    const page = tags.slice(0, limit)
     const last = page.at(-1)
     return {
         items: page,
-        total: countRow?.count ?? page.length,
-        nextCursor: rows.length > limit && last ? encodeCursor(last, sort) : null,
+        total,
+        nextCursor: tags.length > limit && last ? encodeCursor(last, sort) : null,
     }
 }

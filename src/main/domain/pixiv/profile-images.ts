@@ -113,17 +113,18 @@ export async function refreshMissingPixivTagCovers(options: {
 }): Promise<number> {
     const rows = options.database
         .prepare(
-            `SELECT tag.value AS tag, COUNT(*) AS works
-             FROM pixiv_illusts AS w, json_each(w.tags_json) AS tag
-             WHERE tag.value <> ''
+            `SELECT t.tag AS tag, COUNT(DISTINCT it.illust_id) AS works
+             FROM main.pixiv_illust_tags AS it
+             JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
+             WHERE t.tag <> ''
                AND NOT EXISTS (
-                   SELECT 1 FROM pixiv_tags AS profile
-                   WHERE profile.tag = tag.value
+                   SELECT 1 FROM main.pixiv_tags AS profile
+                   WHERE profile.tag = t.tag
                      AND profile.cover_source = 'pixpedia'
                      AND profile.cover_fetched_at > 0
                )
-             GROUP BY tag.value
-             ORDER BY works DESC, tag.value ASC
+             GROUP BY t.tag
+             ORDER BY works DESC, t.tag ASC
              LIMIT ?`,
         )
         .all(MAX_TAG_PROFILES) as unknown as { tag: string; works: number }[]

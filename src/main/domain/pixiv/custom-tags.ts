@@ -1,6 +1,8 @@
 import type { AppDatabase } from '../../data/database'
-import { toUnixSeconds } from '../../data/util/time'
 import { attachTag, createOrGetTag, detachTag, normalizeTagKey } from '../../data/tags'
+import { openAlbumStore } from '../../data/album/album-store'
+import { listAlbumRecords, looseAlbumPath } from '../../data/album/registry'
+import { localPagesOf } from './local-match'
 
 /** 一条作品标签：上游详情带来的，或用户手工添加的。 */
 export interface PixivWorkTag {
@@ -31,32 +33,18 @@ interface CustomTagRow {
  * @throws {Error} 数据库查询失败时抛出
  */
 function readUpstreamTags(database: AppDatabase, illustId: string): PixivWorkTag[] {
-    const row = database
-        .prepare('SELECT tags_json, translated_tags_json FROM pixiv_illusts WHERE id = ?')
-        .get(illustId) as
-        { tags_json: string | null; translated_tags_json: string | null } | undefined
-    if (!row) {
-        return []
-    }
-    /** 解析 JSON 字符串数组；损坏时按空处理，避免一条坏数据拖垮标签面板。 */
-    const parse = (raw: string | null): string[] => {
-        if (raw === null) {
-            return []
-        }
-        try {
-            const parsed = JSON.parse(raw) as unknown
-            return Array.isArray(parsed)
-                ? parsed.filter((item): item is string => typeof item === 'string')
-                : []
-        } catch {
-            return []
-        }
-    }
-    const names = parse(row.tags_json)
-    const translated = parse(row.translated_tags_json)
-    return names.map((name, index) => ({
-        name,
-        translatedName: translated[index] ?? '',
+    const rows = database
+        .prepare(
+            `SELECT t.tag AS tag, t.translated_name AS translated_name
+             FROM main.pixiv_illust_tags AS it
+             JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
+             WHERE it.illust_id = ?
+             ORDER BY it.position ASC`,
+        )
+        .all(illustId) as { tag: string; translated_name: string | null }[]
+    return rows.map((row) => ({
+        name: row.tag,
+        translatedName: row.translated_name ?? '',
         source: 'upstream' as const,
     }))
 }
@@ -70,12 +58,29 @@ function readUpstreamTags(database: AppDatabase, illustId: string): PixivWorkTag
  * @throws {Error} 数据库查询失败时抛出
  */
 function readCustomTags(database: AppDatabase, illustId: string): CustomTagRow[] {
-    return database
-        .prepare(
-            `SELECT tag_key, display_name FROM pixiv_custom_tags
-             WHERE illust_id = ? ORDER BY created_at ASC, tag_key ASC`,
-        )
-        .all(illustId) as unknown as CustomTagRow[]
+    const row = database
+        .prepare('SELECT value FROM app.kv WHERE key = ?')
+        .get(`pixiv_custom_tags:${illustId}`) as { value: string | null } | undefined
+    if (!row?.value) {
+        return []
+    }
+    try {
+        const parsed = JSON.parse(row.value) as unknown
+        if (!Array.isArray(parsed)) {
+            return []
+        }
+        return parsed
+            .filter(
+                (item): item is CustomTagRow =>
+                    typeof item === 'object' &&
+                    item !== null &&
+                    typeof (item as CustomTagRow).tag_key === 'string' &&
+                    typeof (item as CustomTagRow).display_name === 'string',
+            )
+            .map((item) => ({ tag_key: item.tag_key, display_name: item.display_name }))
+    } catch {
+        return []
+    }
 }
 
 /**
@@ -134,17 +139,11 @@ export function setPixivWorkTags(
         seen.add(tagKey)
         rows.push({ tag_key: tagKey, display_name: name })
     }
-    const insert = database.prepare(
-        `INSERT INTO pixiv_custom_tags (illust_id, tag_key, display_name, created_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(illust_id, tag_key) DO UPDATE SET display_name = excluded.display_name`,
-    )
     const previous = readCustomTags(database, illustId)
     database.transaction(() => {
-        database.prepare('DELETE FROM pixiv_custom_tags WHERE illust_id = ?').run(illustId)
-        for (const row of rows) {
-            insert.run(illustId, row.tag_key, row.display_name, toUnixSeconds(now))
-        }
+        database
+            .prepare('INSERT OR REPLACE INTO app.kv (key, value) VALUES (?, ?)')
+            .run(`pixiv_custom_tags:${illustId}`, JSON.stringify(rows))
     })
     mirrorToGlobalTags(database, illustId, previous, rows, now)
     return listPixivWorkTags(database, illustId)
@@ -170,35 +169,40 @@ function mirrorToGlobalTags(
     rows: readonly CustomTagRow[],
     now: number,
 ): void {
-    const links = database
-        .prepare('SELECT album_id, asset_seq FROM pixiv_links WHERE illust_id = ?')
-        .all(illustId) as { album_id: string; asset_seq: number }[]
+    // 本地命中改为按文件名解析的索引，不再有相册级链接表。
+    const links = [...localPagesOf(database, illustId).values()].map((match) => ({
+        album_id: match.albumId,
+        asset_seq: match.seq,
+    }))
     if (links.length === 0) {
-        // 没有本地资产也要让标签定义存在，标签页里才看得到它。
-        for (const row of rows) {
-            createOrGetTag(database, { name: row.display_name, origin: 'local', now })
+        const owner = listAlbumRecords(database).find((album) => album.path === looseAlbumPath)
+        if (owner) {
+            for (const row of rows) {
+                createOrGetTag(database, {
+                    albumId: owner.album_id,
+                    name: row.display_name,
+                    origin: 'local',
+                    now,
+                })
+            }
         }
         return
     }
     for (const link of links) {
-        const current = new Set(
-            (
-                database
-                    .prepare('SELECT tag_id FROM asset_tags WHERE album_id = ? AND asset_seq = ?')
-                    .all(link.album_id, link.asset_seq) as { tag_id: string }[]
-            ).map((item) => item.tag_id),
-        )
+        const albumId = Number(link.album_id)
+        const store = openAlbumStore(database, albumId)
+        const current = new Set(store.listFileTagIds(link.asset_seq))
         const wanted = new Set<string>()
         for (const row of rows) {
             const tag = createOrGetTag(database, {
-                albumId: link.album_id,
+                albumId,
                 name: row.display_name,
                 origin: 'local',
                 now,
             })
             wanted.add(tag.id)
-            if (!current.has(tag.id)) {
-                attachTag(database, link.album_id, link.asset_seq, tag.id, now)
+            if (!current.has(Number(tag.id.split(':')[1]))) {
+                attachTag(database, albumId, link.asset_seq, tag.id)
             }
         }
         // 只解绑「本次被移除的自定义标签」：上游标签与 AI 标签不在这里动。
@@ -206,11 +210,14 @@ function mirrorToGlobalTags(
             if (rows.some((row) => row.tag_key === old.tag_key)) {
                 continue
             }
-            const row = database
-                .prepare('SELECT id FROM global_tags WHERE name_key = ?')
-                .get(old.tag_key) as { id: string } | undefined
-            if (row && current.has(row.id)) {
-                detachTag(database, link.album_id, link.asset_seq, row.id)
+            const row = store.findTagByNameKey(old.tag_key)
+            if (row && current.has(row.tag_id)) {
+                detachTag(
+                    database,
+                    albumId,
+                    link.asset_seq,
+                    `${String(albumId)}:${String(row.tag_id)}`,
+                )
             }
         }
     }

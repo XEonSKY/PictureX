@@ -14,7 +14,7 @@ export interface LocalViewerCapabilitiesOptions {
     /** 动图播放器（支持状态）。 */
     readonly playerEl: Ref<{ readonly supported?: boolean } | null>
     /** 当前媒体关联到的资产身份。 */
-    readonly linkedAsset: ComputedRef<{ readonly albumId: string; readonly seq: number } | null>
+    readonly linkedAsset: ComputedRef<{ readonly albumId: number; readonly seq: number } | null>
     /** 是否独立查看器窗口。 */
     readonly standalone: Ref<boolean>
 }

@@ -1,5 +1,4 @@
-import type { AppDatabase } from '../../database'
-import { thumbsPrepare } from '../../database/thumbs'
+import { openThumbsCacheDatabase } from '../../database/thumbs'
 import type { ThumbSize } from './paths'
 import { ensureThumbPackIndex } from './integrity'
 import { isRecentThumbMiss, rememberThumbMiss, thumbMissKey } from './negative-cache'
@@ -20,7 +19,7 @@ export interface ProtocolThumbMeta {
 
 /** 协议读取缩略图的结果。 */
 export interface ProtocolThumbResult {
-    /** JPEG 字节 */
+    /** WebP 字节 */
     readonly data: Buffer
     /** pack 物理版本，供读取方缓存失效 */
     readonly revision: string
@@ -50,24 +49,61 @@ function thumbFallbackOrder(
 /**
  * 读取单个档位的索引行。
  *
- * @param database 应用数据库
  * @param albumId 相册 ID
  * @param assetSeq 资产序号
  * @param size 尺寸档位
  * @returns 索引行；未就绪时为 null
  */
 function readThumbRow(
-    database: AppDatabase,
-    albumId: string,
+    cacheRoot: string,
+    albumId: number,
     assetSeq: number,
     size: ThumbSize,
 ): { offset: number; length: number; crc32: number } | null {
-    const row = thumbsPrepare(
-        database,
-        `SELECT offset, length, crc32 FROM thumb_index
-         WHERE album_id = ? AND asset_seq = ? AND size = ? AND state = 'ready'`,
-    ).get(albumId, assetSeq, size) as { offset: number; length: number; crc32: number } | undefined
+    const row = openThumbsCacheDatabase(cacheRoot)
+        .prepare(
+            `SELECT offset, length, crc32 FROM thumbs
+             WHERE album_id = ? AND asset_seq = ? AND size = ? AND state = 'ready'`,
+        )
+        .get(albumId, assetSeq, size) as
+        { offset: number; length: number; crc32: number } | undefined
     return row ?? null
+}
+
+/** 条目级稳定缓存版本：内容 crc 与长度不变时，即使 pack 被压缩重写版本也不变。 */
+function entryRevision(row: { crc32: number; length: number }): string {
+    return `${Number(row.crc32).toString(16)}-${String(row.length)}`
+}
+
+/** 读取命中时节流更新 last_access：同一热条目每小时最多写一次。 */
+const thumbAccessTouchIntervalMs = 60 * 60 * 1000
+
+/**
+ * 记录一次缩略图访问，供 LRU 清理排序使用。
+ *
+ * @param cacheRoot 缓存目录
+ * @param albumId 相册 ID
+ * @param assetSeq 资产序号
+ * @param size 档位
+ * @returns 无
+ */
+function touchThumbAccess(
+    cacheRoot: string,
+    albumId: number,
+    assetSeq: number,
+    size: ThumbSize,
+): void {
+    try {
+        const now = Date.now()
+        openThumbsCacheDatabase(cacheRoot)
+            .prepare(
+                `UPDATE thumbs SET last_access = ?
+                 WHERE album_id = ? AND asset_seq = ? AND size = ? AND state = 'ready' AND last_access < ?`,
+            )
+            .run(now, albumId, assetSeq, size, now - thumbAccessTouchIntervalMs)
+    } catch {
+        // 访问统计失败不影响缩略图读取。
+    }
 }
 
 /**
@@ -75,7 +111,6 @@ function readThumbRow(
  *
  * pack 文件缺失时跳过该档位；全部档位缺失返回 null。
  *
- * @param database 应用数据库
  * @param cacheRoot 缓存目录
  * @param albumId 相册 ID
  * @param assetSeq 资产序号
@@ -83,9 +118,8 @@ function readThumbRow(
  * @returns 命中档位与版本；全部缺失时为 null
  */
 export async function resolveThumbForProtocol(
-    database: AppDatabase,
     cacheRoot: string,
-    albumId: string,
+    albumId: number,
     assetSeq: number,
     requested: ThumbSize,
 ): Promise<ProtocolThumbMeta | null> {
@@ -98,14 +132,15 @@ export async function resolveThumbForProtocol(
     const candidates: readonly ThumbSize[] = [requested, ...thumbFallbackOrder(requested)]
     for (const [index, size] of candidates.entries()) {
         // pack 缺失/损坏时 ensureThumbPackIndex 会把失效索引打回 pending，下一次预热即可重建。
-        const health = ensureThumbPackIndex(database, cacheRoot, size)
+        const health = ensureThumbPackIndex(cacheRoot, size)
         if (!health.usable) {
             continue
         }
-        if (!readThumbRow(database, albumId, assetSeq, size)) {
+        const row = readThumbRow(cacheRoot, albumId, assetSeq, size)
+        if (!row) {
             continue
         }
-        return { size, revision: health.revision, fallback: index > 0 }
+        return { size, revision: entryRevision(row), fallback: index > 0 }
     }
     rememberThumbMiss(missKey, now)
     return null
@@ -116,7 +151,6 @@ export async function resolveThumbForProtocol(
  *
  * pack 缺失、索引越界或 CRC 校验失败时返回 null，不向调用方抛错。
  *
- * @param database 应用数据库
  * @param cacheRoot 缓存目录
  * @param albumId 相册 ID
  * @param assetSeq 资产序号
@@ -124,36 +158,69 @@ export async function resolveThumbForProtocol(
  * @returns 缩略图与版本；不可读时为 null
  */
 export async function readThumbAt(
-    database: AppDatabase,
     cacheRoot: string,
-    albumId: string,
+    albumId: number,
     assetSeq: number,
     size: ThumbSize,
 ): Promise<{ data: Buffer; revision: string } | null> {
-    const health = ensureThumbPackIndex(database, cacheRoot, size)
+    const health = ensureThumbPackIndex(cacheRoot, size)
     if (!health.usable) {
         return null
     }
-    const row = readThumbRow(database, albumId, assetSeq, size)
+    const row = readThumbRow(cacheRoot, albumId, assetSeq, size)
     if (!row) {
         return null
     }
     try {
-        return { data: await readThumb(health.path, row), revision: health.revision }
+        const data = await readThumb(health.path, row)
+        touchThumbAccess(cacheRoot, albumId, assetSeq, size)
+        return { data, revision: entryRevision(row) }
     } catch {
         return null
     }
 }
 
-/** 读取缩略图字节；pack 缺失或损坏时把索引打回待生成，异常一律收敛为 null。 */
-export async function getThumbSafely(
-    database: AppDatabase,
+/**
+ * 读取比目标档位更大的最近可用缩略图字节，供降采样复用，避免重新解码原图。
+ *
+ * 候选包含 256 档：64 档缺失时可从已缓存的 256 档缩小恢复，不再回退原图。
+ *
+ * @param cacheRoot 缓存目录
+ * @param albumId 相册 ID
+ * @param assetSeq 资产序号
+ * @param size 目标档位
+ * @returns 可用的大档缩略图字节；没有时为 null
+ */
+export async function readLargerThumbForScale(
     cacheRoot: string,
-    albumId: string,
+    albumId: number,
     assetSeq: number,
     size: ThumbSize,
 ): Promise<Buffer | null> {
-    const result = await readThumbAt(database, cacheRoot, albumId, assetSeq, size)
+    for (const tier of [256, 1024, 2048, 4096] as const) {
+        if (tier <= size) {
+            continue
+        }
+        const hit = await readThumbAt(cacheRoot, albumId, assetSeq, tier)
+        if (hit && hit.data.length > 0) {
+            return hit.data
+        }
+    }
+    return null
+}
+
+/** 读取缩略图字节；pack 缺失或损坏时把索引打回待生成，异常一律收敛为 null。 */
+/**
+ * 公开接口。
+ * @public
+ */
+export async function getThumbSafely(
+    cacheRoot: string,
+    albumId: number,
+    assetSeq: number,
+    size: ThumbSize,
+): Promise<Buffer | null> {
+    const result = await readThumbAt(cacheRoot, albumId, assetSeq, size)
     return result ? result.data : null
 }
 
@@ -162,7 +229,6 @@ export async function getThumbSafely(
  *
  * 所有档位都不可读时返回 null：调用方返回 404，交给渲染层占位，绝不回退原图。
  *
- * @param database 应用数据库
  * @param cacheRoot 缓存目录
  * @param albumId 相册 ID
  * @param assetSeq 资产序号
@@ -170,19 +236,35 @@ export async function getThumbSafely(
  * @returns 缩略图结果；全部档位缺失时为 null
  */
 export async function readThumbForProtocol(
-    database: AppDatabase,
     cacheRoot: string,
-    albumId: string,
+    albumId: number,
     assetSeq: number,
     requested: ThumbSize,
 ): Promise<ProtocolThumbResult | null> {
-    const meta = await resolveThumbForProtocol(database, cacheRoot, albumId, assetSeq, requested)
-    if (!meta) {
+    // 单个协议请求只解析一次候选档位并直接读字节；先 resolve 再 readThumbAt 会把
+    // pack 健康检查与索引行查询各做两遍，首屏上百张缩略图就是上百次多余查询。
+    const missKey = thumbMissKey(cacheRoot, albumId, assetSeq, requested)
+    const now = Date.now()
+    if (isRecentThumbMiss(missKey, now)) {
         return null
     }
-    const result = await readThumbAt(database, cacheRoot, albumId, assetSeq, meta.size)
-    if (!result) {
-        return null
+    const candidates: readonly ThumbSize[] = [requested, ...thumbFallbackOrder(requested)]
+    for (const [index, size] of candidates.entries()) {
+        const health = ensureThumbPackIndex(cacheRoot, size)
+        if (!health.usable) {
+            continue
+        }
+        const row = readThumbRow(cacheRoot, albumId, assetSeq, size)
+        if (!row) {
+            continue
+        }
+        try {
+            const data = await readThumb(health.path, row)
+            return { data, revision: entryRevision(row), fallback: index > 0 }
+        } catch {
+            return null
+        }
     }
-    return { data: result.data, revision: result.revision, fallback: meta.fallback }
+    rememberThumbMiss(missKey, now)
+    return null
 }

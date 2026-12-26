@@ -11,7 +11,7 @@ import TrashToolbar from '../TrashToolbar.vue'
 /** 组件属性。 */
 const props = defineProps<{
     /** 相册 id。 */
-    albumId: string
+    albumId: number
     /** 回收站素材列表。 */
     items: AssetSummary[]
     /** 是否还有下一页。 */

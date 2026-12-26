@@ -46,7 +46,7 @@ export function useViewerPinnedAsset(options: ViewerPinnedOptions) {
      * @param seq 资产序号
      * @returns 可用于查看器展示的资产摘要
      */
-    async function fetchPinnedSummary(albumId: string, seq: number): Promise<AssetSummary> {
+    async function fetchPinnedSummary(albumId: number, seq: number): Promise<AssetSummary> {
         const info = await getAssetInfo(albumId, seq)
         const thumb = await requestData<{ data: string | null }>(
             createRequest(getAssetThumbnailRoute, {

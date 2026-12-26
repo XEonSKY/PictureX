@@ -1,12 +1,12 @@
 import { access, copyFile, mkdir, rename, rm } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import type { AppDatabase } from '../database'
-import { allocateSequence, createAssetId, formatSeq } from '../id'
-import { syncAlbumAsset } from '../album/album-db'
+import { openAlbumStore } from '../album/album-store'
+import { allocateSequence, formatSeq } from '../id'
 import { probeImageSize } from './probe'
 import { toUnixSeconds } from '../util/time'
 
-/** 已确认存在的媒体根目录：同一进程内每个相册只 mkdir 一次，批次导入少掉上万次系统调用。 */
+/** 已确认存在的媒体根目录。 */
 const readyMediaRoots = new Set<string>()
 
 /**
@@ -28,14 +28,14 @@ export interface WriteAssetOptions {
     /** 应用数据库 */
     readonly database: AppDatabase
     /** 相册 ID */
-    readonly albumId: string
-    /** 相册数据目录；序号文件写在这里，不落媒体根 */
+    readonly albumId: number
+    /** 相册数据目录（`.px`）；序号状态写在这里 */
     readonly dataDir: string
     /** 媒体根绝对路径 */
     readonly mediaRoot: string
     /** 源文件绝对路径 */
     readonly sourcePath: string
-    /** 原始文件名（含扩展名），入库后用于展示与 Pixiv 识别；不含路径 */
+    /** 原始文件名（含扩展名） */
     readonly filename: string
     /** 扩展名，不含点 */
     readonly ext: string
@@ -47,55 +47,35 @@ export interface WriteAssetOptions {
     readonly size: number
     /** 文件 SHA-256 */
     readonly sha256: string
-    /** 创建来源设备 ID */
-    readonly originDevice: string
     /** 拍摄时间 */
     readonly takenAt?: number | null
     /** 已知最大序号，用于恢复时续接 */
     readonly maxAssetSeq?: number
-    /** 已预分配的序号；给值时不再单独申请序号 */
+    /** 已预分配的序号 */
     readonly seq?: number
-    /** 已完成复制的临时文件；给值时直接改名而不是再次复制 */
+    /** 已完成复制的临时文件 */
     readonly preparedPath?: string
-    /** 已知宽高；给值时跳过解码探测 */
+    /** 已知宽高 */
     readonly width?: number
     readonly height?: number
-    /** 当前时间，便于测试 */
+    /** 当前时间（毫秒） */
     readonly now?: number
-    /**
-     * 延后同步相册索引库。
-     *
-     * 批量导入时由调用方在整批写完后统一调用 `syncAlbumAssets`，
-     * 把每张一次索引库事务降为每批一次。
-     */
-    readonly deferSync?: boolean
-    /**
-     * 延后写入应用数据库资产行。
-     *
-     * 批量导入时调用方收集 `pendingRow`，在一批文件复制完成后用一个事务统一登记，
-     * 把每张一次自动提交降为每批一次。
-     */
+    /** 延后写入资产行（由调用方批量插入 pendingRow） */
     readonly deferInsert?: boolean
 }
 
-/** 待批量登记的应用数据库资产行。 */
+/** 待批量登记的资产行。 */
 export interface PreparedAssetRow {
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 8 位序号十六进制 */
     readonly seqHex: string
-    /** 来源设备 ID */
-    readonly originDevice: string
-    /** 全局资产 ID */
-    readonly globalId: string
     /** 相对媒体根的存储键 */
     readonly storageKey: string
     /** 原始文件名 */
     readonly filename: string
-    /** 扩展名 */
-    readonly ext: string
     /** MIME 类型 */
     readonly mime: string
     /** 媒体类型 */
@@ -108,11 +88,11 @@ export interface PreparedAssetRow {
     readonly height: number
     /** SHA-256 */
     readonly sha256: string
-    /** 拍摄时间 */
+    /** 拍摄时间（Unix 秒） */
     readonly takenAt: number | null
-    /** 入库时间 */
+    /** 入库时间（Unix 秒） */
     readonly addedAt: number
-    /** 目标绝对路径；批量登记失败时用于回滚文件 */
+    /** 目标绝对路径 */
     readonly targetPath: string
 }
 
@@ -122,8 +102,6 @@ export interface WrittenAsset {
     readonly seq: number
     /** 8 位序号十六进制 */
     readonly seqHex: string
-    /** 全局资产 ID */
-    readonly globalId: string
     /** 相对媒体根的存储键 */
     readonly storageKey: string
     /** 目标绝对路径 */
@@ -133,11 +111,7 @@ export interface WrittenAsset {
 }
 
 /**
- * 计算资产在相册文件夹根下的存储键。
- *
- * 媒体直接平铺在相册根（普通存放，`.px` 仅作增强数据目录），优先保留原始文件名；
- * 同名文件已存在时在扩展名前追加相册内序号（8 位十六进制），
- * 形成 `原名_序号.扩展名`，避免覆盖用户已有文件。
+ * 计算未占用的相对存储键（保留原始文件名，重名追加序号后缀）。
  *
  * @param options 相册根、数据库、相册 ID、原始文件名、序号与扩展名
  * @returns 未占用的相对存储键
@@ -145,22 +119,18 @@ export interface WrittenAsset {
 async function uniqueStorageKey(options: {
     readonly root: string
     readonly database: AppDatabase
-    readonly albumId: string
+    readonly albumId: number
     readonly filename: string
     readonly seqHex: string
     readonly ext: string
 }): Promise<string> {
-    // 媒体扁平存放：直接落在相册根下，保留原文件名。
     const fallback = `${options.seqHex}.${options.ext}`
     const name = options.filename.trim() === '' ? fallback : options.filename.trim()
     const extension = extname(name) || `.${options.ext}`
     const stem = name.slice(0, name.length - extension.length)
-    const taken = options.database.prepare(
-        'SELECT 1 AS hit FROM assets WHERE album_id = ? AND storage_key = ?',
-    )
-    // 磁盘存在性用异步 access：导入在持锁循环内，同步 stat 会阻塞整个引擎事件循环。
+    const store = openAlbumStore(options.database, options.albumId)
     const used = async (candidate: string): Promise<boolean> => {
-        if (taken.get(options.albumId, candidate) !== undefined) {
+        if (store.findFileByStorageKey(candidate) !== undefined) {
             return true
         }
         try {
@@ -183,10 +153,29 @@ async function uniqueStorageKey(options: {
 }
 
 /**
- * 把源文件写入相册媒体的新格式位置，并登记资产。
+ * 把待登记资产行写入相册库（批量导入事务内调用）。
  *
- * 文件先复制到临时文件，再原子重命名。磁盘上保留原始文件名，同名时追加序号后缀，
- * 入库的 `filename` 与实际文件名一致，供列表展示与 Pixiv 识别。
+ * @param database 应用数据库
+ * @param row 待登记资产行
+ * @returns 无
+ */
+export function insertPreparedAsset(database: AppDatabase, row: PreparedAssetRow): void {
+    openAlbumStore(database, row.albumId).insertFile({
+        file_id: row.seq,
+        storage_key: row.storageKey,
+        mime: row.mime,
+        kind: row.kind,
+        size: row.size,
+        added_at: row.addedAt,
+        width: row.width,
+        height: row.height,
+        sha256: row.sha256,
+        taken_at: row.takenAt,
+    })
+}
+
+/**
+ * 把源文件写入相册媒体位置并登记资产。
  *
  * @param options 写入参数
  * @returns 写入结果
@@ -216,11 +205,9 @@ export async function writeAsset(options: WriteAssetOptions): Promise<WrittenAss
     const temporary = `${targetPath}.tmp`
     try {
         if (options.preparedPath) {
-            // 并发阶段已经在相册数据目录写入临时副本；与媒体根同卷时直接原子改名。
             try {
                 await rename(options.preparedPath, targetPath)
             } catch (error) {
-                // 关联相册数据根与外部媒体根可能跨卷，rename 会抛 EXDEV：退回复制并清理临时副本。
                 if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {
                     throw error
                 }
@@ -234,7 +221,6 @@ export async function writeAsset(options: WriteAssetOptions): Promise<WrittenAss
         }
     } catch (error) {
         await rm(temporary, { force: true })
-        // 媒体根被外部删除（用户清理相册目录）时，下次写入重新 mkdir 而不是一直失败。
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
             readyMediaRoots.delete(options.mediaRoot)
         }
@@ -251,21 +237,16 @@ export async function writeAsset(options: WriteAssetOptions): Promise<WrittenAss
             height = basic?.height ?? 0
         }
     } catch (error) {
-        // 尺寸探测失败时已写目标文件不能残留，保持磁盘与数据库一致。
         await rm(targetPath, { force: true }).catch(() => undefined)
         throw error
     }
     const now = options.now ?? Date.now()
-    const globalId = createAssetId(options.originDevice, options.albumId, seq)
     const pendingRow: PreparedAssetRow = {
         albumId: options.albumId,
         seq,
         seqHex,
-        originDevice: options.originDevice,
-        globalId,
         storageKey,
         filename: options.filename,
-        ext: options.ext,
         mime: options.mime,
         kind: options.kind,
         size,
@@ -278,39 +259,11 @@ export async function writeAsset(options: WriteAssetOptions): Promise<WrittenAss
     }
     if (options.deferInsert !== true) {
         try {
-            options.database
-                .prepare(
-                    `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
-                    filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                )
-                .run(
-                    pendingRow.albumId,
-                    pendingRow.seq,
-                    pendingRow.seqHex,
-                    pendingRow.originDevice,
-                    pendingRow.globalId,
-                    pendingRow.storageKey,
-                    pendingRow.filename,
-                    pendingRow.ext,
-                    pendingRow.mime,
-                    pendingRow.kind,
-                    pendingRow.size,
-                    pendingRow.width,
-                    pendingRow.height,
-                    pendingRow.sha256,
-                    pendingRow.takenAt,
-                    pendingRow.addedAt,
-                )
+            insertPreparedAsset(options.database, pendingRow)
         } catch (error) {
-            // 登记失败时回滚已落盘的文件，避免数据目录里留下没有记录的死文件。
             await rm(targetPath, { force: true })
             throw error
         }
     }
-    if (options.deferSync !== true) {
-        syncAlbumAsset(options.database, options.albumId, seq)
-    }
-
-    return { seq, seqHex, globalId, storageKey, targetPath, pendingRow }
+    return { seq, seqHex, storageKey, targetPath, pendingRow }
 }

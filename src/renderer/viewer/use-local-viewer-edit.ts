@@ -14,7 +14,7 @@ export interface LocalViewerEditOptions {
     /** 是否视频。 */
     readonly isVideo: ComputedRef<boolean>
     /** 当前关联资产身份。 */
-    readonly linkedAsset: ComputedRef<{ readonly albumId: string; readonly seq: number } | null>
+    readonly linkedAsset: ComputedRef<{ readonly albumId: number; readonly seq: number } | null>
     /** 显示一次性提示。 */
     readonly showNotice: (text: string) => void
 }
@@ -133,7 +133,7 @@ export function useLocalViewerEdit(options: LocalViewerEditOptions) {
     }
 
     /** 把当前图片存入另一个相册；有编辑结果时存入编辑后的版本。 */
-    async function saveToAlbum(targetAlbumId: string, targetName: string): Promise<void> {
+    async function saveToAlbum(targetAlbumId: number, targetName: string): Promise<void> {
         const linked = options.linkedAsset.value
         if (!linked || savingEdit.value) {
             return

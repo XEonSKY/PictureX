@@ -30,7 +30,7 @@
 ## 数据放在哪里
 
 - 正式版：用户文档目录下的 `XEonSKY/PictureX` 文件夹，可以迁移到其它磁盘。
-- 旧版本使用 `XEonSKY/Picture` 或 `XEonSKY/Picture X`；升级后如果新目录还没有数据，应用会自动识别并原地接管旧目录，并把它记录为当前数据目录，不会搬移或删除旧数据。
+- 旧版本使用 `XEonSKY/Picture` 或 `XEonSKY/Picture X`；0.4.0 起不会读取或接管旧数据目录，也不会搬移或删除旧目录里的文件。
 - 开发版：项目目录下的 `.dev/data`。
 - 配置文件 `config.json` 固定放在系统的应用数据目录（Windows 为 `AppData/XEonSKY/PictureX`），不随数据目录迁移。
 - 照片本身始终在你自己选择的相册文件夹里。

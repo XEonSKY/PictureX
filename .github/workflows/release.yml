@@ -148,6 +148,9 @@ jobs:
         timeout-minutes: 15
         permissions:
             contents: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
         steps:
             - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
               with:
@@ -199,6 +202,17 @@ jobs:
                       - 切换版本前先保留照片备份和工作数据。升级后请重点核对相册、已有文件的原位置访问、Pixiv 同步和自动更新。
                   draft: false
                   prerelease: false
+
+            - name: Upload artifacts to draft prerelease
+              if: ${{ contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.') || contains(github.ref_name, '-rc.') }}
+              shell: pwsh
+              run: |
+                  $files = @(Get-ChildItem -Path artifacts -Recurse -File)
+                  if ($files.Count -eq 0) { throw '没有可上传的预发行产物' }
+                  foreach ($file in $files) {
+                      gh release upload $env:GITHUB_REF_NAME $file.FullName --clobber
+                      if ($LASTEXITCODE -ne 0) { throw "无法上传预发行产物: $($file.Name)" }
+                  }
 
             - name: Publish verified prerelease
               if: ${{ contains(github.ref_name, '-alpha.') || contains(github.ref_name, '-beta.') || contains(github.ref_name, '-rc.') }}

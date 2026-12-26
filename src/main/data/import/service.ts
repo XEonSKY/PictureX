@@ -18,14 +18,15 @@ import {
 } from '../locks'
 import type { TaskCenter } from '../jobs'
 import { mergeAssetTagIds, resolveTagIds } from '../tags'
+import { getGlobalTag } from '../tags/tags'
 import { deleteAssetsWithinLock } from '../media/trash'
 import { albumScratchDir } from '../album/layout'
+import { openAlbumStore } from '../album/album-store'
 import { hashFile } from './hash'
 import { probeIoProfile } from './io-profile'
 import { probeImageSize, probeTakenAt } from './probe'
 import { scanMediaFiles, type MediaFile } from './scanner'
-import { writeAsset, type PreparedAssetRow } from './writer'
-import { syncAlbumAssets } from '../album/album-db'
+import { insertPreparedAsset, writeAsset, type PreparedAssetRow } from './writer'
 import { toUnixSeconds } from '../util/time'
 
 /** 导入依赖。 */
@@ -37,7 +38,7 @@ export interface ImportDependencies {
     /** 媒体根绝对路径 */
     readonly mediaRoot: string
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 当前设备 ID */
     readonly deviceId: string
     /** 任务中心，用于进度与取消 */
@@ -160,14 +161,14 @@ function classifyImportSourceType(roots: readonly string[]): ImportSourceType {
 function ensureTaskRow(
     database: AppDatabase,
     taskId: string,
-    albumId: string,
+    albumId: number,
     sourceType: ImportSourceType,
     sourceRoot: string,
     now: number,
 ): void {
     database
         .prepare(
-            `INSERT OR IGNORE INTO import_tasks (id, album_id, source_type, source_root,
+            `INSERT OR IGNORE INTO import_tasks (task_id, album_id, source_type, source_root,
                 options_json, status, total, processed, imported, duplicated, failed, created_at)
              VALUES (?, ?, ?, ?, '{}', 'pending', 0, 0, 0, 0, 0, ?)`,
         )
@@ -225,7 +226,7 @@ function updateTaskRow(
         return
     }
     database
-        .prepare(`UPDATE import_tasks SET ${columns.join(', ')} WHERE id = ?`)
+        .prepare(`UPDATE import_tasks SET ${columns.join(', ')} WHERE task_id = ?`)
         .run(...params, taskId)
 }
 
@@ -241,11 +242,11 @@ function readAutoTagNames(database: AppDatabase, tagIds: readonly string[]): str
     if (unique.length === 0) {
         return []
     }
-    const placeholders = unique.map(() => '?').join(', ')
-    const rows = database
-        .prepare(`SELECT name FROM global_tags WHERE id IN (${placeholders}) ORDER BY name_key ASC`)
-        .all(...unique) as unknown as { name: string }[]
-    return rows.map((row) => row.name)
+    return unique
+        .map((id) => getGlobalTag(database, id))
+        .filter((tag): tag is NonNullable<typeof tag> => tag !== null)
+        .sort((left, right) => left.nameKey.localeCompare(right.nameKey))
+        .map((tag) => tag.name)
 }
 
 /**
@@ -276,20 +277,19 @@ function isCopyName(filename: string): boolean {
  */
 function uniqueFilename(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     filename: string,
     style: 'paren' | 'underscore' = 'paren',
     extraTaken: (name: string) => boolean = () => false,
+    existing: (name: string) => boolean = (name) =>
+        findActiveFileByName(database, albumId, name) !== null,
 ): string {
     const dot = filename.lastIndexOf('.')
     const base = dot > 0 ? filename.slice(0, dot) : filename
     const ext = dot > 0 ? filename.slice(dot) : ''
-    const exists = database.prepare(
-        `SELECT 1 FROM assets WHERE album_id = ? AND filename = ? AND deleted_at IS NULL LIMIT 1`,
-    )
     let candidate = filename
     let index = style === 'paren' ? 2 : 1
-    while (exists.get(albumId, candidate) !== undefined || extraTaken(candidate)) {
+    while (existing(candidate) || extraTaken(candidate)) {
         candidate =
             style === 'paren'
                 ? `${base} (${String(index)})${ext}`
@@ -299,48 +299,46 @@ function uniqueFilename(
     return candidate
 }
 
-/**
- * 读取相册内与给定文件名相同的未删除资产。
- *
- * @param database 应用数据库
- * @param albumId 相册 ID
- * @param filename 文件名
- * @returns 资产序号；不存在时返回 null
- */
-function findByFilename(
-    database: AppDatabase,
-    albumId: string,
-    filename: string,
-): { seq: number; filename: string } | null {
-    const row = database
-        .prepare(
-            `SELECT seq, filename FROM assets
-             WHERE album_id = ? AND filename = ? AND deleted_at IS NULL LIMIT 1`,
-        )
-        .get(albumId, filename) as { seq: number; filename: string } | undefined
-    return row ?? null
+/** 转义 LIKE 模式中的通配符，文件名里的 %、_ 按字面量匹配。 */
+function escapeLikePattern(value: string): string {
+    return value.replace(/[\\%_]/g, '\\$&')
 }
 
 /**
- * 判断相册中是否已存在相同 SHA-256 的资产。
+ * 按文件名（存储键的 basename）查找相册内第一个匹配的活动资产。
+ *
+ * 先用存储键后缀 LIKE 取候选，再在 JS 里按 basename 精确比较；
+ * 不再为一次重名检查把整册资产读成完整对象。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
- * @param sha256 文件摘要
- * @returns 已存在资产的序号与文件名，不存在返回 null
+ * @param filename 目标文件名
+ * @returns 命中的资产序号与文件名；没有时为 null
  */
-function findDuplicate(
+function findActiveFileByName(
     database: AppDatabase,
-    albumId: string,
-    sha256: string,
+    albumId: number,
+    filename: string,
 ): { seq: number; filename: string } | null {
-    const row = database
+    const rows = openAlbumStore(database, albumId)
         .prepare(
-            `SELECT seq, filename FROM assets
-             WHERE album_id = ? AND sha256 = ? AND deleted_at IS NULL LIMIT 1`,
+            `SELECT f.file_id AS file_id, f.storage_key AS storage_key
+             FROM album_files f
+             WHERE f.album_id = ? AND f.deleted_at IS NULL
+               AND f.storage_key LIKE ? ESCAPE '\\'
+             ORDER BY f.file_id ASC`,
         )
-        .get(albumId, sha256) as { seq: number; filename: string } | undefined
-    return row ?? null
+        .all(albumId, `%${escapeLikePattern(filename)}`) as {
+        file_id: number
+        storage_key: string
+    }[]
+    for (const row of rows) {
+        const name = basename(String(row.storage_key).replaceAll('\\', '/'))
+        if (name === filename) {
+            return { seq: Number(row.file_id), filename: name }
+        }
+    }
+    return null
 }
 
 /**
@@ -407,7 +405,7 @@ export async function runImport(
     dependencies: ImportDependencies,
     options: ImportRunOptions,
 ): Promise<ImportSummary> {
-    const { database, dataDir, mediaRoot, albumId, deviceId } = dependencies
+    const { database, dataDir, mediaRoot, albumId } = dependencies
     const nowFn = dependencies.now ?? Date.now
     const taskId = options.taskId ?? randomBytes(8).toString('hex')
     const startedAt = nowFn()
@@ -491,10 +489,7 @@ export async function runImport(
             Math.min(dependencies.ioConcurrency ?? profile.concurrency, Math.max(1, files.length)),
         )
 
-        const maxRow = database
-            .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM assets WHERE album_id = ?')
-            .get(albumId) as { max_seq: number }
-        let maxAssetSeq = maxRow.max_seq
+        let maxAssetSeq = openAlbumStore(database, albumId).nextFileId() - 1
 
         // 一次性预留整批序号：写入 sequence.json 的次数从「每张一次」降为「每批一次」。
         // 取消/失败留下的空洞是设计允许的；maxAssetSeq 保证恢复时不与已有资产冲突。
@@ -557,6 +552,86 @@ export async function runImport(
         >()
         /** 待提交文件名，避免批量窗口内的同名文件互相覆盖。 */
         const pendingByName = new Map<string, PendingWrite>()
+        /**
+         * 导入期间的活动资产索引：文件名 → 首个序号、哈希 → 首个序号。
+         *
+         * 任务开始时一次性建立，写入成功与覆盖删除时同步维护；查重与重名判断走 O(1) 查询，
+         * 不再为每个文件扫描整册资产。
+         */
+        const knownByName = new Map<string, { seq: number; filename: string }>()
+        const knownByHash = new Map<string, { seq: number; filename: string }>()
+        const knownBySeq = new Map<number, { filename: string; sha256: string | null }>()
+        {
+            const indexedRows = openAlbumStore(database, albumId)
+                .prepare(
+                    `SELECT f.file_id AS file_id, f.storage_key AS storage_key, e.sha256 AS sha256
+                     FROM album_files f
+                     LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id
+                     WHERE f.album_id = ? AND f.deleted_at IS NULL
+                     ORDER BY f.file_id ASC`,
+                )
+                .all(albumId) as { file_id: number; storage_key: string; sha256: string | null }[]
+            for (const row of indexedRows) {
+                const seq = Number(row.file_id)
+                const filename = basename(String(row.storage_key).replaceAll('\\', '/'))
+                const hash = row.sha256 === null || row.sha256 === '' ? null : String(row.sha256)
+                knownBySeq.set(seq, { filename, sha256: hash })
+                if (!knownByName.has(filename)) {
+                    knownByName.set(filename, { seq, filename })
+                }
+                if (hash !== null && !knownByHash.has(hash)) {
+                    knownByHash.set(hash, { seq, filename })
+                }
+            }
+        }
+        /**
+         * 把成功落库的资产加入内存索引。
+         *
+         * @param seq 资产序号
+         * @param filename 文件名
+         * @param sha256 内容哈希
+         * @returns 无
+         */
+        const rememberKnown = (seq: number, filename: string, sha256: string | null): void => {
+            knownBySeq.set(seq, { filename, sha256 })
+            if (!knownByName.has(filename)) {
+                knownByName.set(filename, { seq, filename })
+            }
+            if (sha256 !== null && sha256 !== '' && !knownByHash.has(sha256)) {
+                knownByHash.set(sha256, { seq, filename })
+            }
+        }
+        /**
+         * 从内存索引移除被覆盖删除的资产；删除的是首个候选时重新扫描其余记录补位。
+         *
+         * @param seq 已删除的资产序号
+         * @returns 无
+         */
+        const forgetKnown = (seq: number): void => {
+            const entry = knownBySeq.get(seq)
+            if (entry === undefined) {
+                return
+            }
+            knownBySeq.delete(seq)
+            if (knownByName.get(entry.filename)?.seq === seq) {
+                knownByName.delete(entry.filename)
+                for (const [otherSeq, other] of knownBySeq) {
+                    if (other.filename === entry.filename) {
+                        knownByName.set(entry.filename, { seq: otherSeq, filename: other.filename })
+                        break
+                    }
+                }
+            }
+            if (entry.sha256 !== null && knownByHash.get(entry.sha256)?.seq === seq) {
+                knownByHash.delete(entry.sha256)
+                for (const [otherSeq, other] of knownBySeq) {
+                    if (other.sha256 === entry.sha256) {
+                        knownByHash.set(entry.sha256, { seq: otherSeq, filename: other.filename })
+                        break
+                    }
+                }
+            }
+        }
         /** 批量提交阈值：超过后立刻落库，避免长导入占用过多内存。 */
         const batchSize = 32
         /**
@@ -573,40 +648,17 @@ export async function runImport(
             }
             const batch = pendingWrites
             pendingWrites = []
-            const insertAsset = database.prepare(
-                `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
-                filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            )
             try {
                 database.transaction(() => {
                     for (const pending of batch) {
                         const row = pending.row
-                        insertAsset.run(
-                            row.albumId,
-                            row.seq,
-                            row.seqHex,
-                            row.originDevice,
-                            row.globalId,
-                            row.storageKey,
-                            row.filename,
-                            row.ext,
-                            row.mime,
-                            row.kind,
-                            row.size,
-                            row.width,
-                            row.height,
-                            row.sha256,
-                            row.takenAt,
-                            row.addedAt,
-                        )
+                        insertPreparedAsset(database, row)
                         if (pending.tags.length > 0) {
                             mergeAssetTagIds(
                                 database,
                                 albumId,
                                 row.seq,
                                 resolveTagIds(database, albumId, pending.tags, pending.now),
-                                pending.now,
                             )
                         }
                         markItem.run(
@@ -630,9 +682,10 @@ export async function runImport(
             }
             pendingByHash.clear()
             pendingByName.clear()
-            // 同一批的索引库同步也只开一次事务。
+            for (const pending of batch) {
+                rememberKnown(pending.row.seq, pending.row.filename, pending.sha256)
+            }
             const seqs = batch.map((pending) => pending.row.seq)
-            syncAlbumAssets(database, albumId, seqs)
             // 数据库可见后再通知分析任务，避免它按序号查不到刚入库的资产。
             try {
                 options.onImported?.(seqs)
@@ -760,8 +813,7 @@ export async function runImport(
                         const originalName = basename(file.path)
                         const duplicate = keepDuplicates
                             ? null
-                            : ((findDuplicate(database, albumId, sha256) ??
-                                  pendingByHash.get(sha256)) as
+                            : ((knownByHash.get(sha256) ?? pendingByHash.get(sha256)) as
                                   | { seq: number; filename: string }
                                   | {
                                         seq: number
@@ -822,10 +874,11 @@ export async function runImport(
                                 seqs: [duplicate.seq],
                                 now: nowFn(),
                             })
+                            forgetKnown(duplicate.seq)
                         }
                         // 同名但内容不同：覆盖模式替换旧的，其它模式改名后入库。
                         const sameName =
-                            findByFilename(database, albumId, originalName) ??
+                            knownByName.get(originalName) ??
                             pendingByName.get(originalName)?.row ??
                             null
                         let targetName = originalName
@@ -836,6 +889,7 @@ export async function runImport(
                                 seqs: [sameName.seq],
                                 now: nowFn(),
                             })
+                            forgetKnown(sameName.seq)
                         } else if (sameName) {
                             targetName =
                                 duplicateMode === 'coexist'
@@ -845,6 +899,7 @@ export async function runImport(
                                           originalName,
                                           'paren',
                                           (name) => pendingByName.has(name),
+                                          (name) => knownByName.has(name),
                                       )
                                     : uniqueFilename(
                                           database,
@@ -852,6 +907,7 @@ export async function runImport(
                                           originalName,
                                           'underscore',
                                           (name) => pendingByName.has(name),
+                                          (name) => knownByName.has(name),
                                       )
                         }
                         // 序号在写锁内领取：并发 worker 共享同一个计数器，锁外领取会抢号。
@@ -870,7 +926,6 @@ export async function runImport(
                             kind: file.kind,
                             size: file.size,
                             sha256,
-                            originDevice: deviceId,
                             maxAssetSeq,
                             takenAt,
                             width,
@@ -878,7 +933,6 @@ export async function runImport(
                             seq,
                             preparedPath: copiedPath,
                             now: itemNow,
-                            deferSync: true,
                             deferInsert: true,
                         })
                         if (written.pendingRow === undefined) {

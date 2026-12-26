@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { extname, resolve } from 'node:path'
 import { protocol } from 'electron'
-import { isPathInside, resolveInsideRoot } from '../util/path-guard'
+import { isPathInside, resolveInsideRoot } from '../data/util'
 import { mimeTypes } from './mime'
 
 /** 渲染层页面使用的 CSP 基础指令，禁止对象、框架与表单越权加载。 */

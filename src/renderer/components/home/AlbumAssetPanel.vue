@@ -16,7 +16,7 @@ defineProps<{
     /** 缩略图版本号。 */
     thumbRevision: number
     /** 相册 id，用于视口预热缩略图。 */
-    albumId: string
+    albumId: number
     /** 当前过滤条件下的资产总数，用于虚拟滚动条。 */
     total?: number
     /** 受控选中集合（资产 ID），由宿主页面持有。 */

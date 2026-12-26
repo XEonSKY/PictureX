@@ -37,7 +37,7 @@ const emit = defineEmits<{
     /** 另存到文件夹（由调用方打开系统保存对话框）。 */
     'save-path': []
     /** 另存到指定相册；同时回传相册名，便于提示文案使用。 */
-    'save-album': [albumId: string, name: string]
+    'save-album': [albumId: number, name: string]
 }>()
 
 /** 三种去向。 */
@@ -50,7 +50,7 @@ const target = ref<SaveTarget>('path')
 const albums = ref<AlbumSummary[]>([])
 
 /** 选中的目标相册。 */
-const albumId = ref<string>('')
+const albumId = ref('')
 
 /** 相册列表加载中。 */
 const loading = ref<boolean>(false)
@@ -60,7 +60,7 @@ const loadError = ref<string | null>(null)
 
 /** 目标相册下拉选项。 */
 const albumOptions = computed<{ label: string; value: string }[]>(() =>
-    albums.value.map((album) => ({ label: album.name, value: album.id })),
+    albums.value.map((album) => ({ label: album.name, value: String(album.id) })),
 )
 
 /** 确认按钮是否可点。 */
@@ -86,7 +86,7 @@ watch(
         try {
             const page = await listAlbums()
             albums.value = page.items
-            albumId.value = page.items[0]?.id ?? ''
+            albumId.value = page.items[0] === undefined ? '' : String(page.items[0].id)
         } catch (caught) {
             loadError.value = describeIpcError(caught, t('common.error'))
             albums.value = []
@@ -114,8 +114,8 @@ function confirm(): void {
         emit('save-path')
         return
     }
-    const album = albums.value.find((item) => item.id === albumId.value)
-    emit('save-album', albumId.value, album?.name ?? '')
+    const album = albums.value.find((item) => String(item.id) === albumId.value)
+    emit('save-album', Number(albumId.value), album?.name ?? '')
 }
 </script>
 

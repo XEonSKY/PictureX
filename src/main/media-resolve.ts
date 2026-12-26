@@ -1,9 +1,8 @@
 import { dirname, resolve } from 'node:path'
-import { existsSync } from 'node:fs'
 import { AppError } from '../renderer/contracts'
 import { linkedMediaRoot } from './data/album/linked'
 import { isLooseAlbum } from './data/album/loose'
-import { isPathInside, legacyFlatStorageKey } from './data/util/path-safety'
+import { isPathInside } from './data/util/path-safety'
 import { buildMediaUrl, buildThumbUrls } from './asset-rows'
 
 /**
@@ -45,26 +44,16 @@ export function resolveAssetFile(
     rootPath: string,
     kind: string,
     storageKey: string,
-    seqHex?: string,
 ): { base: string; path: string } {
     if (isLooseAlbum(kind, rootPath)) {
         const filePath = resolve(storageKey)
         return { base: dirname(filePath), path: filePath }
     }
     const base = albumMediaRootPath(rootPath, kind)
-    let filePath = resolve(base, storageKey)
+    const filePath = resolve(base, storageKey)
     // 相册包内相对路径不得越出媒体根；Windows 大小写/盘符差异按不区分大小写判定。
     if (!isPathInside(base, filePath, { allowEqual: true })) {
         throw new AppError('NOT_FOUND', '媒体文件不存在')
-    }
-    if (seqHex !== undefined) {
-        const flatKey = legacyFlatStorageKey(seqHex, storageKey)
-        if (flatKey !== null && !existsSync(filePath)) {
-            const flatPath = resolve(base, flatKey)
-            if (isPathInside(base, flatPath, { allowEqual: true }) && existsSync(flatPath)) {
-                filePath = flatPath
-            }
-        }
     }
     return { base, path: filePath }
 }
@@ -72,7 +61,7 @@ export function resolveAssetFile(
 /** 分组结果行：按相册与序号定位资产。 */
 export interface GroupSummaryRow {
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 全局资产 ID */
@@ -103,7 +92,7 @@ export function toGroupSummary(
     mediaSecret: string,
 ): {
     id: string
-    albumId: string
+    albumId: number
     seq: number
     filename: string
     kind: 'image' | 'video'

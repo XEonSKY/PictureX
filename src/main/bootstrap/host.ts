@@ -114,7 +114,7 @@ export function createKernelHost(options: KernelHostOptions): KernelHostControll
         }
         startTask = (async () => {
             const resolvedDataDir = dataDir ?? resolveEngineDataDir(options.isDevMode)
-            const credentialKey = await resolveCredentialKey(resolvedDataDir)
+            const credentialKey = await resolveCredentialKey()
             // 关闭可能在等待凭据期间开始：不再创建任何实例。
             if (shuttingDown) {
                 return

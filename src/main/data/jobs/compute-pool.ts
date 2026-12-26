@@ -7,13 +7,7 @@ import { resolveBuiltWorkerPath } from '../../worker-path'
 export interface ComputeTask {
     /** 任务种类 */
     readonly kind:
-        | 'hash'
-        | 'analyze'
-        | 'encode'
-        | 'encode-buffer'
-        | 'encode-profile'
-        | 'image-metadata'
-        | 'sql-query'
+        'hash' | 'analyze' | 'encode' | 'encode-buffer' | 'encode-profile' | 'image-metadata'
     /** 任务载荷，需可结构化克隆 */
     readonly payload: Record<string, unknown>
 }

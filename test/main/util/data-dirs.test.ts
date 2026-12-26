@@ -5,7 +5,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
     defaultEngineDataDir,
     directoryHasEntries,
-    legacyEngineDataDirs,
     looksLikeChromiumProfile,
 } from '../../../src/main/util/data-dirs'
 
@@ -61,32 +60,6 @@ describe('directoryHasEntries', () => {
         expect(directoryHasEntries(resolve(root, 'empty-dir'))).toBe(false)
         await createPath('filled-dir/app.db')
         expect(directoryHasEntries(resolve(root, 'filled-dir'))).toBe(true)
-    })
-})
-
-describe('legacyEngineDataDirs', () => {
-    it('优先返回旧版文档目录，并带上 userData 中含 app.db 的子目录', async () => {
-        const documents = resolve(root, 'legacy-documents')
-        const configDir = resolve(root, 'legacy-user-data')
-        await createPath('legacy-user-data/some-data/app.db')
-        await createPath('legacy-user-data/Cache/data_0')
-        const candidates = legacyEngineDataDirs(documents, configDir)
-        expect(candidates.slice(0, 3)).toEqual([
-            join(documents, 'XEonSKY', 'Picture X'),
-            join(documents, 'XEonSKY', 'Picture'),
-            join(documents, 'XEonSKY', 'PictureX'),
-        ])
-        expect(candidates).toContain(join(configDir, 'some-data'))
-        expect(candidates).not.toContain(join(configDir, 'Cache'))
-    })
-
-    it('userData 根含 app.db 时也作为候选，否则不把浏览器目录当成数据目录', async () => {
-        const documents = resolve(root, 'legacy-documents-2')
-        const configDir = resolve(root, 'legacy-user-data-2')
-        await createPath('legacy-user-data-2/config.json')
-        expect(legacyEngineDataDirs(documents, configDir)).not.toContain(configDir)
-        await createPath('legacy-user-data-2/app.db')
-        expect(legacyEngineDataDirs(documents, configDir)).toContain(configDir)
     })
 })
 

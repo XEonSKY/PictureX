@@ -13,7 +13,7 @@ const FILTER_TAG_EVENT = APP_EVENTS.filterTag
 /** 组件属性。 */
 const props = defineProps<{
     /** 相册 ID。 */
-    albumId: string
+    albumId: number
     /** 资产序号。 */
     seq: number
 }>()

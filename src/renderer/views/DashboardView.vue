@@ -232,7 +232,7 @@ function openGlobalAlbum(): void {
  */
 async function warmDashboardThumbs(data: DashboardSummary): Promise<void> {
     let generated = 0
-    const groups = new Map<string, number[]>()
+    const groups = new Map<number, number[]>()
     for (const asset of data.recentAssets) {
         const seqs = groups.get(asset.albumId) ?? []
         seqs.push(asset.seq)

@@ -31,7 +31,7 @@ interface PixivWorkLocalSource {
 /** 抽屉里的本地资产定位。 */
 interface PixivWorkLocalTarget {
     /** 相册 ID */
-    albumId: string
+    albumId: number
     /** 资产序号 */
     seq: number
 }

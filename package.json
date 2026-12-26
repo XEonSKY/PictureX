@@ -1,7 +1,7 @@
 {
     "name": "picturex",
     "main": "dist/out/desktop/main/index.js",
-    "version": "0.3.0",
+    "version": "0.4.0-alpha.1",
     "private": true,
     "license": "Apache-2.0",
     "author": "XEonSKY",
@@ -106,6 +106,7 @@
         "ignoreBinaries": [
             "reg"
         ],
+        "ignoreExportsUsedInFile": true,
         "exclude": []
     },
     "allowScripts": {

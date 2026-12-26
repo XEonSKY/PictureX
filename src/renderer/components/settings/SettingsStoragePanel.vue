@@ -61,6 +61,14 @@ const thumbnailQuality = computed({
     },
 })
 
+/** 缩略图缓存上限（GB）双向绑定。 */
+const thumbnailCacheLimitGb = computed({
+    get: () => props.settings.thumbnailCacheLimitGb,
+    set: (value: number) => {
+        emit('change', { thumbnailCacheLimitGb: value })
+    },
+})
+
 /** 读取存储与缓存信息。 */
 async function loadStorage(): Promise<void> {
     storageLoading.value = true
@@ -163,6 +171,14 @@ onMounted(() => {
         <SettingsRow :label="t('settings.quality')" :hint="qualityHint" control="grow">
             <PxSlider v-model="thumbnailQuality" :min="1" :max="100" />
             <span class="storage__value">{{ thumbnailQuality }}</span>
+        </SettingsRow>
+        <SettingsRow
+            :label="t('settings.thumbnailCacheLimit')"
+            :hint="t('settings.thumbnailCacheLimitHint')"
+            control="grow"
+        >
+            <PxSlider v-model="thumbnailCacheLimitGb" :min="1" :max="200" />
+            <span class="storage__value">{{ thumbnailCacheLimitGb }} GB</span>
         </SettingsRow>
         <SettingsRow
             :label="t('settings.storage')"

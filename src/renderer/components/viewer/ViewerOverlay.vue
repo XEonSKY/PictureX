@@ -44,7 +44,7 @@ const props = defineProps<{
     /** Current index. */
     index: number
     /** 所属相册 ID；作为 Pixiv 扩展页的上下文 */
-    albumId?: string
+    albumId?: number
     /** 回收站模式：只提供查看与恢复，编辑/保存/详情等入口全部停用 */
     trash?: boolean
 }>()

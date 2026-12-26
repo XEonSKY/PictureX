@@ -9,7 +9,7 @@ const averageHashSampleSize = 8
 /**
  * 由 256 档缩略图字节派生 64 档缩略图。
  *
- * 输入已经是分析阶段唯一一次完整解码得到的 JPEG，再次解码只花几毫秒，
+ * 输入已经是分析阶段唯一一次完整解码得到的 256 档 WebP，再次解码只花几毫秒，
  * 因此不必回到原图重新解码。
  *
  * @param thumbnail 256 档缩略图字节
@@ -24,7 +24,7 @@ export async function renderSmallThumbnail(thumbnail: Buffer, quality: number): 
             fit: 'inside',
             withoutEnlargement: true,
         })
-        .webp({ quality })
+        .webp({ quality, effort: 0 })
         .toBuffer()
 }
 

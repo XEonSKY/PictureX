@@ -402,6 +402,13 @@ interface PictureXAppApi {
      */
     openDataDirectory(): Promise<void>
     /**
+     * 在系统文件管理器中显示文件所在位置并选中该文件。
+     *
+     * @param path 文件绝对路径
+     * @returns 无
+     */
+    showItemInFolder(path: string): Promise<void>
+    /**
      * 订阅整个应用的实时占用推送（CPU 百分比与工作集内存）。
      *
      * 主进程仅在订阅期间定时推送，组件卸载时调用返回的释放函数停止，避免面板不可见时空转。

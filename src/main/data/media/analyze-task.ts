@@ -1,5 +1,9 @@
 import { stat } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { isLooseAlbum } from '../album/loose'
+import { getAlbumRecord } from '../album/registry'
+import { openAlbumStore } from '../album/album-store'
+import { openThumbsCacheDatabase } from '../database/thumbs'
 import { resolveAlbumAssetPath } from '../util'
 import type { AppDatabase } from '../database'
 import type { ComputePoolLike } from '../jobs/compute-pool'
@@ -18,7 +22,7 @@ export interface AnalyzeAssetsOptions {
     /** 相册媒体根绝对路径 */
     readonly mediaRoot: string
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 待分析资产序号；省略时处理该相册全部待分析资产 */
     readonly seqs?: readonly number[]
     /** 计算线程池 */
@@ -61,7 +65,6 @@ interface AnalyzeRow {
 }
 
 /** 单次 IN 查询的最大序号数。 */
-const seqChunkSize = 500
 
 /**
  * 待分析资产的判定条件。
@@ -69,15 +72,6 @@ const seqChunkSize = 500
  * 缺少 256 档缩略图即视为未分析；图片另需 pHash，避免缩略图写完就被中断的资产
  * 永远拿不到哈希。视频没有 pHash，只看缩略图。
  */
-const pendingCondition = `(
-            NOT EXISTS (
-                SELECT 1 FROM thumbs.thumb_index t
-                WHERE t.album_id = assets.album_id AND t.asset_seq = assets.seq
-                  AND t.size = 256 AND t.state = 'ready'
-            )
-            OR (assets.kind = 'image' AND assets.phash IS NULL)
-        )`
-
 /**
  * 统计相册内待分析资产数量。
  *
@@ -85,14 +79,12 @@ const pendingCondition = `(
  * @param albumId 相册 ID
  * @returns 待分析数量
  */
-export function countPendingAnalysis(database: AppDatabase, albumId: string): number {
-    const row = database
-        .prepare(
-            `SELECT COUNT(*) AS total FROM assets
-             WHERE album_id = ? AND deleted_at IS NULL AND ${pendingCondition}`,
-        )
-        .get(albumId) as { total: number } | undefined
-    return row?.total ?? 0
+export function countPendingAnalysis(
+    database: AppDatabase,
+    albumId: number,
+    cacheRoot = '',
+): number {
+    return loadRows(database, albumId, undefined, cacheRoot).length
 }
 
 /**
@@ -103,38 +95,65 @@ export function countPendingAnalysis(database: AppDatabase, albumId: string): nu
  * @param seqs 资产序号；省略表示整册待分析资产
  * @returns 资产行
  */
-function loadRows(database: AppDatabase, albumId: string, seqs?: readonly number[]): AnalyzeRow[] {
+function loadRows(
+    database: AppDatabase,
+    albumId: number,
+    seqs?: readonly number[],
+    cacheRoot = '',
+): AnalyzeRow[] {
     if (seqs && seqs.length === 0) {
         return []
     }
-    if (!seqs) {
-        return database
-            .prepare(
-                `SELECT seq, seq_hex, storage_key, kind, width, height FROM assets
-                 WHERE album_id = ? AND deleted_at IS NULL AND ${pendingCondition}
-                 ORDER BY seq`,
-            )
-            .all(albumId) as unknown as AnalyzeRow[]
-    }
-    const rows: AnalyzeRow[] = []
-    for (let start = 0; start < seqs.length; start += seqChunkSize) {
-        const chunk = seqs.slice(start, start + seqChunkSize)
-        if (chunk.length === 0) {
-            continue
-        }
-        const placeholders = chunk.map(() => '?').join(', ')
-        const result = database
-            .prepare(
-                `SELECT seq, seq_hex, storage_key, kind, width, height FROM assets
-                 WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})
-                   AND ${pendingCondition}
-                 ORDER BY seq`,
-            )
-            .all(albumId, ...chunk) as unknown as AnalyzeRow[]
-        rows.push(...result)
-    }
-    rows.sort((left, right) => left.seq - right.seq)
-    return rows
+    const wanted = seqs === undefined ? null : new Set(seqs)
+    const root = cacheRoot === '' ? dirname(database.path) : cacheRoot
+    const thumbs = openThumbsCacheDatabase(root)
+    const ready = new Set(
+        (
+            thumbs
+                .prepare(
+                    "SELECT asset_seq FROM thumbs WHERE size = 256 AND album_id = ? AND state = 'ready'",
+                )
+                .all(albumId) as { asset_seq: number }[]
+        ).map((row) => Number(row.asset_seq)),
+    )
+    const store = openAlbumStore(database, albumId)
+    // 只取判定待分析所需的列：整册 listFiles 要构造并排序几十万个完整资产对象，
+    // 同步占住主进程事件循环近一秒，任务启动与点击「开始分析」都会卡住窗口。
+    const isLinkAlbum = store.type === 'link'
+    const files = store
+        .prepare(
+            `SELECT f.file_id, f.storage_key, f.kind, COALESCE(e.width, 0) AS width,
+                    COALESCE(e.height, 0) AS height, e.phash AS phash
+             FROM album_files f
+             LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id
+             WHERE f.deleted_at IS NULL${isLinkAlbum ? ' AND f.album_id = ?' : ''}
+             ORDER BY f.file_id ASC`,
+        )
+        .all(...(isLinkAlbum ? [albumId] : [])) as {
+        file_id: number
+        storage_key: string
+        kind: string
+        width: number
+        height: number
+        phash: string | null
+    }[]
+    return files
+        .filter((file) => wanted === null || wanted.has(Number(file.file_id)))
+        .filter(
+            (file) =>
+                !ready.has(Number(file.file_id)) || (file.kind !== 'video' && file.phash === null),
+        )
+        .map((file) => {
+            const seq = Number(file.file_id)
+            return {
+                seq,
+                seq_hex: seq.toString(16).padStart(8, '0'),
+                storage_key: String(file.storage_key),
+                kind: file.kind === 'video' ? 'video' : 'image',
+                width: Number(file.width ?? 0),
+                height: Number(file.height ?? 0),
+            }
+        })
 }
 
 /** 分析结果落库参数。 */
@@ -144,7 +163,7 @@ export interface PersistAssetAnalysisOptions {
     /** 缩略图缓存根目录 */
     readonly cacheRoot: string
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 媒体绝对路径 */
@@ -175,7 +194,6 @@ export async function persistAssetAnalysis(options: PersistAssetAnalysisOptions)
         }
         if (result.thumb) {
             await putThumb({
-                database,
                 cacheRoot: options.cacheRoot,
                 albumId,
                 assetSeq: seq,
@@ -187,7 +205,6 @@ export async function persistAssetAnalysis(options: PersistAssetAnalysisOptions)
         if (result.thumbSmall) {
             const small = Buffer.from(result.thumbSmall)
             await putThumb({
-                database,
                 cacheRoot: options.cacheRoot,
                 albumId,
                 assetSeq: seq,
@@ -198,24 +215,16 @@ export async function persistAssetAnalysis(options: PersistAssetAnalysisOptions)
         }
     }
     // phash 与尺寸合并为一条 UPDATE：一次行锁、一次 WAL 提交，避免两条语句间状态可见。
-    const hasPhash = result.phash !== undefined
-    const hasSize = result.width > 0 && result.height > 0
-    if (hasPhash || hasSize) {
-        database
-            .prepare(
-                `UPDATE assets SET
-                     phash = COALESCE(?, phash),
-                     width = COALESCE(?, width),
-                     height = COALESCE(?, height)
-                 WHERE album_id = ? AND seq = ?`,
-            )
-            .run(
-                hasPhash ? (result.phash ?? null) : null,
-                hasSize ? result.width : null,
-                hasSize ? result.height : null,
-                albumId,
-                seq,
-            )
+    const patch: { phash?: string | null; width?: number; height?: number } = {}
+    if (result.phash !== undefined) {
+        patch.phash = result.phash
+    }
+    if (result.width > 0 && result.height > 0) {
+        patch.width = result.width
+        patch.height = result.height
+    }
+    if (Object.keys(patch).length > 0) {
+        openAlbumStore(database, albumId).updateFileExt(seq, patch)
     }
 }
 
@@ -239,7 +248,7 @@ interface PersistAnalysisBatchOptions {
     /** 缩略图缓存根目录 */
     readonly cacheRoot: string
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 待落盘条目 */
     readonly entries: readonly PendingAnalysisEntry[]
 }
@@ -296,12 +305,11 @@ async function persistAnalysisBatch(
             continue
         }
         try {
-            await putThumbBatch({ database, cacheRoot, albumId, size: tier.size, items })
+            await putThumbBatch({ cacheRoot, albumId, size: tier.size, items })
         } catch {
             for (const item of items) {
                 try {
                     await putThumb({
-                        database,
                         cacheRoot,
                         albumId,
                         assetSeq: item.assetSeq,
@@ -321,25 +329,19 @@ async function persistAnalysisBatch(
         return result.phash !== undefined || (result.width > 0 && result.height > 0)
     })
     if (metadataUpdates.length > 0) {
-        const statement = database.prepare(
-            `UPDATE assets SET
-                 phash = COALESCE(?, phash),
-                 width = COALESCE(?, width),
-                 height = COALESCE(?, height)
-             WHERE album_id = ? AND seq = ?`,
-        )
-        database.transaction(() => {
+        const store = openAlbumStore(database, albumId)
+        store.transaction(() => {
             for (const entry of metadataUpdates) {
                 const { result } = entry
-                const hasPhash = result.phash !== undefined
-                const hasSize = result.width > 0 && result.height > 0
-                statement.run(
-                    hasPhash ? (result.phash ?? null) : null,
-                    hasSize ? result.width : null,
-                    hasSize ? result.height : null,
-                    albumId,
-                    entry.seq,
-                )
+                const patch: { phash?: string | null; width?: number; height?: number } = {}
+                if (result.phash !== undefined) {
+                    patch.phash = result.phash
+                }
+                if (result.width > 0 && result.height > 0) {
+                    patch.width = result.width
+                    patch.height = result.height
+                }
+                store.updateFileExt(entry.seq, patch)
             }
         })
     }
@@ -358,14 +360,12 @@ async function persistAnalysisBatch(
 export async function analyzeAssets(options: AnalyzeAssetsOptions): Promise<AnalyzeAssetsSummary> {
     // 缩略图索引可能指向已被清理或写坏的 pack：先校验并把失效行打回 pending，
     // 否则「已分析」的判定会让这些资产永远不再重新生成缩略图。
-    ensureThumbPackIndex(options.database, options.cacheRoot, 256)
-    const rows = loadRows(options.database, options.albumId, options.seqs)
+    ensureThumbPackIndex(options.cacheRoot, 256)
+    const rows = loadRows(options.database, options.albumId, options.seqs, options.cacheRoot)
     const total = rows.length
     // 散装相册存储键是绝对路径、相册包是相对键；按形态做越界校验（ENG-07）。
-    const albumRow = options.database
-        .prepare('SELECT kind, root_path FROM albums WHERE id = ?')
-        .get(options.albumId) as { kind: string; root_path: string } | undefined
-    const loose = albumRow !== undefined && isLooseAlbum(albumRow.kind, albumRow.root_path)
+    const albumRow = getAlbumRecord(options.database, options.albumId)
+    const loose = albumRow !== undefined && isLooseAlbum(albumRow.type, albumRow.path)
     const isCancelled = (): boolean =>
         options.signal?.aborted === true ||
         (options.taskId ? options.taskCenter?.isCancelled(options.taskId) === true : false)
@@ -448,12 +448,7 @@ export async function analyzeAssets(options: AnalyzeAssetsOptions): Promise<Anal
                 return
             }
             // 散装媒体用绝对存储键、相册包用相对键；统一经 resolveAlbumAssetPath 防越界（ENG-07）。
-            const path = resolveAlbumAssetPath(
-                options.mediaRoot,
-                row.storage_key,
-                loose,
-                row.seq_hex,
-            )
+            const path = resolveAlbumAssetPath(options.mediaRoot, row.storage_key, loose)
             try {
                 const result = await options.pool.run<AnalyzeAssetResult>(
                     {

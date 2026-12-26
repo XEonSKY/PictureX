@@ -11,7 +11,7 @@ const preparePollMs = 700
 /** 播放准备与来源生命周期的依赖。 */
 export interface VideoSessionOptions {
     /** 相册 ID */
-    albumId: Ref<string>
+    albumId: Ref<number>
     /** 资产序号 */
     seq: Ref<number>
     /** 直出地址；有值时跳过引擎的播放准备与转码轮询 */
@@ -25,9 +25,9 @@ export interface VideoSessionOptions {
     /** 来源就绪后的回调：此时 video 标签尚未挂载，需要等一次渲染 */
     onReady?: () => void
     /** 读取播放准备结果；默认走引擎，测试可注入 */
-    fetchPlayback?: (albumId: string, seq: number) => Promise<VideoPlayback>
+    fetchPlayback?: (albumId: number, seq: number) => Promise<VideoPlayback>
     /** 取消转码；默认走引擎，测试可注入 */
-    cancelPlayback?: (albumId: string, seq: number) => Promise<unknown>
+    cancelPlayback?: (albumId: number, seq: number) => Promise<unknown>
 }
 
 /** 播放准备、来源地址与错误状态。 */
@@ -89,7 +89,7 @@ export function useVideoSession(options: VideoSessionOptions): VideoSession {
     let requestToken = 0
     let disposed = false
     /** 当前正在准备（含转码轮询）的资产身份；就绪或失败后清空。 */
-    let activeRequest: { albumId: string; seq: number } | null = null
+    let activeRequest: { albumId: number; seq: number } | null = null
 
     /**
      * 尽力取消引擎侧转码任务；取消失败不向上抛出，避免阻塞切换或卸载。
@@ -97,7 +97,7 @@ export function useVideoSession(options: VideoSessionOptions): VideoSession {
      * @param target 要取消的资产身份
      * @returns 无
      */
-    async function cancelRemote(target: { albumId: string; seq: number }): Promise<void> {
+    async function cancelRemote(target: { albumId: number; seq: number }): Promise<void> {
         try {
             await cancelPlayback(target.albumId, target.seq)
         } catch {

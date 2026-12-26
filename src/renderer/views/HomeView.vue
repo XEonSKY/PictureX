@@ -410,7 +410,6 @@ function onAlbumMoreSelect(key: string): void {
                 <AlbumSettingsStack
                     v-else
                     :album="activeAlbum"
-                    :ready="props.ready"
                     @updated="onAlbumUpdated"
                     @removed="onAlbumRemoved"
                 />

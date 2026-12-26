@@ -1,12 +1,14 @@
 import type { AppDatabase } from '../../data/database'
 import { fromUnixSeconds, toUnixSeconds } from '../../data/util/time'
+import { openAlbumStore, type AlbumFileRow } from '../../data/album/album-store'
+import { assetIdOf } from '../../asset-rows'
 
 /**
  * 分组使用的资产行。
  */
 interface AssetGroupRow {
     /** 相册 ID */
-    albumId: string
+    albumId: number
     /** 资产序号 */
     seq: number
     /** 8 位十六进制序号 */
@@ -31,26 +33,6 @@ interface AssetGroupRow {
     addedAt: number
 }
 
-/** 数据库原始资产行。 */
-interface RawAssetRow {
-    album_id: string
-    seq: number
-    seq_hex: string
-    global_id: string
-    kind: string
-    width: number
-    height: number
-    size: number
-    sha256: string | null
-    phash: string | null
-    taken_at: number | null
-    added_at: number
-}
-
-/** 分组查询统一选取的列。 */
-const groupColumns = `album_id, seq, seq_hex, global_id, kind, width, height, size, sha256, phash,
-    taken_at, added_at`
-
 /** 64 位感知哈希的十六进制格式。 */
 const phashPattern = /^[0-9a-fA-F]{16}$/
 
@@ -63,12 +45,12 @@ const hexPattern = /^[0-9a-fA-F]+$/
  * @param raw 数据库原始行
  * @returns 分组资产行
  */
-function toGroupRow(raw: RawAssetRow): AssetGroupRow {
+function toGroupRow(raw: AlbumFileRow): AssetGroupRow {
     return {
         albumId: raw.album_id,
-        seq: raw.seq,
-        seqHex: raw.seq_hex,
-        globalId: raw.global_id,
+        seq: raw.file_id,
+        seqHex: raw.file_id.toString(16).padStart(8, '0'),
+        globalId: assetIdOf(raw.album_id, raw.file_id),
         kind: raw.kind,
         width: raw.width,
         height: raw.height,
@@ -88,6 +70,10 @@ function toGroupRow(raw: RawAssetRow): AssetGroupRow {
  * @returns 不同二进制位的数量
  * @throws {RangeError} 两个字符串长度不一致时抛出
  * @throws {TypeError} 任一字符串为空或含非十六进制字符时抛出
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function hammingDistanceHex(a: string, b: string): number {
     if (a.length !== b.length) {
@@ -137,7 +123,7 @@ export interface AssetGroupPage {
  * @param raw 数据库原始行
  * @returns 分组键；无法分组时为 null
  */
-function duplicateKey(raw: RawAssetRow): string | null {
+function duplicateKey(raw: AlbumFileRow): string | null {
     if (raw.phash !== null && phashPattern.test(raw.phash)) {
         return `p:${raw.phash.toLowerCase()}`
     }
@@ -148,7 +134,7 @@ function duplicateKey(raw: RawAssetRow): string | null {
 }
 
 /** 重复分组缓存：键为相册，签名为资产数、最大序号与总字节数。 */
-const duplicateCache = new Map<string, { signature: string; page: AssetGroupPage }>()
+const duplicateCache = new Map<number, { signature: string; page: AssetGroupPage }>()
 
 /**
  * 查找相册内的重复资产分组。
@@ -161,33 +147,37 @@ const duplicateCache = new Map<string, { signature: string; page: AssetGroupPage
  * @param albumId 相册 ID
  * @returns 重复分组结果
  */
-export function findDuplicateGroups(database: AppDatabase, albumId: string): AssetGroupPage {
-    const signatureRow = database
+export function findDuplicateGroups(database: AppDatabase, albumId: number): AssetGroupPage {
+    const store = openAlbumStore(database, albumId)
+    const eligibleSql = `((e.phash IS NOT NULL AND e.phash <> '') OR (e.sha256 IS NOT NULL AND e.sha256 <> ''))`
+    // 先用一条纯聚合 SQL 取签名判定缓存：命中时不再把整册资产读入内存与排序。
+    const stats = store
         .prepare(
-            `SELECT COUNT(*) AS total, COALESCE(MAX(seq), 0) AS max_seq,
-                COALESCE(SUM(size), 0) AS sum_size
-             FROM assets
-             WHERE album_id = ? AND deleted_at IS NULL
-               AND ((phash IS NOT NULL AND phash <> '') OR (sha256 IS NOT NULL AND sha256 <> ''))`,
+            `SELECT COALESCE(SUM(CASE WHEN ${eligibleSql} THEN 1 ELSE 0 END), 0) AS eligible_count,
+                    COALESCE(SUM(CASE WHEN ${eligibleSql} THEN f.size ELSE 0 END), 0) AS eligible_bytes,
+                    COALESCE(MAX(CASE WHEN ${eligibleSql} THEN f.file_id ELSE 0 END), 0) AS eligible_max_id
+             FROM album_files f
+             LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id
+             WHERE f.album_id = ? AND f.deleted_at IS NULL`,
         )
-        .get(albumId) as { total: number; max_seq: number; sum_size: number } | undefined
-    const signature = `${String(signatureRow?.total ?? 0)}:${String(signatureRow?.max_seq ?? 0)}:${String(signatureRow?.sum_size ?? 0)}`
+        .get(albumId) as
+        { eligible_count: number; eligible_bytes: number; eligible_max_id: number } | undefined
+    const signature = `${String(Number(stats?.eligible_count ?? 0))}:${String(Number(stats?.eligible_max_id ?? 0))}:${String(Number(stats?.eligible_bytes ?? 0))}`
     const cached = duplicateCache.get(albumId)
     if (cached?.signature === signature) {
         return cached.page
     }
-
-    const rows = database
-        .prepare(
-            `SELECT ${groupColumns} FROM assets
-             WHERE album_id = ? AND deleted_at IS NULL
-               AND ((phash IS NOT NULL AND phash <> '') OR (sha256 IS NOT NULL AND sha256 <> ''))
-             ORDER BY added_at ASC, seq ASC`,
+    const active = store
+        .listFiles({ includeDeleted: false })
+        .filter(
+            (file) =>
+                (file.phash !== null && file.phash !== '') ||
+                (file.sha256 !== null && file.sha256 !== ''),
         )
-        .all(albumId) as unknown as RawAssetRow[]
+        .sort((left, right) => left.added_at - right.added_at || left.file_id - right.file_id)
 
     const buckets = new Map<string, AssetGroupRow[]>()
-    for (const raw of rows) {
+    for (const raw of active) {
         const key = duplicateKey(raw)
         if (key === null) {
             continue
@@ -224,7 +214,7 @@ export function findDuplicateGroups(database: AppDatabase, albumId: string): Ass
  * @param page 分组结果
  * @returns 无
  */
-function rememberDuplicatePage(albumId: string, signature: string, page: AssetGroupPage): void {
+function rememberDuplicatePage(albumId: number, signature: string, page: AssetGroupPage): void {
     duplicateCache.delete(albumId)
     duplicateCache.set(albumId, { signature, page })
     // 只保留最近 4 册：每册最多 300 组，缓存整体占用可控。
@@ -488,7 +478,7 @@ async function clusterNear(
  */
 export async function findSimilarGroups(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     maxDistance = 6,
 ): Promise<AssetGroupPage> {
     if (!Number.isInteger(maxDistance) || maxDistance < 0) {
@@ -498,37 +488,19 @@ export async function findSimilarGroups(
 
     // 先算轻量签名再决定是否加载全部 phash：命中缓存时不扫描、不解析任何行。
     // 签名同时纳入总行数与 phash 总长度，删除/新增/重写哈希都能让缓存失效。
-    const signatureRow = database
-        .prepare(
-            `SELECT COUNT(*) AS all_rows,
-                    COALESCE(SUM(CASE WHEN deleted_at IS NULL AND phash IS NOT NULL AND phash <> ''
-                        THEN 1 ELSE 0 END), 0) AS total,
-                    COALESCE(MAX(CASE WHEN deleted_at IS NULL AND phash IS NOT NULL AND phash <> ''
-                        THEN seq ELSE 0 END), 0) AS max_seq,
-                    COALESCE(SUM(CASE WHEN deleted_at IS NULL THEN COALESCE(length(phash), 0)
-                        ELSE 0 END), 0) AS hash_bytes
-             FROM assets WHERE album_id = ?`,
-        )
-        .get(albumId) as { all_rows: number; total: number; max_seq: number; hash_bytes: number }
-    const signature = `${String(signatureRow.all_rows)}:${String(signatureRow.total)}:${String(
-        signatureRow.max_seq,
-    )}:${String(signatureRow.hash_bytes)}:${String(distance)}`
+    const all = openAlbumStore(database, albumId).listFiles({ includeDeleted: true })
+    const active = all
+        .filter((file) => file.deleted_at === null && file.phash !== null && file.phash !== '')
+        .sort((left, right) => left.added_at - right.added_at || left.file_id - right.file_id)
+    const signature = `${String(all.length)}:${String(active.length)}:${String(active.at(-1)?.file_id ?? 0)}:${String(active.reduce((sum, file) => sum + (file.phash?.length ?? 0), 0))}:${String(distance)}`
     const cacheKey = `${albumId}:${String(distance)}`
     const cached = similarCache.get(cacheKey)
     if (cached?.signature === signature) {
         return cached.page
     }
 
-    const rows = database
-        .prepare(
-            `SELECT ${groupColumns} FROM assets
-             WHERE album_id = ? AND deleted_at IS NULL AND phash IS NOT NULL AND phash <> ''
-             ORDER BY added_at ASC, seq ASC`,
-        )
-        .all(albumId) as unknown as RawAssetRow[]
-
     const candidates: SimilarCandidate[] = []
-    for (const raw of rows) {
+    for (const raw of active) {
         if (raw.phash !== null && phashPattern.test(raw.phash)) {
             candidates.push({ row: toGroupRow(raw), hash: parseHash(raw.phash) })
         }
@@ -559,9 +531,13 @@ export async function findSimilarGroups(
  * @returns 受影响（被软删除）的行数
  * @throws {RangeError} keepSeq 不属于 seqs 时抛出
  */
+/**
+ * 公开接口。
+ * @public
+ */
 export function cleanupDuplicateGroup(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     seqs: number[],
     keepSeq: number,
     now: number = Date.now(),
@@ -573,14 +549,18 @@ export function cleanupDuplicateGroup(
     if (targets.length === 0) {
         return 0
     }
-    const placeholders = targets.map(() => '?').join(', ')
-    const result = database
-        .prepare(
-            `UPDATE assets SET deleted_at = ?
-             WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})`,
-        )
-        .run(toUnixSeconds(now), albumId, ...targets)
-    return Number(result.changes)
+    const store = openAlbumStore(database, albumId)
+    let changed = 0
+    store.transaction(() => {
+        for (const seq of targets) {
+            if (!store.getFile(seq, false)) {
+                continue
+            }
+            store.updateFile(seq, { deleted_at: toUnixSeconds(now) })
+            changed += 1
+        }
+    })
+    return changed
 }
 
 /**
@@ -592,13 +572,15 @@ export function cleanupDuplicateGroup(
  * @param phash 64 位十六进制感知哈希
  * @returns 无
  */
+/**
+ * 公开接口。
+ * @public
+ */
 export function setAssetPhash(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     seq: number,
     phash: string,
 ): void {
-    database
-        .prepare('UPDATE assets SET phash = ? WHERE album_id = ? AND seq = ?')
-        .run(phash, albumId, seq)
+    openAlbumStore(database, albumId).updateFileExt(seq, { phash })
 }

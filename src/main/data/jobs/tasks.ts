@@ -28,7 +28,7 @@ export interface CreateTaskInput {
     /** 任务类型 */
     readonly type: string
     /** 关联相册 */
-    readonly albumId?: string | null
+    readonly albumId?: number | null
     /** 任务载荷 */
     readonly payload?: Record<string, unknown>
     /** 指定任务 ID，缺省随机生成 */
@@ -40,7 +40,7 @@ export interface ListTasksFilter {
     /** 状态过滤 */
     readonly status?: TaskStatus
     /** 相册过滤 */
-    readonly albumId?: string
+    readonly albumId?: number
     /** 返回上限，默认 50 */
     readonly limit?: number
     /** `创建时间:ID` 游标 */
@@ -85,9 +85,9 @@ export function isTerminalTaskStatus(status: TaskStatus): boolean {
 
 /** 数据库原始任务行。 */
 interface RawTaskRow {
-    id: string
+    task_id: string
     type: string
-    album_id: string | null
+    album_id: number | null
     status: string
     progress: number
     total: number
@@ -130,7 +130,7 @@ function parseJsonSafely<T>(text: string | null, fallback: T): T {
  */
 function toTask(row: RawTaskRow): TaskSummary {
     return {
-        id: row.id,
+        id: row.task_id,
         type: row.type,
         albumId: row.album_id,
         status: row.status as TaskStatus,
@@ -267,7 +267,7 @@ export class TaskCenter {
                 .prepare('SELECT * FROM tasks')
                 .all() as unknown as RawTaskRow[]
             for (const row of rows) {
-                this.closedTasks.set(row.id, toTask(row))
+                this.closedTasks.set(row.task_id, toTask(row))
             }
         } catch {
             // 库已不可读时保留空快照，收尾动作退化为无操作。
@@ -293,7 +293,7 @@ export class TaskCenter {
         if (this.closed) {
             return this.closedTasks.get(id) ?? null
         }
-        const row = this.database.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as
+        const row = this.database.prepare('SELECT * FROM tasks WHERE task_id = ?').get(id) as
             RawTaskRow | undefined
         return row ? toTask(row) : null
     }
@@ -315,7 +315,7 @@ export class TaskCenter {
         const createdAt = toUnixSeconds(this.now())
         this.database
             .prepare(
-                `INSERT INTO tasks (id, type, album_id, status, progress, total, payload_json,
+                `INSERT INTO tasks (task_id, type, album_id, status, progress, total, payload_json,
                     created_at)
                  VALUES (?, ?, ?, 'pending', 0, 0, ?, ?)`,
             )
@@ -360,7 +360,7 @@ export class TaskCenter {
         this.database
             .prepare(
                 `UPDATE tasks SET status = 'running', started_at = ?, finished_at = NULL,
-                    error_code = NULL WHERE id = ?`,
+                    error_code = NULL WHERE task_id = ?`,
             )
             .run(toUnixSeconds(task.startedAt ?? this.now()), id)
         this.controllers.set(id, new AbortController())
@@ -387,7 +387,7 @@ export class TaskCenter {
             return task
         }
         this.paused.add(id)
-        this.database.prepare("UPDATE tasks SET status = 'paused' WHERE id = ?").run(id)
+        this.database.prepare("UPDATE tasks SET status = 'paused' WHERE task_id = ?").run(id)
         this.progressCache.delete(id)
         const updated = this.get(id)!
         this.emit('task.status', updated)
@@ -410,7 +410,7 @@ export class TaskCenter {
             return task
         }
         this.paused.delete(id)
-        this.database.prepare("UPDATE tasks SET status = 'running' WHERE id = ?").run(id)
+        this.database.prepare("UPDATE tasks SET status = 'running' WHERE task_id = ?").run(id)
         this.progressCache.delete(id)
         const updated = this.get(id)!
         this.emit('task.status', updated)
@@ -498,9 +498,9 @@ export class TaskCenter {
         this.progressCache.delete(id)
         this.releaseWaiters(id)
         this.database.transaction(() => {
-            this.database.prepare('DELETE FROM tasks WHERE id = ?').run(id)
+            this.database.prepare('DELETE FROM tasks WHERE task_id = ?').run(id)
             this.database.prepare('DELETE FROM import_items WHERE task_id = ?').run(id)
-            this.database.prepare('DELETE FROM import_tasks WHERE id = ?').run(id)
+            this.database.prepare('DELETE FROM import_tasks WHERE task_id = ?').run(id)
         })
         return true
     }
@@ -540,9 +540,9 @@ export class TaskCenter {
         }
         const placeholders = targets.map(() => '?').join(', ')
         const rows = this.database
-            .prepare(`SELECT id FROM tasks WHERE status IN (${placeholders})`)
-            .all(...targets) as unknown as { id: string }[]
-        return this.removeMany(rows.map((row) => row.id))
+            .prepare(`SELECT task_id FROM tasks WHERE status IN (${placeholders})`)
+            .all(...targets) as unknown as { task_id: string }[]
+        return this.removeMany(rows.map((row) => row.task_id))
     }
 
     /**
@@ -584,7 +584,7 @@ export class TaskCenter {
         // 写库同样节流：导入 10 万张时每张都写会放大成 10 万次事务。
         if (finished || now - (this.lastFlush.get(id) ?? 0) >= this.intervalMs) {
             this.database
-                .prepare('UPDATE tasks SET progress = ?, total = ? WHERE id = ?')
+                .prepare('UPDATE tasks SET progress = ?, total = ? WHERE task_id = ?')
                 .run(completed, nextTotal, id)
             this.lastFlush.set(id, now)
         }
@@ -662,7 +662,7 @@ export class TaskCenter {
             now - lastFlushAt >= this.intervalMs
         ) {
             this.database
-                .prepare('UPDATE tasks SET progress = ?, total = ?, current = ? WHERE id = ?')
+                .prepare('UPDATE tasks SET progress = ?, total = ?, current = ? WHERE task_id = ?')
                 .run(safeCompleted, safeTotal, nextCurrent, id)
             this.lastFlush.set(id, now)
             this.lastCurrentFlush.set(id, now)
@@ -699,7 +699,7 @@ export class TaskCenter {
             return task
         }
         this.lastCurrentFlush.set(id, now)
-        this.database.prepare('UPDATE tasks SET current = ? WHERE id = ?').run(value, id)
+        this.database.prepare('UPDATE tasks SET current = ? WHERE task_id = ?').run(value, id)
         const updated: TaskSummary = { ...task, current: value }
         this.progressCache.set(id, updated)
         this.lastEmit.set(id, now)
@@ -731,7 +731,7 @@ export class TaskCenter {
         this.database
             .prepare(
                 `UPDATE tasks SET status = 'completed', result_json = ?, progress = ?, total = ?,
-                    current = NULL, finished_at = ? WHERE id = ?`,
+                    current = NULL, finished_at = ? WHERE task_id = ?`,
             )
             .run(
                 result === undefined ? null : JSON.stringify(result),
@@ -765,7 +765,7 @@ export class TaskCenter {
         this.database
             .prepare(
                 `UPDATE tasks SET status = 'partial', result_json = ?, progress = ?,
-                    current = NULL, finished_at = ? WHERE id = ?`,
+                    current = NULL, finished_at = ? WHERE task_id = ?`,
             )
             .run(
                 result === undefined ? null : JSON.stringify(result),
@@ -795,7 +795,7 @@ export class TaskCenter {
         this.database
             .prepare(
                 `UPDATE tasks SET status = 'failed', error_code = ?, current = NULL,
-                    finished_at = ? WHERE id = ?`,
+                    finished_at = ? WHERE task_id = ?`,
             )
             .run(errorCode, toUnixSeconds(this.now()), id)
         this.finish(id)
@@ -822,7 +822,7 @@ export class TaskCenter {
         this.releaseWaiters(id)
         this.database
             .prepare(
-                "UPDATE tasks SET status = 'cancelled', current = NULL, finished_at = ? WHERE id = ?",
+                "UPDATE tasks SET status = 'cancelled', current = NULL, finished_at = ? WHERE task_id = ?",
             )
             .run(toUnixSeconds(this.now()), id)
         this.finish(id)
@@ -971,7 +971,7 @@ export class TaskCenter {
             .prepare(
                 `DELETE FROM album_locks
                  WHERE task_id IS NOT NULL
-                   AND task_id IN (SELECT id FROM tasks WHERE status = 'interrupted')`,
+                   AND task_id IN (SELECT task_id FROM tasks WHERE status = 'interrupted')`,
             )
             .run()
         this.controllers.clear()

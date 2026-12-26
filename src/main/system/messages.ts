@@ -81,7 +81,7 @@ export function createSystemMessage(
     const body = (input.body ?? '').slice(0, MAX_BODY_LENGTH)
     database
         .prepare(
-            `INSERT INTO system_messages (id, kind, level, title, body, link, created_at)
+            `INSERT INTO system_messages (message_id, kind, level, title, body, link, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
@@ -97,9 +97,9 @@ export function createSystemMessage(
     database
         .prepare(
             `DELETE FROM system_messages
-             WHERE id IN (
-                 SELECT id FROM system_messages
-                 ORDER BY created_at DESC, id DESC
+             WHERE message_id IN (
+                 SELECT message_id FROM system_messages
+                 ORDER BY created_at DESC, message_id DESC
                  LIMIT -1 OFFSET ?
              )`,
         )
@@ -154,16 +154,16 @@ export function listSystemMessages(
             // 游标非法直接拒绝，而不是静默回第一页造成无限重复拉取（ENG-25）。
             throw new AppError('BAD_REQUEST', '消息游标格式不合法')
         } else {
-            conditions.push('(created_at < ? OR (created_at = ? AND id < ?))')
+            conditions.push('(created_at < ? OR (created_at = ? AND message_id < ?))')
             params.push(createdAt, createdAt, id)
         }
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const rows = database
         .prepare(
-            `SELECT id, kind, level, title, body, link, read_at, created_at
+            `SELECT message_id AS id, kind, level, title, body, link, read_at, created_at
              FROM system_messages ${where}
-             ORDER BY created_at DESC, id DESC
+             ORDER BY created_at DESC, message_id DESC
              LIMIT ?`,
         )
         .all(...params, query.limit + 1) as unknown as MessageRow[]
@@ -206,7 +206,7 @@ export function markSystemMessagesRead(
         result = database
             .prepare(
                 `UPDATE system_messages SET read_at = ?
-                 WHERE read_at IS NULL AND id IN (${placeholders})`,
+                 WHERE read_at IS NULL AND message_id IN (${placeholders})`,
             )
             .run(stored, ...ids) as { changes: number }
     } else {
@@ -223,7 +223,7 @@ export function markSystemMessagesRead(
  * @returns 是否真的删除了
  */
 export function deleteSystemMessage(database: AppDatabase, id: string): boolean {
-    const result = database.prepare('DELETE FROM system_messages WHERE id = ?').run(id) as {
+    const result = database.prepare('DELETE FROM system_messages WHERE message_id = ?').run(id) as {
         changes: number
     }
     return Number(result.changes) > 0

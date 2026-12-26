@@ -39,6 +39,14 @@ describe('解码上限', () => {
 
         await expect(renderThumbnail(huge, 256)).rejects.toThrow('超过解码上限')
     })
+
+    it('宽高超过安全上限的源图在完整解码前被拒绝', async () => {
+        const oversized = Buffer.from(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="40000"><rect width="1" height="1" fill="red"/></svg>',
+        )
+
+        await expect(renderThumbnail(oversized, 256)).rejects.toThrow('超过缩略图安全上限')
+    })
 })
 
 describe('图像管线', () => {

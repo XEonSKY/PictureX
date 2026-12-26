@@ -20,7 +20,7 @@ export const transcodeAudioArgs: readonly string[] = ['-c:a', 'aac', '-b:a', '12
 export const transcodeContainerArgs: readonly string[] = ['-movflags', '+faststart']
 
 /** 转码缓存目录名，位于引擎数据目录 `cache/` 下。 */
-const transcodeCacheDirName = 'video-transcode'
+const transcodeCacheDirName = join('video', 'transcode')
 
 /**
  * 计算转码参数指纹。

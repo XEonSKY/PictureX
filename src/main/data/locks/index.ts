@@ -1,10 +1,4 @@
-export {
-    acquireAlbumLock,
-    cleanupStaleLocks,
-    heartbeatAlbumLock,
-    readAlbumLock,
-    releaseAlbumLock,
-} from './locks'
+export { acquireAlbumLock, cleanupStaleLocks, heartbeatAlbumLock, releaseAlbumLock } from './locks'
 
 export {
     acquireFileLock,

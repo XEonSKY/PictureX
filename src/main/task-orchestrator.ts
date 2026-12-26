@@ -5,18 +5,11 @@ import { getOrCreateMachineId } from './data/id'
 import { collectImportedSeqs, runImport } from './data/import'
 import type { ComputePoolLike, TaskCenter } from './data/jobs'
 import { analyzeAssets, countPendingAnalysis } from './data/media'
-import {
-    readAlbumSyncState,
-    syncAlbumMeta,
-    openAlbumPackage,
-    writeAlbumSyncMeta,
-} from './data/album'
-import { warmAlbumThumbnails } from './data/media/thumbs/warm'
-import { nowSeconds } from './data/util/time'
-import { queryInChunks } from './data/util/in-chunks'
+import { readAlbumSyncState, openAlbumPackage, writeAlbumSyncMeta } from './data/album'
+import { getAlbumRecord } from './data/album/registry'
+import { openAlbumStore } from './data/album/album-store'
 import type { ConfigStore } from './service'
 import type { AppDatabase } from './data/database'
-import type { ThumbTier } from './asset-rows'
 
 /**
  * 任务编排依赖：由 `createEngine` 注入并持有生命周期的资源。
@@ -42,11 +35,11 @@ export interface TaskOrchestratorDeps {
  * 路由与生命周期回调持有这些函数，不感知内部实现。
  */
 export interface TaskOrchestrator {
-    refreshAlbumCounts(albumId: string, albumRoot: string): void
+    refreshAlbumCounts(albumId: number, albumRoot: string): void
     launchAnalysis(task: TaskSummary): void
     launchImport(
         taskId: string,
-        albumId: string,
+        albumId: number,
         sourceRoot: string,
         sources?: readonly string[],
         importOptions?: {
@@ -54,7 +47,6 @@ export interface TaskOrchestrator {
             autoTagIds?: readonly string[]
         },
     ): void
-    launchWarm(taskId: string, albumId: string, size: ThumbTier, seqs?: number[]): void
     /** 等待在途流水线收敛后再关库（ENG-01）；返回是否在超时前全部收敛。 */
     drainInFlight(timeoutMs: number): Promise<boolean>
 }
@@ -70,7 +62,6 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
         database,
         taskCenter,
         logger,
-        settingsStore,
         dataDir,
         mediaCacheRoot,
         analyzePool,
@@ -130,25 +121,17 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
         return result === 'drained'
     }
 
-    function refreshAlbumCounts(albumId: string, albumRoot: string): void {
-        const dataRow = database
-            .prepare('SELECT data_dir FROM albums WHERE id = ?')
-            .get(albumId) as { data_dir: string } | undefined
-        const dataDir =
-            dataRow && dataRow.data_dir.length > 0 ? dataRow.data_dir : join(albumRoot, '.px')
-        const counts = database
-            .prepare(
-                `SELECT
-                    (SELECT COUNT(*) FROM assets
-                     WHERE album_id = ? AND deleted_at IS NULL) AS assets,
-                    (SELECT COUNT(*) FROM tags WHERE album_id = ?) AS tags,
-                    (SELECT COALESCE(MAX(seq), 0) FROM assets
-                     WHERE album_id = ?) AS max_seq`,
-            )
-            .get(albumId, albumId, albumId) as {
-            assets: number
-            tags: number
-            max_seq: number
+    function refreshAlbumCounts(albumId: number, albumRoot: string): void {
+        const record = getAlbumRecord(database, albumId)
+        if (!record || record.type !== 'normal') {
+            return
+        }
+        const dataDir = join(albumRoot, '.px')
+        const store = openAlbumStore(database, albumId)
+        const counts = {
+            assets: store.countActiveFiles(),
+            tags: store.listTags().length,
+            max_seq: store.nextFileId() - 1,
         }
         // 计数与最大序号属于机器状态：写进 index.db.meta，不写 album.json。
         writeAlbumSyncMeta(dataDir, {
@@ -156,10 +139,6 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
             counts: { assets: counts.assets, tags: counts.tags, pixivLinks: 0 },
             maxAssetSeq: counts.max_seq,
         })
-        syncAlbumMeta(database, albumId)
-        database
-            .prepare('UPDATE albums SET last_synced_at = ? WHERE id = ?')
-            .run(nowSeconds(), albumId)
     }
 
     /**
@@ -192,11 +171,10 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
                 : sourceTaskId
                   ? collectImportedSeqs(database, sourceTaskId)
                   : []
-        const albumRow = database
-            .prepare('SELECT root_path FROM albums WHERE id = ?')
-            .get(albumId) as { root_path: string } | undefined
-        const pending = seqs.length > 0 ? seqs.length : countPendingAnalysis(database, albumId)
-        if (pending === 0 || !albumRow || !albumRow.root_path) {
+        const albumRow = getAlbumRecord(database, albumId)
+        const pending =
+            seqs.length > 0 ? seqs.length : countPendingAnalysis(database, albumId, mediaCacheRoot)
+        if (pending === 0 || !albumRow || !albumRow.path) {
             taskCenter.start(task.id)
             taskCenter.complete(task.id, { analyzed: 0, failed: 0, remaining: 0 })
             return
@@ -207,7 +185,7 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
             analyzeAssets({
                 database,
                 cacheRoot: mediaCacheRoot,
-                mediaRoot: resolve(albumRow.root_path),
+                mediaRoot: resolve(albumRow.path),
                 albumId,
                 // 空序号交给分析任务自行按相册待分析状态取行，避免一次拉满整册 ID。
                 seqs: seqs.length > 0 ? seqs : undefined,
@@ -256,7 +234,7 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
      */
     function launchImport(
         taskId: string,
-        albumId: string,
+        albumId: number,
         sourceRoot: string,
         sources: readonly string[] = [],
         importOptions: {
@@ -264,14 +242,12 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
             autoTagIds?: readonly string[]
         } = {},
     ): void {
-        const row = database
-            .prepare('SELECT root_path, kind FROM albums WHERE id = ?')
-            .get(albumId) as { root_path: string; kind: string } | undefined
-        if (!row || !row.root_path || row.kind === 'linked') {
+        const row = getAlbumRecord(database, albumId)
+        if (!row || !row.path || row.type === 'link') {
             taskCenter.fail(taskId, 'IMPORT_FAILED')
             return
         }
-        const album = openAlbumPackage(row.root_path)
+        const album = openAlbumPackage(row.path)
         const deviceId = getOrCreateMachineId(dataDir)
 
         /** 分析任务 ID；首次入库时才懒创建，纯重复导入不会留下空任务记录。 */
@@ -464,133 +440,10 @@ export function createTaskOrchestrator(deps: TaskOrchestratorDeps): TaskOrchestr
         )
     }
 
-    /**
-     * 后台预热整册缩略图：分批生成直到没有待处理资产，按资产逐条上报进度。
-     *
-     * @param taskId 任务 ID
-     * @param albumId 相册 ID
-     * @param size 尺寸档位
-     * @param seqs 限定资产序号
-     * @returns 无
-     */
-    function launchWarm(taskId: string, albumId: string, size: ThumbTier, seqs?: number[]): void {
-        // 序号按固定大小分块：计数与预热都不把外部输入整批拼进 IN，避免超 SQLite 变量上限。
-        const requestedSeqs = seqs && seqs.length > 0 ? [...new Set(seqs)] : null
-        /** 统计缺图数量；固定 SQL 形态，命中语句缓存。 */
-        const countPending = (placeholders: string, batch: readonly (string | number)[]) =>
-            Number(
-                (
-                    database
-                        .prepare(
-                            `SELECT COUNT(*) AS total FROM assets a
-                             WHERE a.album_id = ? AND a.deleted_at IS NULL
-                               AND NOT EXISTS (
-                                   SELECT 1 FROM thumbs.thumb_index t
-                                   WHERE t.album_id = a.album_id AND t.asset_seq = a.seq
-                                     AND t.size = ? AND t.state = 'ready'
-                               )
-                               AND a.seq IN (${placeholders})`,
-                        )
-                        .get(albumId, size, ...batch) as { total: number } | undefined
-                )?.total ?? 0,
-            )
-        const total =
-            requestedSeqs === null
-                ? Number(
-                      (
-                          database
-                              .prepare(
-                                  `SELECT COUNT(*) AS total FROM assets a
-                                   WHERE a.album_id = ? AND a.deleted_at IS NULL
-                                     AND NOT EXISTS (
-                                         SELECT 1 FROM thumbs.thumb_index t
-                                         WHERE t.album_id = a.album_id AND t.asset_seq = a.seq
-                                           AND t.size = ? AND t.state = 'ready'
-                                     )`,
-                              )
-                              .get(albumId, size) as { total: number } | undefined
-                      )?.total ?? 0,
-                  )
-                : queryInChunks(requestedSeqs, countPending).reduce(
-                      (left, right) => left + right,
-                      0,
-                  )
-        taskCenter.start(taskId)
-        const signal = taskCenter.signal(taskId)
-        taskCenter.progress(taskId, 0, total)
-        track(
-            (async () => {
-                let queuedTotal = 0
-                let failedTotal = 0
-                let processedBase = 0
-                try {
-                    // 按 500 条一批提交：与 warmAlbumThumbnails 的单次上限一致，覆盖全部序号。
-                    const batches: (number[] | null)[] =
-                        requestedSeqs === null
-                            ? [null]
-                            : Array.from(
-                                  { length: Math.ceil(requestedSeqs.length / 500) },
-                                  (_, index) => requestedSeqs.slice(index * 500, (index + 1) * 500),
-                              )
-                    for (const batch of batches) {
-                        while (!signal.aborted) {
-                            await taskCenter.waitIfPaused(taskId, signal)
-                            let callDone = 0
-                            const result = await warmAlbumThumbnails({
-                                database,
-                                dataDir: dataDir,
-                                albumId,
-                                size,
-                                ...(batch === null ? {} : { seqs: batch }),
-                                quality: settingsStore.get('browsing.thumbnailQuality'),
-                                signal,
-                                onProgress: (done) => {
-                                    callDone = done
-                                    const completed = processedBase + done
-                                    taskCenter.progress(
-                                        taskId,
-                                        completed,
-                                        Math.max(total, completed),
-                                    )
-                                },
-                            })
-                            processedBase += callDone
-                            queuedTotal += result.queued
-                            failedTotal += result.failed
-                            if (result.stopped || signal.aborted) {
-                                break
-                            }
-                            if (result.queued === 0 && result.failed === 0) {
-                                break
-                            }
-                        }
-                        if (signal.aborted) {
-                            break
-                        }
-                    }
-                    if (signal.aborted) {
-                        taskCenter.cancel(taskId)
-                    } else if (failedTotal > 0) {
-                        taskCenter.fail(taskId, 'WARM_PARTIAL')
-                    } else {
-                        taskCenter.complete(taskId, { queued: queuedTotal })
-                    }
-                } catch {
-                    if (signal.aborted) {
-                        taskCenter.cancel(taskId)
-                    } else {
-                        taskCenter.fail(taskId, 'WARM_FAILED')
-                    }
-                }
-            })(),
-        )
-    }
-
     return {
         refreshAlbumCounts,
         launchAnalysis,
         launchImport,
-        launchWarm,
         drainInFlight,
     }
 }

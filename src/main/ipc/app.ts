@@ -18,7 +18,9 @@ import {
 } from '../../renderer/contracts'
 import type { NetworkSettings } from '../../renderer/contracts'
 import { verifyFileUrl } from '../../renderer/contracts/signing'
+import { existsSync } from 'node:fs'
 import { copyFile, writeFile } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { parseSaveBytesRequest, parseSaveMediaRequest, type SaveFilter } from '../util/save-as'
 import { resolveCachedImage } from '../protocols/cache'
 import { mainLogger } from '../util/logger'
@@ -280,6 +282,17 @@ export function registerAppIpc(context: MainIpcContext): void {
         if (failure.length > 0) {
             throw new AppError('UNAVAILABLE', `打开数据目录失败：${failure}`)
         }
+    })
+
+    ipcMain.handle(windowIpcChannels.appShowItemInFolder, (event, payload: unknown) => {
+        if (!context.isTrustedSender(event)) {
+            throw new AppError('UNAUTHORIZED', '请求来源不可信')
+        }
+        const parsed = windowIpcPayloads[windowIpcChannels.appShowItemInFolder].safeParse(payload)
+        if (!parsed.success || !isAbsolute(parsed.data) || !existsSync(parsed.data)) {
+            throw new AppError('NOT_FOUND', '文件不存在或路径非法')
+        }
+        shell.showItemInFolder(parsed.data)
     })
 
     ipcMain.handle(windowIpcChannels.appMetricsWatchStart, (event) => {

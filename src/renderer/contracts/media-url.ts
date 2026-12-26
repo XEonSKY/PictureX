@@ -8,7 +8,7 @@ export interface SignMediaUrlInput {
     /** 媒体类型 */
     readonly kind: MediaUrlKind
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 缩略图尺寸，仅 thumb 使用 */
@@ -20,15 +20,15 @@ export interface VerifiedMediaUrl {
     /** 媒体类型 */
     readonly kind: MediaUrlKind
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 缩略图尺寸 */
     readonly size: number | null
 }
 
-/** 相册 ID 正则。 */
-const albumPattern = /^[0-9a-f]{12}$/
+/** 相册 ID 文本：本地自增正整数。 */
+const albumPattern = /^[1-9][0-9]*$/
 
 /**
  * 生成带签名与有效期的媒体 URL。
@@ -48,7 +48,12 @@ export function signMediaUrl(
     ttlMs = 10 * 60_000,
     now = Date.now(),
 ): string {
-    if (!albumPattern.test(input.albumId) || !Number.isInteger(input.seq) || input.seq < 1) {
+    if (
+        !Number.isInteger(input.albumId) ||
+        input.albumId < 1 ||
+        !Number.isInteger(input.seq) ||
+        input.seq < 1
+    ) {
         throw new RangeError('媒体 URL 参数非法')
     }
     // 只有缩略图带尺寸；原图与查看器预览都走 full 段，尺寸固定为 null。
@@ -107,5 +112,5 @@ export function verifyMediaUrl(
     if (!verifyPayload(secret, payload, signature)) {
         return null
     }
-    return { kind, albumId: album, seq, size }
+    return { kind, albumId: Number(album), seq, size }
 }

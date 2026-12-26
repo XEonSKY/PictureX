@@ -24,7 +24,7 @@ import { useWindowFullscreen } from '../util/viewer/fullscreen'
 /** 组件属性。 */
 const props = defineProps<{
     /** 相册 ID */
-    albumId: string
+    albumId: number
     /** 资产序号 */
     seq: number
     /** 原文件地址，直出模式下作为后备来源 */

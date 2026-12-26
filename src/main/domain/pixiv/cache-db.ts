@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { cleanupLegacyDataLayout } from '../../data/util/data-layout'
+import { openSqliteDatabase, type SqliteDatabase } from '../../data/database/sqlite'
+import { pixivCacheSchemaSql } from '../../data/database/cache-schema'
 import { pixivCacheDbPath } from './paths'
 import { nowSeconds } from '../../data/util/time'
 
@@ -13,34 +13,16 @@ import { nowSeconds } from '../../data/util/time'
  * 每次读写按需打开连接并在本次操作结束时关闭，写入同步提交；缓存丢失只影响命中率。
  */
 
-/** 缓存表结构。 */
-const cacheSchema = `
-    CREATE TABLE IF NOT EXISTS cache_kv (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-    );
-`
-
 /**
  * 打开（或复用）Pixiv 缓存数据库。
  *
  * @param engineDataDir 引擎数据目录
  * @returns 数据库连接
  */
-function openPixivCacheDb(engineDataDir: string): DatabaseSync {
+function openPixivCacheDb(engineDataDir: string): SqliteDatabase {
     const path = pixivCacheDbPath(engineDataDir)
     mkdirSync(dirname(path), { recursive: true })
-    const db = new DatabaseSync(path)
-    db.exec('PRAGMA busy_timeout = 5000')
-    db.exec('PRAGMA journal_mode = DELETE')
-    db.exec('PRAGMA synchronous = NORMAL')
-    db.exec(cacheSchema)
-    db.exec(
-        `UPDATE cache_kv SET updated_at = CAST(updated_at / 1000 AS INTEGER)
-         WHERE updated_at > 100000000000`,
-    )
-    return db
+    return openSqliteDatabase(path, { schema: pixivCacheSchemaSql })
 }
 
 /**
@@ -52,7 +34,7 @@ function openPixivCacheDb(engineDataDir: string): DatabaseSync {
  * @returns 无
  */
 export function writePixivCacheValue(engineDataDir: string, key: string, value: unknown): void {
-    let db: DatabaseSync | null = null
+    let db: SqliteDatabase | null = null
     try {
         db = openPixivCacheDb(engineDataDir)
         db.prepare(
@@ -74,7 +56,7 @@ export function writePixivCacheValue(engineDataDir: string, key: string, value: 
  * @returns 无
  */
 export function deletePixivCacheValue(engineDataDir: string, key: string): void {
-    let db: DatabaseSync | null = null
+    let db: SqliteDatabase | null = null
     try {
         db = openPixivCacheDb(engineDataDir)
         db.prepare('DELETE FROM cache_kv WHERE key = ?').run(key)
@@ -96,7 +78,7 @@ export function listPixivCacheValuesByPrefix(
     engineDataDir: string,
     prefix: string,
 ): Array<{ key: string; value: unknown }> {
-    let db: DatabaseSync | null = null
+    let db: SqliteDatabase | null = null
     try {
         db = openPixivCacheDb(engineDataDir)
         const escaped = prefix.replace(/[\\%_]/g, '\\$&')
@@ -127,7 +109,7 @@ export function listPixivCacheValuesByPrefix(
  * @returns 无
  */
 export function deletePixivCacheValuesByPrefix(engineDataDir: string, prefix: string): void {
-    let db: DatabaseSync | null = null
+    let db: SqliteDatabase | null = null
     try {
         db = openPixivCacheDb(engineDataDir)
         const escaped = prefix.replace(/[\\%_]/g, '\\$&')
@@ -137,17 +119,4 @@ export function deletePixivCacheValuesByPrefix(engineDataDir: string, prefix: st
     } finally {
         db?.close()
     }
-}
-
-/**
- * 清理旧版本散落的 Pixiv 数据。
- *
- * 旧目录里的图片与 JSON 缓存都能联网重建，升级后直接删除，不做迁移。
- *
- * @param engineDataDir 引擎数据目录
- * @returns 无
- */
-export function cleanupLegacyPixivData(engineDataDir: string): void {
-    // 全部旧 Pixiv 路径与旧插件宿主目录由运行时数据布局清理统一负责。
-    cleanupLegacyDataLayout(engineDataDir)
 }

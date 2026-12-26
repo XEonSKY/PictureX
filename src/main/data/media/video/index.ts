@@ -34,4 +34,4 @@ export {
     VideoTranscodeQueue,
 } from './transcode'
 export type { VideoTranscodeRequest } from './transcode'
-export { getVideoSprite, videoSpriteCachePath } from './sprite'
+export { getVideoSprite } from './sprite'

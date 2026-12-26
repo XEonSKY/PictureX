@@ -1,53 +1,77 @@
-import { randomBytes } from 'node:crypto'
 import type { AppDatabase } from '../database'
-import { fromUnixSeconds, toUnixSeconds } from '../util/time'
-import { normalizeDisplayKey, normalizeDisplayKeys, parseDisplayNames } from './display-key'
+import { openAlbumStore, type AlbumTagRow } from '../album/album-store'
+import { listAlbumRecords } from '../album/registry'
+import { fromUnixSeconds, nowSeconds } from '../util/time'
+import { normalizeDisplayKeys, parseDisplayNames } from './display-key'
 
-/** 标签来源。 */
+/**
+ * 一次聚合相册内各标签的活动资产数，避免逐标签查询的 N+1 扫描。
+ *
+ * @param store 相册库
+ * @returns 标签 ID → 活动资产数
+ */
+function countActiveAssetsByTag(store: ReturnType<typeof openAlbumStore>): Map<number, number> {
+    const rows = store
+        .prepare(
+            `SELECT ft.tag_id AS tag_id, COUNT(*) AS total
+             FROM album_file_tags ft
+             JOIN album_files f ON f.album_id = ft.album_id AND f.file_id = ft.file_id
+             WHERE ft.album_id = ? AND f.deleted_at IS NULL
+             GROUP BY ft.tag_id`,
+        )
+        .all(store.albumId) as { tag_id: number; total: number }[]
+    return new Map(rows.map((row) => [Number(row.tag_id), Number(row.total)]))
+}
+
+/** 标签来源（相册标签统一视为本地标签）。 */
 type TagOrigin = 'local' | 'pixiv'
 
-/** 标签行。 */
+/** 标签行（对外结构；`id` 为 `<album_id>:<tag_id>` 组合标识）。 */
 export interface TagRow {
+    /** 标签组合标识 */
     id: string
+    /** 所属相册 ID */
+    albumId: number
+    /** 原始名称 */
     name: string
+    /** 归一化键 */
     nameKey: string
+    /** 展示名 */
     displayName: string
+    /** 多语言展示名 */
     displayNames: Record<string, string>
+    /** 来源 */
     origin: TagOrigin
+    /** 颜色 */
     color: string | null
+    /** 活动资产计数 */
     assetCount: number
+    /** 创建时间（毫秒，对外兼容） */
     createdAt: number
+    /** 更新时间（毫秒，对外兼容） */
     updatedAt: number
 }
 
 /** 创建标签参数。 */
 export interface CreateTagInput {
-    /** 创建后需要刷新缓存的相册；省略时只写入全局表 */
-    albumId?: string
+    /** 所属相册 ID */
+    albumId: number
+    /** 原始名称 */
     name: string
+    /** 展示名 */
     displayName?: string
+    /** 多语言展示名 */
     displayNames?: Record<string, string>
+    /** 来源 */
     origin?: TagOrigin
+    /** 颜色 */
     color?: string | null
+    /** 当前时间（毫秒） */
     now?: number
 }
 
-/** 数据库原始行。 */
-export interface RawTagRow {
-    id: string
-    name: string
-    name_key: string
-    display_name: string
-    display_names: string
-    origin: string
-    color: string | null
-    asset_count: number
-    created_at: number
-    updated_at: number
-}
-
 /**
- * 归一化标签名，作为唯一键。
+ * 归一化标签名，作为相册内唯一键。
  *
  * @param name 原始名称
  * @returns 归一化名称
@@ -57,640 +81,377 @@ export function normalizeTagKey(name: string): string {
 }
 
 /**
- * 映射数据库行。
+ * 生成对外标签组合标识。
  *
- * @param row 原始行
+ * @param albumId 相册 ID
+ * @param tagId 相册内标签 ID
+ * @returns 组合标识
+ */
+export function tagIdOf(albumId: number, tagId: number): string {
+    return `${String(albumId)}:${String(tagId)}`
+}
+
+/**
+ * 解析标签标识（组合字符串或纯数字）。
+ *
+ * @param value 标识
+ * @param fallbackAlbumId 纯数字时的所属相册
+ * @returns 相册与本地标签 ID；非法时为 null
+ */
+export function parseTagId(
+    value: string | number,
+    fallbackAlbumId?: number,
+): { albumId: number; tagId: number } | null {
+    if (typeof value === 'number') {
+        return Number.isInteger(value) && value > 0 && fallbackAlbumId !== undefined
+            ? { albumId: fallbackAlbumId, tagId: value }
+            : null
+    }
+    const match = /^([1-9][0-9]*):([1-9][0-9]*)$/.exec(value)
+    if (match?.[1] && match[2]) {
+        return { albumId: Number(match[1]), tagId: Number(match[2]) }
+    }
+    if (/^[1-9][0-9]*$/.test(value) && fallbackAlbumId !== undefined) {
+        return { albumId: fallbackAlbumId, tagId: Number(value) }
+    }
+    return null
+}
+
+/**
+ * 统计单个标签在本相册的活动资产数。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param tagId 本地标签 ID
+ * @returns 活动资产数
+ */
+function tagAssetCount(database: AppDatabase, albumId: number, tagId: number): number {
+    return openAlbumStore(database, albumId).listTagFileIds(tagId).length
+}
+
+/**
+ * 把相册标签行转换为对外标签行。
+ *
+ * @param database 应用数据库
+ * @param row 相册标签行
+ * @param assetCount 活动资产数（省略时现算）
  * @returns 标签行
  */
-export function toTagRow(row: RawTagRow): TagRow {
+export function toTagRow(database: AppDatabase, row: AlbumTagRow, assetCount?: number): TagRow {
     return {
-        id: row.id,
+        id: tagIdOf(row.album_id, row.tag_id),
+        albumId: row.album_id,
         name: row.name,
         nameKey: row.name_key,
         displayName: row.display_name,
         displayNames: parseDisplayNames(row.display_names),
-        origin: row.origin === 'pixiv' ? 'pixiv' : 'local',
+        origin: 'local',
         color: row.color,
-        assetCount: row.asset_count,
+        assetCount: assetCount ?? tagAssetCount(database, row.album_id, row.tag_id),
         createdAt: fromUnixSeconds(row.created_at),
         updatedAt: fromUnixSeconds(row.updated_at),
     }
 }
 
 /**
- * 按显示名查找全局标签，用于统一多语言同名标签。
+ * 在相册内查找显示名命中的已有标签。
  *
  * @param database 应用数据库
- * @param displayName 显示名
- * @returns 命中的标签行，未命中返回 null
+ * @param albumId 相册 ID
+ * @param displayName 展示名
+ * @param displayNames 多语言展示名
+ * @returns 命中的相册标签行或 undefined
  */
-function findByDisplayName(database: AppDatabase, displayName: string): RawTagRow | null {
-    const normalized = normalizeDisplayKey(displayName)
-    if (normalized.length === 0) {
-        return null
-    }
-    // 走显示名索引表：命中即返回，不再把 global_tags 全表取回逐行做归一化比较。
-    // 计数走 tag_counts 聚合表，不再对每个标签做一次 asset_tags 子查询。
-    const row = database
-        .prepare(
-            `SELECT g.*, COALESCE(c.assets, 0) AS asset_count
-             FROM global_tag_names AS n
-             JOIN global_tags AS g ON g.id = n.tag_id
-             LEFT JOIN tag_counts AS c ON c.tag_id = g.id
-             WHERE n.display_key = ?
-             ORDER BY g.created_at ASC
-             LIMIT 1`,
-        )
-        .get(normalized) as unknown as RawTagRow | undefined
-    return row ?? null
-}
-
-/**
- * 同步标签的显示名索引行。
- *
- * 显示名或语言显示名变化后必须重建索引行，否则查找仍会命中旧名字。
- *
- * @param database 应用数据库
- * @param tagId 标签 ID
- * @param displayName 主显示名
- * @param displayNames 各语言显示名
- * @returns 无
- */
-export function syncTagDisplayNameKeys(
+function findByDisplayName(
     database: AppDatabase,
-    tagId: string,
+    albumId: number,
     displayName: string,
     displayNames: Record<string, string>,
-): void {
-    database.prepare('DELETE FROM global_tag_names WHERE tag_id = ?').run(tagId)
-    const insert = database.prepare(
-        'INSERT OR IGNORE INTO global_tag_names (tag_id, display_key) VALUES (?, ?)',
-    )
-    for (const key of normalizeDisplayKeys(displayName, displayNames)) {
-        insert.run(tagId, key)
+): AlbumTagRow | undefined {
+    const keys = new Set(normalizeDisplayKeys(displayName, displayNames))
+    if (keys.size === 0) {
+        return undefined
     }
+    return openAlbumStore(database, albumId)
+        .listTags()
+        .find((tag) => {
+            const parsed = parseDisplayNames(tag.display_names)
+            return normalizeDisplayKeys(tag.display_name, parsed).some((key) => keys.has(key))
+        })
 }
 
 /**
- * 补齐缺失显示名索引行的标签。
- *
- * 用于批量并入历史标签后一次性对齐索引，避免逐个标签重建。
+ * 创建或复用相册内标签。
  *
  * @param database 应用数据库
- * @returns 无
- */
-function syncMissingTagDisplayNameKeys(database: AppDatabase): void {
-    const rows = database
-        .prepare(
-            `SELECT g.id AS id, g.display_name AS display_name, g.display_names AS display_names
-             FROM global_tags AS g
-             WHERE NOT EXISTS (SELECT 1 FROM global_tag_names AS n WHERE n.tag_id = g.id)`,
-        )
-        .all() as { id: string; display_name: string; display_names: string }[]
-    for (const row of rows) {
-        syncTagDisplayNameKeys(
-            database,
-            row.id,
-            row.display_name,
-            parseDisplayNames(row.display_names),
-        )
-    }
-}
-
-/**
- * 读取标签的全局资产计数。
- *
- * @param database 应用数据库
- * @param tagId 标签 ID
- * @returns 使用该标签的资产数量
- */
-function globalCount(database: AppDatabase, tagId: string): number {
-    const row = database.prepare('SELECT assets FROM tag_counts WHERE tag_id = ?').get(tagId) as
-        { assets: number } | undefined
-    return row?.assets ?? 0
-}
-
-/**
- * 读取标签在指定相册内的资产计数。
- *
- * @param database 应用数据库
- * @param albumId 相册 ID
- * @param tagId 标签 ID
- * @returns 相册内使用该标签的资产数量
- */
-function albumCount(database: AppDatabase, albumId: string, tagId: string): number {
-    const row = database
-        .prepare('SELECT COUNT(*) AS total FROM asset_tags WHERE album_id = ? AND tag_id = ?')
-        .get(albumId, tagId) as { total: number }
-    return row.total
-}
-
-/**
- * 用全局表刷新相册标签缓存。
- *
- * 相册的 `tags` 表只保存本相册用到的标签定义，属于可丢弃的缓存；
- * 已存在但暂无资产使用的标签会保留下来，避免同步冲突判断丢失定义。
- *
- * @param database 应用数据库
- * @param albumId 相册 ID
- * @param now 当前时间
- * @returns 无
- */
-export function syncAlbumTagCache(
-    database: AppDatabase,
-    albumId: string,
-    now: number = Date.now(),
-): void {
-    // 全局已删除的标签不再保留缓存。
-    database
-        .prepare('DELETE FROM tags WHERE album_id = ? AND id NOT IN (SELECT id FROM global_tags)')
-        .run(albumId)
-    // 补入本相册资产用到、但缓存里还没有的标签。
-    database
-        .prepare(
-            `INSERT OR IGNORE INTO tags (album_id, id, name, name_key, display_name, display_names,
-                origin, color, asset_count, created_at, updated_at)
-             SELECT ?, g.id, g.name, g.name_key, g.display_name, g.display_names,
-                g.origin, g.color, 0, g.created_at, ?
-             FROM global_tags AS g
-             WHERE EXISTS (SELECT 1 FROM asset_tags a
-                 WHERE a.album_id = ? AND a.tag_id = g.id)`,
-        )
-        .run(albumId, toUnixSeconds(now), albumId)
-    // 全局改名或合并后同步缓存字段。
-    database
-        .prepare(
-            `UPDATE tags SET name = g.name, name_key = g.name_key,
-                display_name = g.display_name, display_names = g.display_names,
-                origin = g.origin, color = g.color, updated_at = ?
-             FROM global_tags AS g
-             WHERE tags.album_id = ? AND tags.id = g.id`,
-        )
-        .run(toUnixSeconds(now), albumId)
-    // 刷新相册内计数：先清空再按一次 GROUP BY 回填，避免逐标签相关子查询。
-    database.prepare('UPDATE tags SET asset_count = 0 WHERE album_id = ?').run(albumId)
-    database
-        .prepare(
-            `UPDATE tags SET asset_count = c.assets
-             FROM (
-                 SELECT tag_id, COUNT(*) AS assets
-                 FROM asset_tags WHERE album_id = ? GROUP BY tag_id
-             ) AS c
-             WHERE tags.album_id = ? AND tags.id = c.tag_id`,
-        )
-        .run(albumId, albumId)
-}
-
-/**
- * 重建所有使用该标签的相册缓存。
- *
- * @param database 应用数据库
- * @param tagId 标签 ID
- * @param now 当前时间
- * @returns 无
- */
-function syncAlbumsUsing(database: AppDatabase, tagId: string, now: number): void {
-    const rows = database
-        .prepare('SELECT DISTINCT album_id FROM asset_tags WHERE tag_id = ?')
-        .all(tagId) as { album_id: string }[]
-    const cacheRows = database
-        .prepare('SELECT DISTINCT album_id FROM tags WHERE id = ?')
-        .all(tagId) as { album_id: string }[]
-    const albums = new Set([
-        ...rows.map((row) => row.album_id),
-        ...cacheRows.map((row) => row.album_id),
-    ])
-    for (const albumId of albums) {
-        syncAlbumTagCache(database, albumId, now)
-    }
-}
-
-/**
- * 把历史遗留的相册标签统一到全局表，并重建缓存。
- *
- * 同名标签只保留最早创建的全局 ID；相册内引用旧 ID 的资产关联会被改写到新 ID。
- * 函数幂等，可在每次启动时执行。
- *
- * @param database 应用数据库
- * @param now 当前时间
- * @returns 无
- */
-export function normalizeTagStore(database: AppDatabase, now: number = Date.now()): void {
-    database.transaction(() => {
-        // 同步或旧版本可能在相册表里留下全局表没有的标签，先并入全局表。
-        // 没有新行时这条语句本身就是空操作，不会产生写入。
-        database
-            .prepare(
-                `INSERT OR IGNORE INTO global_tags
-                    (id, name, name_key, display_name, display_names, origin, color,
-                     created_at, updated_at)
-                 SELECT id, name, name_key, display_name, display_names, origin, color,
-                    created_at, updated_at
-                 FROM tags ORDER BY created_at ASC`,
-            )
-            .run()
-        const globals = database.prepare('SELECT id, name_key FROM global_tags').all() as {
-            id: string
-            name_key: string
-        }[]
-        const idByKey = new Map(globals.map((row) => [row.name_key, row.id]))
-
-        // 批量并入的历史标签要补齐显示名索引，否则按显示名查找会漏掉它们。
-        syncMissingTagDisplayNameKeys(database)
-
-        // 只有「与全局键不一致」的缓存行才需要改写关联；键一致的缓存行本来就是目标状态。
-        const cacheRows = database
-            .prepare(
-                `SELECT t.album_id AS album_id, t.id AS id, t.name_key AS name_key
-                 FROM tags AS t
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM global_tags AS g
-                     WHERE g.id = t.id AND g.name_key = t.name_key
-                 )`,
-            )
-            .all() as {
-            album_id: string
-            id: string
-            name_key: string
-        }[]
-        for (const row of cacheRows) {
-            const target = idByKey.get(row.name_key)
-            if (!target || target === row.id) {
-                continue
-            }
-            database
-                .prepare(
-                    `UPDATE OR IGNORE asset_tags SET tag_id = ?
-                     WHERE album_id = ? AND tag_id = ?`,
-                )
-                .run(target, row.album_id, row.id)
-            database
-                .prepare('DELETE FROM asset_tags WHERE album_id = ? AND tag_id = ?')
-                .run(row.album_id, row.id)
-        }
-
-        // 缓存全量重写代价与相册数成正比，启动时不该为没变化的相册付这笔钱：
-        // 先用一条 UNION 查询找出「定义缺失/多余/字段或计数不一致」的相册，只刷新它们。
-        const stale = database
-            .prepare(
-                `SELECT DISTINCT album_id FROM tags AS t
-                  WHERE NOT EXISTS (SELECT 1 FROM global_tags AS g WHERE g.id = t.id)
-                 UNION
-                 SELECT DISTINCT a.album_id FROM asset_tags AS a
-                  WHERE NOT EXISTS (
-                      SELECT 1 FROM tags AS t WHERE t.album_id = a.album_id AND t.id = a.tag_id
-                  )
-                 UNION
-                 SELECT DISTINCT t.album_id FROM tags AS t
-                  JOIN global_tags AS g ON g.id = t.id
-                  WHERE t.name <> g.name OR t.name_key <> g.name_key
-                     OR t.display_name <> g.display_name OR t.display_names <> g.display_names
-                     OR t.origin <> g.origin OR t.color IS NOT g.color
-                 UNION
-                 SELECT DISTINCT t.album_id FROM tags AS t
-                  WHERE t.asset_count <> (
-                      SELECT COUNT(*) FROM asset_tags AS a
-                      WHERE a.album_id = t.album_id AND a.tag_id = t.id
-                  )`,
-            )
-            .all() as { album_id: string }[]
-        for (const row of stale) {
-            syncAlbumTagCache(database, row.album_id, now)
-        }
-    })
-}
-
-/**
- * 创建或复用全局标签。
- *
- * 同名只保留一个标签；显示名更新不影响标签 ID。
- *
- * @param database 应用数据库
- * @param input 创建参数
+ * @param input 标签参数
  * @returns 标签行
- * @throws {RangeError} 名称为空时抛出
  */
 export function createOrGetTag(database: AppDatabase, input: CreateTagInput): TagRow {
+    const store = openAlbumStore(database, input.albumId)
     const name = input.name.trim()
-    if (name.length === 0) {
-        throw new RangeError('标签名不能为空')
-    }
     const nameKey = normalizeTagKey(name)
-    const now = input.now ?? Date.now()
-
-    return database.transaction(() => {
-        const displayName = input.displayName?.trim()
-        let existing = database
-            .prepare(
-                'SELECT id, name, name_key, display_name, display_names, origin, color, created_at, updated_at FROM global_tags WHERE name_key = ?',
-            )
-            .get(nameKey) as Omit<RawTagRow, 'asset_count'> | undefined
-        if (!existing && displayName) {
-            const matched = findByDisplayName(database, displayName)
-            if (matched) {
-                existing = matched
-            }
-        }
-
-        let tagId: string
-        if (existing) {
-            tagId = existing.id
-            const mergedNames = {
-                ...parseDisplayNames(existing.display_names),
-                ...(input.displayNames ?? {}),
-            }
-            const nextDisplayName = displayName || existing.display_name
-            const changed =
-                nextDisplayName !== existing.display_name ||
-                JSON.stringify(mergedNames) !== existing.display_names
-            if (changed) {
-                database
-                    .prepare(
-                        `UPDATE global_tags SET display_name = ?, display_names = ?, updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(nextDisplayName, JSON.stringify(mergedNames), toUnixSeconds(now), tagId)
-                syncTagDisplayNameKeys(database, tagId, nextDisplayName, mergedNames)
-            }
-        } else {
-            tagId = randomBytes(6).toString('hex')
-            const finalDisplayName = displayName || name
-            const displayNames = input.displayNames ?? {}
-            database
-                .prepare(
-                    `INSERT INTO global_tags (id, name, name_key, display_name, display_names,
-                        origin, color, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                )
-                .run(
-                    tagId,
-                    name,
-                    nameKey,
-                    finalDisplayName,
-                    JSON.stringify(displayNames),
-                    input.origin ?? 'local',
-                    input.color ?? null,
-                    toUnixSeconds(now),
-                    toUnixSeconds(now),
-                )
-            syncTagDisplayNameKeys(database, tagId, finalDisplayName, displayNames)
-        }
-
-        // 相册侧不再维护一份「标签定义副本」：全局表就是唯一真源，
-        // 相册内可见性由 tag_album_counts 的计量行决定（显式创建时补一条 0 计量行）。
-        if (input.albumId) {
-            // 相册侧保留一份定义副本：跨设备同步与冲突检测读的是这张表。
-            // 计数只在副本里记录，权威计数由 tag_album_counts 维护。
-            database
-                .prepare(
-                    `INSERT OR IGNORE INTO tags (album_id, id, name, name_key, display_name,
-                        display_names, origin, color, asset_count, created_at, updated_at)
-                     SELECT ?, g.id, g.name, g.name_key, g.display_name, g.display_names,
-                        g.origin, g.color, 0, g.created_at, ?
-                     FROM global_tags AS g WHERE g.id = ?`,
-                )
-                .run(input.albumId, toUnixSeconds(now), tagId)
-            database
-                .prepare(
-                    `INSERT OR IGNORE INTO tag_album_counts (tag_id, album_id, assets)
-                     VALUES (?, ?, 0)`,
-                )
-                .run(tagId, input.albumId)
-        }
-
-        const row = database
-            .prepare('SELECT * FROM global_tags WHERE id = ?')
-            .get(tagId) as unknown as RawTagRow
-        return toTagRow({
-            ...row,
-            asset_count: input.albumId
-                ? albumCount(database, input.albumId, tagId)
-                : globalCount(database, tagId),
-        })
+    const now = nowSeconds()
+    const existing =
+        store.findTagByNameKey(nameKey) ??
+        findByDisplayName(
+            database,
+            input.albumId,
+            input.displayName ?? name,
+            input.displayNames ?? {},
+        )
+    if (existing) {
+        return toTagRow(database, existing)
+    }
+    const displayName = (input.displayName ?? name).trim()
+    const tagId = store.insertTag({
+        name,
+        name_key: nameKey,
+        display_name: displayName,
+        display_names: JSON.stringify(input.displayNames ?? {}),
+        color: input.color ?? null,
+        created_at: nowSeconds(),
+        updated_at: now,
     })
+    const created = store.getTag(tagId)
+    if (!created) {
+        throw new Error('创建标签失败')
+    }
+    return toTagRow(database, created, 0)
 }
 
 /**
  * 设置标签在指定语言下的显示名。
  *
  * @param database 应用数据库
- * @param tagId 标签 ID
+ * @param tagId 标签组合标识（或纯数字配合 albumId）
  * @param language 语言代码
  * @param name 显示名
- * @param now 当前时间
+ * @param albumId 纯数字标识时的相册 ID
  * @returns 更新后的标签行；标签不存在返回 null
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function setTagDisplayName(
     database: AppDatabase,
-    tagId: string,
+    tagId: string | number,
     language: string,
     name: string,
-    now: number = Date.now(),
+    albumId?: number,
 ): TagRow | null {
-    return database.transaction(() => {
-        const existing = database.prepare('SELECT * FROM global_tags WHERE id = ?').get(tagId) as
-            RawTagRow | undefined
-        if (!existing) {
-            return null
-        }
-        const displayNames = parseDisplayNames(existing.display_names)
-        displayNames[language] = name.trim()
-        database
-            .prepare('UPDATE global_tags SET display_names = ?, updated_at = ? WHERE id = ?')
-            .run(JSON.stringify(displayNames), toUnixSeconds(now), tagId)
-        syncTagDisplayNameKeys(database, tagId, existing.display_name, displayNames)
-        syncAlbumsUsing(database, tagId, now)
-        return toTagRow({
-            ...existing,
-            display_names: JSON.stringify(displayNames),
-            updated_at: toUnixSeconds(now),
-            asset_count: globalCount(database, tagId),
-        })
+    const ref = parseTagId(tagId, albumId)
+    if (!ref) {
+        return null
+    }
+    const store = openAlbumStore(database, ref.albumId)
+    const existing = store.getTag(ref.tagId)
+    if (!existing) {
+        return null
+    }
+    const displayNames = parseDisplayNames(existing.display_names)
+    displayNames[language] = name.trim()
+    store.updateTag(ref.tagId, {
+        display_names: JSON.stringify(displayNames),
+        updated_at: nowSeconds(),
     })
+    const updated = store.getTag(ref.tagId)
+    return updated ? toTagRow(database, updated, undefined) : null
 }
 
 /**
- * 列出相册缓存中的标签，仅包含本相册图片用到的标签。
+ * 列出相册内标签（按活动资产数降序）。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @returns 标签行
  */
-export function listTags(database: AppDatabase, albumId: string): TagRow[] {
-    const rows = database
-        .prepare(
-            `SELECT g.*, COALESCE(c.assets, 0) AS asset_count
-             FROM tag_album_counts AS c
-             JOIN global_tags AS g ON g.id = c.tag_id
-             WHERE c.album_id = ?
-             ORDER BY c.assets DESC, g.name_key ASC`,
+export function listTags(database: AppDatabase, albumId: number): TagRow[] {
+    const store = openAlbumStore(database, albumId)
+    const counts = countActiveAssetsByTag(store)
+    return store
+        .listTags()
+        .map((tag) => toTagRow(database, tag, counts.get(tag.tag_id) ?? 0))
+        .sort(
+            (left, right) =>
+                right.assetCount - left.assetCount || left.nameKey.localeCompare(right.nameKey),
         )
-        .all(albumId) as unknown as RawTagRow[]
-    return rows.map(toTagRow)
 }
 
 /**
- * 按 ID 读取单个全局标签（含资产计数）。
+ * 按标识读取单个标签（含活动资产计数）。
  *
  * @param database 应用数据库
- * @param id 标签 ID
+ * @param id 标签组合标识
  * @returns 标签行；不存在时返回 null
  */
 export function getGlobalTag(database: AppDatabase, id: string): TagRow | null {
-    const row = database
-        .prepare(
-            `SELECT g.*, COALESCE(c.assets, 0) AS asset_count
-             FROM global_tags AS g
-             LEFT JOIN tag_counts AS c ON c.tag_id = g.id
-             WHERE g.id = ?`,
-        )
-        .get(id) as unknown as RawTagRow | undefined
-    return row ? toTagRow(row) : null
+    const ref = parseTagId(id)
+    if (!ref) {
+        return null
+    }
+    try {
+        const store = openAlbumStore(database, ref.albumId)
+        const row = store.getTag(ref.tagId)
+        return row ? toTagRow(database, row, store.listTagFileIds(ref.tagId).length) : null
+    } catch {
+        return null
+    }
 }
 
 /**
- * 列出全局标签及全局资产计数。
+ * 列出全部相册标签并按全局活动资产数排序。
  *
  * @param database 应用数据库
  * @returns 标签行
  */
 export function listGlobalTags(database: AppDatabase): TagRow[] {
-    // 计数表由触发器维护，这里只读一份索引表；不再每次查询做全表分组。
-    const rows = database
-        .prepare(
-            `SELECT g.*, COALESCE(c.assets, 0) AS asset_count
-             FROM global_tags AS g
-             LEFT JOIN tag_counts AS c ON c.tag_id = g.id
-             ORDER BY asset_count DESC, g.name_key ASC`,
-        )
-        .all() as unknown as RawTagRow[]
-    return rows.map(toTagRow)
+    const tags: TagRow[] = []
+    for (const album of listAlbumRecords(database)) {
+        try {
+            const store = openAlbumStore(database, album.album_id)
+            const counts = countActiveAssetsByTag(store)
+            for (const row of store.listTags()) {
+                tags.push(toTagRow(database, row, counts.get(row.tag_id) ?? 0))
+            }
+        } catch {
+            // 离线相册的标签库不可读时跳过该册。
+        }
+    }
+    return tags.sort(
+        (left, right) =>
+            right.assetCount - left.assetCount || left.nameKey.localeCompare(right.nameKey),
+    )
 }
 
 /**
- * 把标签关联到资产并刷新计数。
+ * 把标签关联到资产。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @param assetSeq 资产序号
- * @param tagId 标签 ID
- * @param now 当前时间
- * @returns 关联后标签在本相册内的资产计数
+ * @param tagId 标签标识（可来自其它相册，会按名称在本相册复用/创建）
+ * @returns 关联后标签在本相册内的活动资产计数
  */
 export function attachTag(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     assetSeq: number,
-    tagId: string,
-    now: number = Date.now(),
+    tagId: string | number,
 ): number {
-    const count = database.transaction(() => {
-        const inserted = database
-            .prepare(
-                `INSERT OR IGNORE INTO asset_tags (album_id, asset_seq, tag_id, created_at)
-                 VALUES (?, ?, ?, ?)`,
-            )
-            .run(albumId, assetSeq, tagId, toUnixSeconds(now))
-        // 全局/相册计数由 asset_tags 上的触发器维护；相册定义副本的 asset_count 供同步
-        // 与冲突检测读取，这里按增量同步一次，不再整册重算。
-        if (Number(inserted.changes) > 0) {
-            // 相册定义副本按需补行：跨相册复制时目标相册可能还没有这条标签。
-            database
-                .prepare(
-                    `INSERT OR IGNORE INTO tags (album_id, id, name, name_key, display_name,
-                        display_names, origin, color, asset_count, created_at, updated_at)
-                     SELECT ?, g.id, g.name, g.name_key, g.display_name, g.display_names,
-                        g.origin, g.color, 0, g.created_at, ?
-                     FROM global_tags AS g WHERE g.id = ?`,
-                )
-                .run(albumId, toUnixSeconds(now), tagId)
-            database
-                .prepare(
-                    'UPDATE tags SET asset_count = asset_count + 1 WHERE album_id = ? AND id = ?',
-                )
-                .run(albumId, tagId)
+    const store = openAlbumStore(database, albumId)
+    let localTagId: number | null = null
+    const ref = parseTagId(tagId, albumId)
+    if (ref) {
+        if (ref.albumId === albumId) {
+            localTagId = store.getTag(ref.tagId) ? ref.tagId : null
+        } else {
+            try {
+                const sourceStore = openAlbumStore(database, ref.albumId)
+                const source = sourceStore.getTag(ref.tagId)
+                if (source) {
+                    const existing = store.findTagByNameKey(source.name_key)
+                    localTagId =
+                        existing?.tag_id ??
+                        store.insertTag({
+                            name: source.name,
+                            name_key: source.name_key,
+                            display_name: source.display_name,
+                            display_names: source.display_names,
+                            color: source.color,
+                            created_at: nowSeconds(),
+                            updated_at: nowSeconds(),
+                        })
+                }
+            } catch {
+                localTagId = null
+            }
         }
-        return albumCount(database, albumId, tagId)
-    })
-    return count
+    }
+    if (localTagId === null) {
+        return 0
+    }
+    store.attachTag(assetSeq, localTagId, nowSeconds())
+    return store.listTagFileIds(localTagId).length
 }
 
 /**
- * 解除标签与资产的关联并刷新计数。
+ * 解除标签与资产的关联。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @param assetSeq 资产序号
- * @param tagId 标签 ID
- * @returns 解除后标签在本相册内的资产计数
+ * @param tagId 标签标识
+ * @returns 解除后标签在本相册内的活动资产计数
  */
 export function detachTag(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     assetSeq: number,
-    tagId: string,
+    tagId: string | number,
 ): number {
-    const count = database.transaction(() => {
-        const removed = database
-            .prepare('DELETE FROM asset_tags WHERE album_id = ? AND asset_seq = ? AND tag_id = ?')
-            .run(albumId, assetSeq, tagId)
-        if (Number(removed.changes) > 0) {
-            database
-                .prepare(
-                    'UPDATE tags SET asset_count = MAX(0, asset_count - 1) WHERE album_id = ? AND id = ?',
-                )
-                .run(albumId, tagId)
-        }
-        return albumCount(database, albumId, tagId)
-    })
-    return count
+    const store = openAlbumStore(database, albumId)
+    const ref = parseTagId(tagId, albumId)
+    if (!ref || ref.albumId !== albumId) {
+        return 0
+    }
+    store.detachTag(assetSeq, ref.tagId)
+    return store.listTagFileIds(ref.tagId).length
 }
 
 /**
  * 合并标签：把源标签的资产关联迁移到目标标签并删除源标签。
  *
- * 合并作用于全局：所有相册中引用源标签的关联都会迁移。
+ * 当前实现在同一相册内完整合并；跨相册时只合并同相册内与源标签同名的标签。
  *
  * @param database 应用数据库
- * @param sourceId 源标签 ID
- * @param targetId 目标标签 ID
- * @param now 当前时间
- * @returns 合并后目标标签的全局资产计数
- * @throws {RangeError} 源与目标相同时抛出
+ * @param sourceId 源标签标识
+ * @param targetId 目标标签标识
+ * @returns 合并后目标标签的活动资产计数
+ * @throws {RangeError} 源与目标相同或目标不存在时抛出
  */
-export function mergeTags(
-    database: AppDatabase,
-    sourceId: string,
-    targetId: string,
-    now: number = Date.now(),
-): number {
+export function mergeTags(database: AppDatabase, sourceId: string, targetId: string): number {
     if (sourceId === targetId) {
         throw new RangeError('不能合并到自身')
     }
-    return database.transaction(() => {
-        const target = database.prepare('SELECT id FROM global_tags WHERE id = ?').get(targetId) as
-            { id: string } | undefined
-        if (!target) {
-            throw new RangeError('目标标签不存在')
+    const source = parseTagId(sourceId)
+    const target = parseTagId(targetId)
+    if (!source || !target) {
+        throw new RangeError('标签不存在')
+    }
+    const targetStore = openAlbumStore(database, target.albumId)
+    if (!targetStore.getTag(target.tagId)) {
+        throw new RangeError('目标标签不存在')
+    }
+    const sourceStore = openAlbumStore(database, source.albumId)
+    const sourceRow = sourceStore.getTag(source.tagId)
+    if (!sourceRow) {
+        throw new RangeError('源标签不存在')
+    }
+    const albumIds = new Set<number>([source.albumId, target.albumId])
+    for (const albumId of albumIds) {
+        if (albumId === source.albumId && albumId === target.albumId) {
+            for (const fileId of sourceStore.listTagFileIds(source.tagId)) {
+                targetStore.attachTag(fileId, target.tagId, nowSeconds())
+            }
+            sourceStore.deleteTag(source.tagId)
+            continue
         }
-        const albums = database
-            .prepare('SELECT DISTINCT album_id FROM asset_tags WHERE tag_id = ?')
-            .all(sourceId) as { album_id: string }[]
-        database
-            .prepare('UPDATE OR IGNORE asset_tags SET tag_id = ? WHERE tag_id = ?')
-            .run(targetId, sourceId)
-        database.prepare('DELETE FROM asset_tags WHERE tag_id = ?').run(sourceId)
-        database.prepare('DELETE FROM tags WHERE id = ?').run(sourceId)
-        database.prepare('DELETE FROM global_tags WHERE id = ?').run(sourceId)
-        // 源标签合并后其计数行不再有人维护，显式清理避免留下孤儿计数（ENG-12）。
-        database.prepare('DELETE FROM tag_counts WHERE tag_id = ?').run(sourceId)
-        database.prepare('DELETE FROM tag_album_counts WHERE tag_id = ?').run(sourceId)
-        const cacheAlbums = database
-            .prepare('SELECT DISTINCT album_id FROM tags WHERE id = ?')
-            .all(targetId) as { album_id: string }[]
-        for (const row of [...albums, ...cacheAlbums]) {
-            syncAlbumTagCache(database, row.album_id, now)
+        if (albumId === source.albumId) {
+            for (const fileId of sourceStore.listTagFileIds(source.tagId)) {
+                sourceStore.detachTag(fileId, source.tagId)
+            }
+            continue
         }
-        return globalCount(database, targetId)
-    })
+        const store = openAlbumStore(database, albumId)
+        const localSource = store.findTagByNameKey(sourceRow.name_key)
+        if (localSource) {
+            for (const fileId of store.listTagFileIds(localSource.tag_id)) {
+                store.attachTag(fileId, target.tagId, nowSeconds())
+            }
+            store.deleteTag(localSource.tag_id)
+        }
+    }
+    return targetStore.listTagFileIds(target.tagId).length
 }

@@ -5,7 +5,7 @@ import { fromUnixSeconds, toUnixSeconds } from '../util/time'
 /** 相册锁行。 */
 export interface AlbumLock {
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 关联任务 ID */
     readonly taskId: string | null
     /** 锁类型，如 import、compaction */
@@ -43,7 +43,7 @@ export interface CleanupLocksOptions {
 
 /** 数据库原始锁行。 */
 interface RawLockRow {
-    album_id: string
+    album_id: number
     task_id: string | null
     kind: string
     pid: number | null
@@ -73,7 +73,7 @@ function toLock(row: RawLockRow): AlbumLock {
  * @param albumId 相册 ID
  * @returns 锁；未加锁返回 null
  */
-export function readAlbumLock(database: AppDatabase, albumId: string): AlbumLock | null {
+export function readAlbumLock(database: AppDatabase, albumId: number): AlbumLock | null {
     const row = database.prepare('SELECT * FROM album_locks WHERE album_id = ?').get(albumId) as
         RawLockRow | undefined
     return row ? toLock(row) : null
@@ -84,6 +84,10 @@ export function readAlbumLock(database: AppDatabase, albumId: string): AlbumLock
  *
  * @param database 应用数据库
  * @returns 锁列表
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function listAlbumLocks(database: AppDatabase): AlbumLock[] {
     const rows = database
@@ -103,7 +107,7 @@ export function listAlbumLocks(database: AppDatabase): AlbumLock[] {
  */
 export function acquireAlbumLock(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     input: AcquireLockInput,
 ): AlbumLock {
     const now = input.now ?? Date.now()
@@ -148,7 +152,7 @@ export function acquireAlbumLock(
  */
 export function heartbeatAlbumLock(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     taskId?: string,
     now: number = Date.now(),
 ): boolean {
@@ -173,7 +177,7 @@ export function heartbeatAlbumLock(
  * @param taskId 指定任务 ID 时只释放该任务的锁
  * @returns 是否释放
  */
-export function releaseAlbumLock(database: AppDatabase, albumId: string, taskId?: string): boolean {
+export function releaseAlbumLock(database: AppDatabase, albumId: number, taskId?: string): boolean {
     const existing = readAlbumLock(database, albumId)
     if (!existing) {
         return false

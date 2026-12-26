@@ -10,7 +10,7 @@ import { notifySuccess } from '../util/notify'
 /** Component props. */
 const props = defineProps<{
     /** Album to export. */
-    albumId: string
+    albumId: number
     /** Dialog visible state. */
     open: boolean
     /** Optional subset of asset sequence numbers. */

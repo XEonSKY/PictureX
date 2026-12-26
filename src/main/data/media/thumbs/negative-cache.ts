@@ -19,7 +19,7 @@ const entries = new Map<string, number>()
  */
 export function thumbMissKey(
     cacheRoot: string,
-    albumId: string,
+    albumId: number,
     assetSeq: number,
     size: number,
 ): string {

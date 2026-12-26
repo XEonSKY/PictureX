@@ -26,8 +26,6 @@ const props = defineProps<{
     id: string
     /** 所在页签是否可见；不可见时不请求上游，避免白烧配额 */
     active: boolean
-    /** 同步进行中：不自动重载，保持列表稳定 */
-    syncing?: boolean
 }>()
 
 /** 组件事件。 */
@@ -198,7 +196,6 @@ function downloadSelected(): void {
             </template>
         </PxToolbar>
 
-        <p v-if="syncing" class="online__hint">{{ t('pixiv.online.syncingHint') }}</p>
         <PixivGridView
             :items="cards"
             :layout="layout"

@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { PixivWork, PixivWorkTag } from '../../../contracts'
-import { PxButton, PxEmpty, PxIcon, PxIconButton, PxInput, PxTag } from '../../../design-system'
+import { PxButton, PxEmpty, PxInput, PxTag } from '../../../design-system'
 import ViewerDetailSection from '../../../components/viewer/ViewerDetailSection.vue'
-import {
-    getAssetPixiv,
-    getPixivStatus,
-    getPixivWorkTags,
-    setPixivWorkTags,
-    syncAssetPixiv,
-} from '../../api/pixiv'
+import { getAssetPixiv, getPixivWorkTags, setPixivWorkTags } from '../../api/pixiv'
 import PixivAuthorCard from '../PixivAuthorCard.vue'
 import { formatDateTime } from '../../../util/format'
 import { t } from '../../../util/i18n'
-import { requestView } from '../../../util/navigation'
 import { requestOpenPixivAuthor, requestOpenPixivTag } from '../../lib/pixiv-navigation'
 import { describeIpcError } from '../../../util/ipc-error'
 
@@ -26,7 +19,7 @@ type PixivPageSlot = PixivWork['pages'][number]
 /** 组件属性。 */
 const props = defineProps<{
     /** 相册 ID。 */
-    albumId: string
+    albumId: number
     /** 资产序号。 */
     seq: number
     /** 面板是否打开；关闭时不发请求并丢弃在途结果。 */
@@ -46,12 +39,8 @@ const emit = defineEmits<{
 const work = ref<PixivWork | null>(null)
 /** 是否正在读取本地库。 */
 const loading = ref(false)
-/** 是否正在同步上游作品信息。 */
-const syncing = ref(false)
 /** 失败原因；为空表示没有错误。 */
 const error = ref<string | null>(null)
-/** Pixiv 未登录：直接引导去设置，不展示错误堆栈。 */
-const needsLogin = ref(false)
 
 /**
  * 请求序号：面板关闭、切换资产或组件卸载都会自增，
@@ -236,49 +225,7 @@ async function removeCustomTag(name: string): Promise<void> {
 const syncedAt = computed(() => (work.value ? formatDateTime(work.value.fetchedAt) : ''))
 
 /**
- * 请求一次单作品同步；未登录时只提示去设置登录。
- *
- * @param refresh 是否强制重拉上游详情
- * @param token 当前请求令牌
- * @returns 无
- */
-async function syncWork(refresh: boolean, token: number): Promise<void> {
-    syncing.value = true
-    error.value = null
-    needsLogin.value = false
-    try {
-        const status = await getPixivStatus()
-        if (token !== loadToken) {
-            return
-        }
-        if (!status.configured || !status.loggedIn) {
-            needsLogin.value = true
-            return
-        }
-        const synced = await syncAssetPixiv(props.albumId, props.seq, refresh)
-        if (token !== loadToken) {
-            return
-        }
-        work.value = synced
-        if (synced === null) {
-            error.value = t('pixiv.panel.notSynced')
-        }
-    } catch (caught) {
-        if (token !== loadToken) {
-            return
-        }
-        error.value = caught instanceof Error && caught.message ? caught.message : t('common.error')
-    } finally {
-        if (token === loadToken) {
-            syncing.value = false
-        }
-    }
-}
-
-/**
- * 读取资产在本地的 Pixiv 作品信息；本地为空或只有空壳时自动同步一次。
- *
- * 本地已有完整数据时全程不请求上游，成功同步后不再重复请求。
+ * 读取资产在本地的 Pixiv 作品信息；按文件名命中本地作品后优先使用 pixiv.db 的本地资料。
  *
  * @returns 无
  */
@@ -288,9 +235,7 @@ async function load(): Promise<void> {
     }
     const token = ++loadToken
     loading.value = true
-    syncing.value = false
     error.value = null
-    needsLogin.value = false
     work.value = null
     try {
         const local = await getAssetPixiv(props.albumId, props.seq)
@@ -302,12 +247,6 @@ async function load(): Promise<void> {
         if (local !== null) {
             void loadCustomTags(local.illustId)
         }
-        if (local !== null && local.pageUrls.length > 0) {
-            return
-        }
-        // 本地为空壳时转入同步态，界面显示「同步中」而不是一直加载本地库。
-        loading.value = false
-        await syncWork(false, token)
     } catch (caught) {
         if (token !== loadToken) {
             return
@@ -321,41 +260,6 @@ async function load(): Promise<void> {
 }
 
 /**
- * 手动重试自动同步（仍优先使用本地完整缓存）。
- *
- * @returns 无
- */
-async function retrySync(): Promise<void> {
-    if (syncing.value) {
-        return
-    }
-    const token = ++loadToken
-    await syncWork(false, token)
-}
-
-/**
- * 强制重新同步：忽略本地缓存重新拉取上游详情。
- *
- * @returns 无
- */
-async function resync(): Promise<void> {
-    if (syncing.value || loading.value) {
-        return
-    }
-    const token = ++loadToken
-    await syncWork(true, token)
-}
-
-/**
- * 打开设置页，让用户登录 Pixiv。
- *
- * @returns 无
- */
-function gotoSettings(): void {
-    requestView('settings')
-}
-
-/**
  * 丢弃在途请求并清空上一次的结果。
  *
  * @returns 无
@@ -365,8 +269,6 @@ function reset(): void {
     work.value = null
     error.value = null
     loading.value = false
-    syncing.value = false
-    needsLogin.value = false
 }
 
 /**
@@ -439,22 +341,11 @@ onBeforeUnmount(() => {
 <template>
     <div class="pixiv-detail">
         <p v-if="loading" class="pixiv-detail__status" role="status">{{ t('common.loading') }}</p>
-        <p v-else-if="syncing" class="pixiv-detail__status" role="status">
-            {{ t('pixiv.syncing') }}
-        </p>
-        <div v-else-if="needsLogin" class="pixiv-detail__state">
-            <PxEmpty icon="star" :description="t('pixiv.needLogin')">
-                <PxButton type="primary" @click="gotoSettings">
-                    {{ t('pixiv.gotoSettings') }}
-                </PxButton>
-            </PxEmpty>
-        </div>
         <div v-else-if="error" class="pixiv-detail__state">
             <p class="pixiv-detail__status pixiv-detail__status--error" role="alert">
                 {{ t('pixiv.panel.notSynced') }}
             </p>
             <p class="pixiv-detail__hint">{{ error }}</p>
-            <PxButton size="small" @click="retrySync">{{ t('common.retry') }}</PxButton>
         </div>
         <PxEmpty v-else-if="!work" icon="tag" :description="t('pixiv.panel.notLinked')" />
         <template v-else>
@@ -464,18 +355,6 @@ onBeforeUnmount(() => {
 
             <!-- 作品信息：与 Pixiv 页面信息抽屉同一组字段与排版，不再重复标题。 -->
             <ViewerDetailSection media :title="t('pixiv.detail.title')">
-                <template #actions>
-                    <PxIconButton
-                        type="text"
-                        size="small"
-                        :label="t('pixiv.sync')"
-                        placement="bottom"
-                        :disabled="loading || syncing"
-                        @click="resync"
-                    >
-                        <PxIcon name="refresh" :size="16" />
-                    </PxIconButton>
-                </template>
                 <dl class="pixiv-detail__meta">
                     <div class="pixiv-detail__row">
                         <dt>{{ t('pixiv.panel.illustId') }}</dt>

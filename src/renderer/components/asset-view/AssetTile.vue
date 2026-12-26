@@ -62,7 +62,7 @@ const emit = defineEmits<{
     /** 指针按下：供长按选择与框选协同 */
     press: [event: PointerEvent, index: number, id: string]
     /** 缩略图加载失败：携带资产定位，宿主可重取摘要换新签名地址 */
-    'thumb-resign': [albumId: string, seq: number, src: string]
+    'thumb-resign': [albumId: number, seq: number, src: string]
 }>()
 
 /** 是否列表布局。 */

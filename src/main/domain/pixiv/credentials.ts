@@ -346,26 +346,6 @@ export function savePixivCredentials(dataDir: string, credentials: PixivCredenti
 }
 
 /**
- * 仅更新凭据的最近同步时间戳。
- *
- * 长同步/刷新任务结束时不能整份回写任务开始时读取的旧凭据对象：若期间共享客户端因 401
- * 触发刷新并落盘了新令牌（Pixiv 会作废旧 refresh token），整份回写会用旧 refresh token
- * 覆盖掉新值，导致下次刷新必失败、用户被迫重新登录。这里改为重新读取磁盘上的最新凭据，
- * 只改写 `lastSyncAt` 字段，其余令牌原样保留。
- *
- * @param dataDir 数据目录
- * @param lastSyncAt 最近同步时间戳
- * @returns 无
- */
-export function touchPixivLastSync(dataDir: string, lastSyncAt: number): void {
-    const latest = readPixivCredentials(dataDir)
-    if (!latest) {
-        return
-    }
-    savePixivCredentials(dataDir, { ...latest, lastSyncAt })
-}
-
-/**
  * 原子写入凭据文件。
  *
  * 刷新令牌时会用新 refresh token 覆盖旧文件，且 Pixiv 会作废旧令牌：

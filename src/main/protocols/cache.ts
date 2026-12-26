@@ -4,11 +4,11 @@ import { verifyCacheUrl } from '../../renderer/contracts/signing'
 import {
     parseProfileCacheKey,
     profileImageMime,
-    profilePackDirFor,
     readProfileImage,
 } from '../domain/pixiv/profile-pack'
 import { pixivCacheDir } from '../domain/pixiv/paths'
-import { resolveInsideRoot } from '../util/path-guard'
+import { readVideoPackEntry } from '../data/media/video/cache'
+import { resolveInsideRoot } from '../data/util'
 import { protocolErrorResponse, streamFileResponse } from './http'
 import { mimeTypes } from './mime'
 
@@ -52,10 +52,24 @@ export async function resolveCachedImage(
     if (!key) {
         return null
     }
+    const videoMatch = /^video\/(frame|sprite)\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(key)
+    if (videoMatch) {
+        const kind = videoMatch[1] === 'frame' ? 'frame' : 'sprite'
+        const bytes = await readVideoPackEntry(
+            engineDataDir,
+            kind,
+            videoMatch[2] ?? '',
+            `${videoMatch[3] ?? ''}:${videoMatch[4] ?? ''}`,
+        )
+        return bytes ? { bytes } : null
+    }
     const profileTarget = parseProfileCacheKey(key)
     if (profileTarget) {
-        const packDir = profilePackDirFor(engineDataDir, profileTarget.kind)
-        const bytes = await readProfileImage(packDir, profileTarget.kind, profileTarget.cacheKey)
+        const bytes = await readProfileImage(
+            engineDataDir,
+            profileTarget.kind,
+            profileTarget.cacheKey,
+        )
         return bytes ? { bytes } : null
     }
     const partitioned = key.includes('/')

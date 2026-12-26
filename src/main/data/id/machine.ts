@@ -8,6 +8,7 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { generateMachineId, isMachineId } from './ids'
+import { userDataDir } from '../util/system-dir'
 
 /** 本机 ID 文件结构。 */
 interface MachineRecord {
@@ -24,8 +25,9 @@ interface MachineRecord {
  * @returns 8 位本机 ID
  */
 export function getOrCreateMachineId(dataDir: string): string {
-    mkdirSync(dataDir, { recursive: true })
-    const path = join(dataDir, 'machine.json')
+    const directory = userDataDir(dataDir)
+    mkdirSync(directory, { recursive: true })
+    const path = join(directory, 'machine.json')
     if (existsSync(path)) {
         const record = readMachineRecord(path)
         if (record) {

@@ -8,7 +8,7 @@ import { describeIpcError } from '../util/ipc-error'
 /** Component props. */
 const props = defineProps<{
     /** Target album id. */
-    albumId: string
+    albumId: number
     /** 已勾选的回收站条目；非空时只清理这些条目 */
     selectedSeqs?: number[]
     /** 回收站当前条目数；为 0 时禁用清空 */

@@ -3,6 +3,7 @@ import type { AppDatabase } from '../database'
 import { hashFile } from './hash'
 import { scanMediaFiles } from './scanner'
 import { yieldToEventLoop } from '../util/async'
+import { openAlbumStore } from '../album/album-store'
 
 /** 预览时最多计算多少个文件的摘要。 */
 const MAX_HASHED_FILES = 200
@@ -36,7 +37,7 @@ export interface ImportPreviewResult {
  */
 export async function previewImport(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     sourceRoot: string,
     sources: readonly string[] = [],
     options: { signal?: AbortSignal } = {},
@@ -68,9 +69,11 @@ export async function previewImport(
     }
 
     // 只对候选文件逐个按摘要查库，避免把相册全部 sha256 一次性拉进主进程内存。
-    const exists = database.prepare(
-        `SELECT 1 AS found FROM assets
-         WHERE album_id = ? AND deleted_at IS NULL AND sha256 = ? LIMIT 1`,
+    const existing = new Set(
+        openAlbumStore(database, albumId)
+            .listFiles({ includeDeleted: false })
+            .map((file) => file.sha256)
+            .filter((hash): hash is string => hash !== null),
     )
 
     let hashed = 0
@@ -85,7 +88,7 @@ export async function previewImport(
         }
         const sha256 = await hashFile(file.path, options.signal)
         hashed += 1
-        if (exists.get(albumId, sha256) !== undefined) {
+        if (existing.has(sha256)) {
             duplicates += 1
         }
         if (hashed % 8 === 0) {

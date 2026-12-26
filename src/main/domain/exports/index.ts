@@ -4,12 +4,11 @@ import { copyFile, mkdir, rm } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { AppError, type ExportFormat } from '../../../renderer/contracts'
 import type { AppDatabase } from '../../data/database'
-import { formatSeq } from '../../data/id'
 import { loadSharp } from '../../data/media/image'
 import { isLocalFileReady } from '../../data/media/local-file'
 import { isPathInside } from '../../data/util'
-import { legacyFlatStorageKey } from '../../data/util/path-safety'
-import { queryInChunks } from '../../data/util/in-chunks'
+import { getAlbumRecord } from '../../data/album/registry'
+import { openAlbumStore } from '../../data/album/album-store'
 
 /** 转码格式到文件扩展名的映射。 */
 const formatExtension: Record<Exclude<ExportFormat, 'original'>, string> = {
@@ -23,7 +22,7 @@ export interface ExportAssetsOptions {
     /** 应用数据库 */
     readonly database: AppDatabase
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 目标目录绝对路径 */
     readonly targetDir: string
     /** 仅导出这些序号；为空或未传时导出全部未删除资产 */
@@ -52,8 +51,6 @@ interface AssetRow {
     readonly seq: number
     /** 展示用文件名（导入时保留的原名） */
     readonly filename: string
-    /** 8 位序号十六进制 */
-    readonly seq_hex: string
     /** 扩展名，不含点 */
     readonly ext: string
     /** 相对媒体根的存储键 */
@@ -147,12 +144,12 @@ function safeExportName(value: string): string {
  * 转码导出时把扩展名换成目标格式的。
  *
  * @param row 资产行
- * @param seqHex 8 位序号十六进制
  * @param ext 原始扩展名
  * @param format 导出格式
  * @returns 目标文件名
  */
-function exportFileName(row: AssetRow, seqHex: string, ext: string, format: ExportFormat): string {
+function exportFileName(row: AssetRow, ext: string, format: ExportFormat): string {
+    const seqHex = row.seq.toString(16).padStart(8, '0')
     const original = safeExportName(row.filename ?? '')
     const fallback = `${seqHex}.${ext || 'bin'}`
     if (original.length === 0) {
@@ -177,37 +174,31 @@ function exportFileName(row: AssetRow, seqHex: string, ext: string, format: Expo
  * @throws {Error} 相册不存在或目标目录无法创建时抛出
  */
 export async function exportAssets(options: ExportAssetsOptions): Promise<ExportAssetsResult> {
-    const album = options.database
-        .prepare('SELECT root_path FROM albums WHERE id = ?')
-        .get(options.albumId) as { root_path: string } | undefined
+    const album = getAlbumRecord(options.database, options.albumId)
     if (!album) {
         // 用 AppError 映射 404，而不是普通 Error 落到 INTERNAL（ENG-22）。
         throw new AppError('NOT_FOUND', `未找到相册: ${options.albumId}`)
     }
 
-    const root = resolve(album.root_path)
+    const root = album.path.startsWith('px-loose://') ? '' : resolve(album.path)
     const mediaRoot = await resolveMediaRoot(root)
     await mkdir(options.targetDir, { recursive: true })
 
     const seqs = options.seqs ?? []
-    const rows =
-        seqs.length === 0
-            ? (options.database
-                  .prepare(
-                      `SELECT seq, seq_hex, ext, filename, storage_key, kind FROM assets
-                       WHERE album_id = ? AND deleted_at IS NULL
-                       ORDER BY seq ASC`,
-                  )
-                  .all(options.albumId) as unknown as AssetRow[])
-            : (queryInChunks(seqs, (placeholders, batch) =>
-                  options.database
-                      .prepare(
-                          `SELECT seq, seq_hex, ext, filename, storage_key, kind FROM assets
-                           WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})
-                           ORDER BY seq ASC`,
-                      )
-                      .all(options.albumId, ...batch),
-              ).flat() as unknown as AssetRow[])
+    const wanted = seqs.length === 0 ? null : new Set(seqs)
+    const rows: AssetRow[] = openAlbumStore(options.database, options.albumId)
+        .listFiles({ includeDeleted: false })
+        .filter((file) => wanted === null || wanted.has(file.file_id))
+        .sort((left, right) => left.file_id - right.file_id)
+        .map((file) => ({
+            seq: file.file_id,
+            filename: file.filename,
+            ext: file.filename.includes('.')
+                ? file.filename.slice(file.filename.lastIndexOf('.') + 1)
+                : '',
+            storage_key: file.storage_key,
+            kind: file.kind,
+        }))
     rows.sort((left, right) => left.seq - right.seq)
 
     let exported = 0
@@ -216,21 +207,10 @@ export async function exportAssets(options: ExportAssetsOptions): Promise<Export
         if (options.signal?.aborted === true) {
             break
         }
-        const seqHex = row.seq_hex || formatSeq(row.seq)
         const ext = (row.ext || extname(row.storage_key).slice(1)).replace(/^\./, '')
-        let source = resolve(mediaRoot, row.storage_key)
-        if (!isLocalFileReady(source)) {
-            const flatKey = legacyFlatStorageKey(seqHex, row.storage_key)
-            const flatSource = flatKey === null ? null : resolve(mediaRoot, flatKey)
-            if (
-                flatSource !== null &&
-                isPathInside(mediaRoot, flatSource) &&
-                isLocalFileReady(flatSource)
-            ) {
-                source = flatSource
-            }
-        }
-        if (!isPathInside(mediaRoot, source)) {
+        const source =
+            mediaRoot === '' ? resolve(row.storage_key) : resolve(mediaRoot, row.storage_key)
+        if (mediaRoot !== '' && !isPathInside(mediaRoot, source)) {
             failed += 1
             continue
         }
@@ -245,7 +225,7 @@ export async function exportAssets(options: ExportAssetsOptions): Promise<Export
                 await copyToAvailable(
                     source,
                     options.targetDir,
-                    exportFileName(row, seqHex, ext, 'original'),
+                    exportFileName(row, ext, 'original'),
                 )
             } else {
                 // 先转码到本目录唯一临时文件，再走与复制路径相同的排他落位：
@@ -265,11 +245,7 @@ export async function exportAssets(options: ExportAssetsOptions): Promise<Export
                     } else {
                         await pipeline.webp({ quality: 92 }).toFile(temp)
                     }
-                    await copyToAvailable(
-                        temp,
-                        options.targetDir,
-                        exportFileName(row, seqHex, ext, format),
-                    )
+                    await copyToAvailable(temp, options.targetDir, exportFileName(row, ext, format))
                 } finally {
                     // 清理失败不影响已落位结果。
                     await rm(temp, { force: true }).catch(() => undefined)

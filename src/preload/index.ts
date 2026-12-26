@@ -259,6 +259,8 @@ const api: PictureXApi = {
             ipcRenderer.invoke(windowIpcChannels.appApplyWindow, settings) as Promise<void>,
         openDataDirectory: () =>
             ipcRenderer.invoke(windowIpcChannels.appOpenDataDir) as Promise<void>,
+        showItemInFolder: (path) =>
+            ipcRenderer.invoke(windowIpcChannels.appShowItemInFolder, path) as Promise<void>,
         watchMetrics: (listener) => {
             const handler = (
                 _event: unknown,

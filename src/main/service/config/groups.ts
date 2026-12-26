@@ -15,6 +15,7 @@ export const configGroups = {
     },
     browsing: {
         thumbnailQuality: 'thumbnailQuality',
+        thumbnailCacheLimitGb: 'thumbnailCacheLimitGb',
         strictThumbnails: 'strictThumbnails',
         defaultSort: 'defaultSort',
         defaultDirection: 'defaultDirection',
@@ -41,7 +42,6 @@ export const configGroups = {
         downloadAskEachTime: 'pixivDownloadAskEachTime',
         ugoiraToGif: 'pixivUgoiraToGif',
         autoBookmarkAfterDownload: 'pixivAutoBookmarkAfterDownload',
-        autoDownloadBookmarked: 'pixivAutoDownloadBookmarked',
         bookmarkRestrict: 'pixivBookmarkRestrict',
         syncPace: 'pixivSyncPace',
         imageHost: 'pixivImageHost',

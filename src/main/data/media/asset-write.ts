@@ -2,11 +2,13 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve, sep } from 'node:path'
+import { removeVideoTranscode } from './video/cache'
 import { AppError } from '../../../renderer/contracts'
 import { coreLogger } from '../util/logger'
-import { syncAlbumAsset, syncAlbumTags } from '../album/album-db'
 import type { AppDatabase } from '../database'
-import { thumbsPrepare } from '../database/thumbs'
+import { openAlbumStore, type AlbumFileRow } from '../album/album-store'
+import { getAlbumRecord } from '../album/registry'
+import { clearThumbsForAsset } from './thumbs/cache'
 import { withAlbumWriteLock } from '../locks'
 import { allocateSequenceLocked, formatSeq } from '../id'
 import { hashFile } from '../import/hash'
@@ -57,7 +59,7 @@ const outputFormats: Readonly<Record<string, OutputFormat>> = {
 /** 可写入的相册包目录。 */
 interface WritableAlbum {
     /** 相册 ID */
-    readonly id: string
+    readonly id: number
     /** 相册数据目录 */
     readonly dataDir: string
     /** 媒体根绝对路径 */
@@ -110,7 +112,7 @@ export interface RewriteAssetOptions {
     /** 引擎数据目录，缓存位于其下的 `cache` */
     readonly dataDir: string
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 编辑后的图片 data URL */
@@ -126,11 +128,11 @@ export interface CopyAssetToAlbumOptions {
     /** 引擎数据目录，缓存位于其下的 `cache` */
     readonly dataDir: string
     /** 源相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 源资产序号 */
     readonly seq: number
     /** 目标相册 ID */
-    readonly targetAlbumId: string
+    readonly targetAlbumId: number
     /** 当前设备 ID，写入新资产的来源设备 */
     readonly deviceId: string
     /** 可选的编辑结果 data URL；给值时登记编辑后的图片而不是原文件 */
@@ -250,21 +252,18 @@ async function encodeImage(data: Buffer, ext: string): Promise<Buffer> {
  * @returns 相册根与媒体根
  * @throws {AppError} 相册不存在时抛出 NOT_FOUND；关联相册抛出 CONFLICT
  */
-function resolveWritableAlbum(database: AppDatabase, albumId: string): WritableAlbum {
-    const row = database
-        .prepare('SELECT id, root_path, kind, data_dir FROM albums WHERE id = ?')
-        .get(albumId) as
-        { id: string; root_path: string; kind: string; data_dir: string } | undefined
+function resolveWritableAlbum(database: AppDatabase, albumId: number): WritableAlbum {
+    const row = getAlbumRecord(database, albumId)
     if (!row) {
         throw new AppError('NOT_FOUND', '相册不存在')
     }
-    if (row.kind === 'linked') {
+    if (row.type === 'link') {
         throw new AppError('CONFLICT', '关联相册是只读引用，不支持向源目录写入文件')
     }
     return {
-        id: row.id,
-        dataDir: row.data_dir.length > 0 ? row.data_dir : join(row.root_path, '.px'),
-        mediaRoot: resolve(row.root_path),
+        id: row.album_id,
+        dataDir: join(row.path, '.px'),
+        mediaRoot: resolve(row.path),
     }
 }
 
@@ -276,18 +275,15 @@ function resolveWritableAlbum(database: AppDatabase, albumId: string): WritableA
  * @returns 相册根与媒体根
  * @throws {AppError} 相册不存在时抛出 NOT_FOUND
  */
-function resolveReadableAlbum(database: AppDatabase, albumId: string): WritableAlbum {
-    const row = database
-        .prepare('SELECT id, root_path, kind, data_dir FROM albums WHERE id = ?')
-        .get(albumId) as
-        { id: string; root_path: string; kind: string; data_dir: string } | undefined
+function resolveReadableAlbum(database: AppDatabase, albumId: number): WritableAlbum {
+    const row = getAlbumRecord(database, albumId)
     if (!row) {
         throw new AppError('NOT_FOUND', '相册不存在')
     }
     return {
-        id: row.id,
-        dataDir: row.data_dir.length > 0 ? row.data_dir : join(row.root_path, '.px'),
-        mediaRoot: resolve(row.root_path),
+        id: row.album_id,
+        dataDir: row.type === 'normal' ? join(row.path, '.px') : '',
+        mediaRoot: row.path.startsWith('px-loose://') ? '' : resolve(row.path),
     }
 }
 
@@ -318,17 +314,29 @@ function resolveMediaPath(mediaRoot: string, storageKey: string): string {
  */
 function readAssetFileRow(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     seq: number,
 ): AssetFileRow | undefined {
-    return database
-        .prepare(
-            `SELECT seq, storage_key, filename, ext, mime, kind, size, sha256, width, height,
-                    duration_ms, taken_at, meta_json
-             FROM assets
-             WHERE album_id = ? AND seq = ? AND deleted_at IS NULL`,
-        )
-        .get(albumId, seq) as AssetFileRow | undefined
+    const row: AlbumFileRow | undefined = openAlbumStore(database, albumId).getFile(seq, false)
+    if (!row) {
+        return undefined
+    }
+    const dot = row.filename.lastIndexOf('.')
+    return {
+        seq: row.file_id,
+        storage_key: row.storage_key,
+        filename: row.filename,
+        ext: dot >= 0 ? row.filename.slice(dot + 1) : '',
+        mime: row.mime,
+        kind: row.kind,
+        size: row.size,
+        sha256: row.sha256,
+        width: row.width,
+        height: row.height,
+        duration_ms: row.duration_ms,
+        taken_at: row.taken_at,
+        meta_json: row.meta_json,
+    }
 }
 
 /**
@@ -354,6 +362,7 @@ async function purgeTranscodeCache(cacheRoot: string, sha256: string | null): Pr
     ])
     for (const fingerprint of fingerprints) {
         await unlink(transcodeCachePath(cacheRoot, sha256, fingerprint)).catch(() => undefined)
+        removeVideoTranscode(dirname(cacheRoot), sha256, fingerprint)
     }
 }
 
@@ -445,32 +454,16 @@ async function rewriteAssetUnlocked(options: RewriteAssetOptions): Promise<Rewri
         throw new AppError('INTERNAL', '写入编辑后的图片失败')
     }
 
-    database.transaction(() => {
-        database
-            .prepare(
-                `UPDATE assets
-                 SET storage_key = ?, filename = ?, ext = ?, mime = ?, size = ?, sha256 = ?,
-                     width = ?, height = ?
-                 WHERE album_id = ? AND seq = ?`,
-            )
-            .run(
-                storageKey,
-                filename,
-                format.ext,
-                format.mime,
-                encoded.length,
-                sha256,
-                width,
-                height,
-                options.albumId,
-                row.seq,
-            )
-        // 缩略图索引对应旧图内容，必须先失效再等分析链路重建。
-        thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?').run(
-            options.albumId,
-            row.seq,
-        )
+    const store = openAlbumStore(database, options.albumId)
+    store.transaction(() => {
+        store.updateFile(row.seq, {
+            storage_key: storageKey,
+            mime: format.mime,
+            size: encoded.length,
+        })
+        store.updateFileExt(row.seq, { sha256, width, height })
     })
+    clearThumbsForAsset(join(options.dataDir, 'cache'), options.albumId, row.seq)
 
     const cacheRoot = join(options.dataDir, 'cache')
     await purgeTranscodeCache(cacheRoot, row.sha256)
@@ -487,7 +480,6 @@ async function rewriteAssetUnlocked(options: RewriteAssetOptions): Promise<Rewri
             })
         }
     }
-    syncAlbumAsset(database, options.albumId, row.seq)
     await persistAssetAnalysis({
         database,
         cacheRoot,
@@ -560,12 +552,11 @@ async function copyAssetToAlbumUnlocked(options: CopyAssetToAlbumOptions): Promi
     }
     const target = resolveWritableAlbum(database, options.targetAlbumId)
 
-    const maxRow = database
-        .prepare('SELECT MAX(seq) AS max_seq FROM assets WHERE album_id = ?')
-        .get(options.targetAlbumId) as { max_seq: number | null } | undefined
+    const targetStore = openAlbumStore(database, options.targetAlbumId)
+    const maxSeq = targetStore.nextFileId() - 1
     // 已在相册写锁内：直接走无锁版分配，否则会重入同一把文件锁导致超时。
     const seq = allocateSequenceLocked(target.dataDir, 1, {
-        maxAssetSeq: maxRow?.max_seq ?? 0,
+        maxAssetSeq: maxSeq,
         ...(options.now === undefined ? {} : { now: options.now }),
     }).start
 
@@ -626,39 +617,45 @@ async function copyAssetToAlbumUnlocked(options: CopyAssetToAlbumOptions): Promi
             kind: row.kind === 'video' ? 'video' : 'image',
             size: writeSize,
             sha256: writeSha256,
-            originDevice: options.deviceId,
             takenAt: row.taken_at,
-            maxAssetSeq: maxRow?.max_seq ?? 0,
+            maxAssetSeq: maxSeq,
             ...(options.now === undefined ? {} : { now: options.now }),
         })
 
         try {
             // 复制详情面板需要的元数据；宽高对视频是占位值时用源行修正。
-            database
-                .prepare(
-                    `UPDATE assets
-                     SET meta_json = ?, duration_ms = ?, width = ?, height = ?
-                     WHERE album_id = ? AND seq = ?`,
-                )
-                .run(
-                    row.meta_json,
-                    row.duration_ms,
-                    writeWidth,
-                    writeHeight,
+            targetStore.updateFileExt(written.seq, {
+                meta_json: row.meta_json,
+                duration_ms: row.duration_ms,
+                width: writeWidth,
+                height: writeHeight,
+            })
+
+            const sourceStore = openAlbumStore(database, options.albumId)
+            for (const tagId of sourceStore.listFileTagIds(options.seq)) {
+                const sourceTag = sourceStore.getTag(tagId)
+                if (!sourceTag) {
+                    continue
+                }
+                const existing = targetStore.findTagByNameKey(sourceTag.name_key)
+                const attachedId =
+                    existing?.tag_id ??
+                    targetStore.insertTag({
+                        name: sourceTag.name,
+                        name_key: sourceTag.name_key,
+                        display_name: sourceTag.display_name,
+                        display_names: sourceTag.display_names,
+                        color: sourceTag.color,
+                        created_at: sourceTag.created_at,
+                        updated_at: sourceTag.updated_at,
+                    })
+                attachTag(
+                    database,
                     options.targetAlbumId,
                     written.seq,
+                    `${String(options.targetAlbumId)}:${String(attachedId)}`,
                 )
-
-            const now = options.now ?? Date.now()
-            const tags = database
-                .prepare(
-                    'SELECT tag_id FROM asset_tags WHERE album_id = ? AND asset_seq = ? ORDER BY tag_id',
-                )
-                .all(options.albumId, options.seq) as { tag_id: string }[]
-            for (const tag of tags) {
-                attachTag(database, options.targetAlbumId, written.seq, tag.tag_id, now)
             }
-            syncAlbumTags(database, options.targetAlbumId)
 
             // 扩展能力（如 Pixiv 关联）通过事件自行维护自有表，核心不感知具体模块。
 
@@ -702,127 +699,6 @@ async function copyAssetToAlbumUnlocked(options: CopyAssetToAlbumOptions): Promi
     }
 }
 
-/** 把本地文件按导入流程登记进相册的参数。 */
-export interface ImportMediaFileOptions {
-    /** 应用数据库 */
-    readonly database: AppDatabase
-    /** 引擎数据目录，用于写入缓存与缩略图 */
-    readonly dataDir: string
-    /** 目标相册 ID */
-    readonly albumId: string
-    /** 本机设备 ID，用于生成全局资产 ID */
-    readonly deviceId: string
-    /** 待登记的本地临时文件绝对路径 */
-    readonly sourcePath: string
-    /** 入库保留的原始文件名，不含路径 */
-    readonly filename: string
-    /** 扩展名，不含点 */
-    readonly ext: string
-    /** MIME 类型 */
-    readonly mime: string
-    /** 媒体类型 */
-    readonly kind: 'image' | 'video'
-    /** 文件字节数 */
-    readonly size: number
-    /** 文件 SHA-256 */
-    readonly sha256: string
-    /** 拍摄时间 */
-    readonly takenAt?: number | null
-    /** 当前时间，便于测试 */
-    readonly now?: number
-}
-
-/** 登记后的新资产。 */
-export interface ImportedMediaAsset {
-    /** 新资产序号 */
-    readonly seq: number
-    /** 相对媒体根的存储键 */
-    readonly storageKey: string
-}
-
-/**
- * 把本地临时文件按导入流程登记为相册内新资产。
- *
- * 与「另存到相册」共用同一套写入路径：序号分配、原子落盘、入库登记都走
- * {@link writeAsset}，图片随后立刻生成缩略图，视频留给相册的分析任务补齐。
- *
- * @param options 登记参数
- * @returns 新资产序号与存储键
- * @throws {AppError} 相册不存在抛出 NOT_FOUND；关联相册抛出 CONFLICT
- */
-export async function importMediaFileToAlbum(
-    options: ImportMediaFileOptions,
-): Promise<ImportedMediaAsset> {
-    // 登记新资产会分配序号并落盘，必须与导入、回收站等写入者在相册写锁内串行。
-    const target = resolveWritableAlbum(options.database, options.albumId)
-    return withAlbumWriteLock(target.dataDir, () => importMediaFileToAlbumUnlocked(options))
-}
-
-/**
- * 在已持有相册写锁的前提下登记本地文件。
- *
- * @param options 登记参数
- * @returns 新资产序号与存储键
- */
-async function importMediaFileToAlbumUnlocked(
-    options: ImportMediaFileOptions,
-): Promise<ImportedMediaAsset> {
-    const target = resolveWritableAlbum(options.database, options.albumId)
-    const maxRow = options.database
-        .prepare('SELECT MAX(seq) AS max_seq FROM assets WHERE album_id = ?')
-        .get(options.albumId) as { max_seq: number | null } | undefined
-    // 已在相册写锁内：直接走无锁版分配，否则会重入同一把文件锁导致超时。
-    const seq = allocateSequenceLocked(target.dataDir, 1, {
-        maxAssetSeq: maxRow?.max_seq ?? 0,
-        ...(options.now === undefined ? {} : { now: options.now }),
-    }).start
-    const written = await writeAsset({
-        database: options.database,
-        albumId: options.albumId,
-        dataDir: target.dataDir,
-        seq,
-        mediaRoot: target.mediaRoot,
-        sourcePath: options.sourcePath,
-        filename: options.filename,
-        ext: options.ext,
-        mime: options.mime,
-        kind: options.kind,
-        size: options.size,
-        sha256: options.sha256,
-        originDevice: options.deviceId,
-        takenAt: options.takenAt,
-        maxAssetSeq: maxRow?.max_seq ?? 0,
-        ...(options.now === undefined ? {} : { now: options.now }),
-    })
-
-    if (options.kind === 'image') {
-        try {
-            const cacheRoot = join(options.dataDir, 'cache')
-            const result = await analyzeAssetFile({
-                path: written.targetPath,
-                kind: 'image',
-            })
-            await persistAssetAnalysis({
-                database: options.database,
-                cacheRoot,
-                albumId: options.albumId,
-                seq: written.seq,
-                path: written.targetPath,
-                result,
-            })
-        } catch (error) {
-            await rollbackRegisteredAsset(
-                options.database,
-                options.albumId,
-                written.seq,
-                written.targetPath,
-            )
-            throw error
-        }
-    }
-    return { seq: written.seq, storageKey: written.storageKey }
-}
-
 /**
  * 撤销刚登记但后续处理失败的资产行与落盘文件。
  *
@@ -834,21 +710,12 @@ async function importMediaFileToAlbumUnlocked(
  */
 async function rollbackRegisteredAsset(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     seq: number,
     targetPath: string,
 ): Promise<void> {
     try {
-        database.transaction(() => {
-            database
-                .prepare('DELETE FROM asset_tags WHERE album_id = ? AND asset_seq = ?')
-                .run(albumId, seq)
-            database.prepare('DELETE FROM assets WHERE album_id = ? AND seq = ?').run(albumId, seq)
-            thumbsPrepare(
-                database,
-                'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
-            ).run(albumId, seq)
-        })
+        openAlbumStore(database, albumId).deleteFile(seq)
     } catch (error) {
         coreLogger.warn('Failed to roll back asset registration', {
             albumId,
@@ -857,6 +724,4 @@ async function rollbackRegisteredAsset(
         })
     }
     await rm(targetPath, { force: true }).catch(() => undefined)
-    syncAlbumAsset(database, albumId, seq)
-    syncAlbumTags(database, albumId, { seqs: [seq] })
 }

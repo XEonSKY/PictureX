@@ -2,11 +2,12 @@ import { existsSync } from 'node:fs'
 import { readdir, rm, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ClearCacheResult, ClearCacheScope, StorageInfo } from '../../renderer/contracts'
-import { thumbsPrepare, type AppDatabase } from '../data/database'
+import type { AppDatabase } from '../data/database'
+import { openThumbsCacheDatabase } from '../data/database/thumbs'
 import { DATA_LAYOUT_DIRS, THUMB_PACKS_RELATIVE_DIR } from '../data/util/data-layout'
 
-/** 缩略图 pack 文件名前缀。 */
-const packPrefix = 'pack-'
+/** 缩略图 pack 文件名模式：`<size>px.<part>.pack`。 */
+const packNamePattern = /^\d+px\.\d+\.pack$/
 
 /** 目录统计缓存有效期。 */
 const cacheTtlMs = 30_000
@@ -69,7 +70,7 @@ async function fileBytes(path: string): Promise<number> {
 }
 
 /**
- * 读取 Pixiv 缓存占用：pack 分区（profile/thumbs/original/tmp）与 cache.db（含 WAL）。
+ * 读取 Pixiv 缓存占用：`cache/pixiv` 下的 pack、临时文件与 `pixiv.cache.db`。
  *
  * backup 与 exports 属于留档/导出而非可重建缓存，不计入「Pixiv 缓存」。
  *
@@ -77,13 +78,9 @@ async function fileBytes(path: string): Promise<number> {
  * @returns 字节数
  */
 async function pixivBytesOf(dataDir: string): Promise<number> {
-    const root = join(dataDir, DATA_LAYOUT_DIRS.pixiv)
-    let total = 0
-    for (const dir of ['profile', 'thumbs', 'original', 'tmp']) {
-        total += await directoryBytes(join(root, dir))
-    }
-    for (const file of ['cache.db', 'cache.db-wal', 'cache.db-shm']) {
-        total += await fileBytes(join(root, file))
+    let total = await directoryBytes(join(dataDir, DATA_LAYOUT_DIRS.cache, DATA_LAYOUT_DIRS.pixiv))
+    for (const file of ['pixiv.cache.db', 'pixiv.cache.db-wal', 'pixiv.cache.db-shm']) {
+        total += await fileBytes(join(dataDir, file))
     }
     return total
 }
@@ -94,10 +91,11 @@ async function pixivBytesOf(dataDir: string): Promise<number> {
  * @param database 应用数据库
  * @returns 索引行数
  */
-function thumbEntriesOf(database: AppDatabase): number {
-    const row = thumbsPrepare(database, 'SELECT COUNT(*) AS count FROM thumb_index').get() as
+function thumbEntriesOf(dataDir: string): number {
+    const database = openThumbsCacheDatabase(join(dataDir, 'cache'))
+    const row = database.prepare('SELECT COUNT(*) AS count FROM thumbs').get() as
         { count: number } | undefined
-    return row?.count ?? 0
+    return Number(row?.count ?? 0)
 }
 
 /**
@@ -110,7 +108,7 @@ function thumbEntriesOf(database: AppDatabase): number {
  * @returns 存储信息
  */
 export async function readStorageInfo(
-    database: AppDatabase,
+    _database: AppDatabase,
     dataDir: string,
 ): Promise<StorageInfo> {
     const now = Date.now()
@@ -125,7 +123,7 @@ export async function readStorageInfo(
         dataDir,
         cacheDir,
         thumbBytes,
-        thumbEntries: thumbEntriesOf(database),
+        thumbEntries: thumbEntriesOf(dataDir),
         remoteBytes,
         pixivBytes,
         totalBytes: thumbBytes + remoteBytes + pixivBytes,
@@ -150,7 +148,7 @@ const allScopes: readonly ClearCacheScope[] = ['thumb', 'remote']
  * @returns 清理结果
  */
 export async function clearStorageCache(
-    database: AppDatabase,
+    _database: AppDatabase,
     dataDir: string,
     scopes: readonly ClearCacheScope[] = allScopes,
 ): Promise<ClearCacheResult> {
@@ -170,7 +168,7 @@ export async function clearStorageCache(
                 names = []
             }
             for (const name of names) {
-                if (!name.startsWith(packPrefix)) {
+                if (!packNamePattern.test(name)) {
                     continue
                 }
                 try {
@@ -180,8 +178,9 @@ export async function clearStorageCache(
                 }
             }
         }
-        removedEntries = thumbEntriesOf(database)
-        thumbsPrepare(database, 'DELETE FROM thumb_index').run()
+        removedEntries = thumbEntriesOf(dataDir)
+        const thumbsDb = openThumbsCacheDatabase(cacheDir)
+        thumbsDb.prepare('DELETE FROM thumbs').run()
     }
     if (clearRemote) {
         const remoteDir = join(cacheDir, 'remote')

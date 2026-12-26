@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { AppError } from '../../../../renderer/contracts'
 import { renderVideoFrame } from './frame'
+import { probeVideoPackEntry, putVideoPackEntry, readVideoPackEntry, videoPackPath } from './cache'
 
 /** 时间轴雪碧图缓存目录（位于数据目录 cache 下，可由 pxfile 签名协议读取）。 */
-const SPRITE_CACHE_DIR = 'video-sprite'
+const SPRITE_CACHE_DIR = 'video'
 
 /** 默认单帧宽度（像素）。 */
 const spriteTileWidth = 160
@@ -70,18 +71,30 @@ const inFlight = new Map<string, Promise<VideoSprite>>()
  * @param frameCount 帧数
  * @returns 缓存文件绝对路径
  */
+/** 公开接口。 @public */
 export function videoSpriteCachePath(
     dataDir: string,
+    _contentHash: string,
+    _tileWidth: number,
+    _frameCount: number,
+): string {
+    return videoPackPath(dataDir, 'sprite')
+}
+
+/**
+ * 计算雪碧图缓存键。
+ *
+ * @param contentHash 内容哈希
+ * @param tileWidth 单帧宽度
+ * @param frameCount 帧数
+ * @returns 缓存键
+ */
+export function videoSpriteCacheKey(
     contentHash: string,
     tileWidth: number,
     frameCount: number,
 ): string {
-    return join(
-        dataDir,
-        'cache',
-        SPRITE_CACHE_DIR,
-        `${contentHash}-${String(tileWidth)}-${String(frameCount)}.jpg`,
-    )
+    return `video/sprite/${contentHash}/${String(tileWidth)}/${String(frameCount)}`
 }
 
 /**
@@ -118,32 +131,28 @@ export async function getVideoSprite(request: VideoSpriteRequest): Promise<Video
     if (existing) {
         return existing
     }
-    const target = videoSpriteCachePath(request.dataDir, contentHash, tileWidth, frameCount)
+    const paramKey = `${String(tileWidth)}:${String(frameCount)}`
+    const cacheKey = videoSpriteCacheKey(contentHash, tileWidth, frameCount)
     const task = (async (): Promise<VideoSprite> => {
         const durationMs = request.durationMs > 0 ? request.durationMs : 1000
-        const cachedTarget = await stat(target).then(
-            () => true,
-            () => false,
-        )
-        if (!cachedTarget) {
-            const produced = await produceSprite(
+        const cached = probeVideoPackEntry(request.dataDir, 'sprite', contentHash, paramKey)
+        if (!cached) {
+            return produceSprite(
                 request,
-                target,
+                contentHash,
+                paramKey,
+                cacheKey,
                 tileWidth,
                 frameCount,
                 columns,
                 rows,
                 durationMs,
-                contentHash,
             )
-            return produced
         }
-        const { default: sharp } = await import('sharp')
-        const meta = await sharp(target).metadata()
         return {
-            path: target,
-            frameWidth: meta.width !== undefined ? Math.round(meta.width / columns) : tileWidth,
-            frameHeight: meta.height !== undefined ? Math.round(meta.height / rows) : 90,
+            path: cacheKey,
+            frameWidth: Math.round(cached.width / columns),
+            frameHeight: Math.round(cached.height / rows),
             columns,
             rows,
             frameCount,
@@ -172,16 +181,22 @@ export async function getVideoSprite(request: VideoSpriteRequest): Promise<Video
  */
 async function produceSprite(
     request: VideoSpriteRequest,
-    target: string,
+    contentHash: string,
+    paramKey: string,
+    cacheKey: string,
     tileWidth: number,
     frameCount: number,
     columns: number,
     rows: number,
     durationMs: number,
-    contentHash: string,
 ): Promise<VideoSprite> {
-    await mkdir(dirname(target), { recursive: true })
-    const temporary = `${target}.${randomBytes(4).toString('hex')}.tmp.jpg`
+    await mkdir(join(request.dataDir, 'cache', SPRITE_CACHE_DIR), { recursive: true })
+    const temporary = join(
+        request.dataDir,
+        'cache',
+        SPRITE_CACHE_DIR,
+        `${contentHash}-${paramKey.replace(':', '-')}.${randomBytes(4).toString('hex')}.tmp.jpg`,
+    )
     const renderFrame = request.renderFrame ?? renderVideoFrame
     const isAborted = (): boolean => request.signal?.aborted === true
     try {
@@ -208,11 +223,28 @@ async function produceSprite(
             throw new AppError('UNAVAILABLE', '时间轴雪碧图生成已取消')
         }
         const { default: sharp } = await import('sharp')
-        const firstMeta = await sharp(frames[0] as string).metadata()
+        const frameBuffers: Buffer[] = []
+        for (const frame of frames) {
+            if (frame.startsWith('video/frame/')) {
+                const parts = frame.split('/')
+                const bytes = await readVideoPackEntry(
+                    request.dataDir,
+                    'frame',
+                    parts[2] ?? '',
+                    `${parts[3] ?? ''}:${parts[4] ?? ''}`,
+                )
+                if (bytes) {
+                    frameBuffers.push(bytes)
+                    continue
+                }
+            }
+            frameBuffers.push(await readFile(frame))
+        }
+        const firstMeta = await sharp(frameBuffers[0] as Buffer).metadata()
         const frameWidth = firstMeta.width ?? tileWidth
         const frameHeight = firstMeta.height ?? Math.max(2, Math.round((tileWidth * 9) / 16))
-        const composites = frames.map((framePath, index) => ({
-            input: framePath,
+        const composites = frameBuffers.map((buffer, index) => ({
+            input: buffer,
             left: (index % columns) * frameWidth,
             top: Math.floor(index / columns) * frameHeight,
         }))
@@ -227,9 +259,19 @@ async function produceSprite(
             .composite(composites)
             .jpeg({ quality: 72 })
             .toFile(temporary)
-        await rename(temporary, target)
+        const bytes = await readFile(temporary)
+        await putVideoPackEntry(
+            request.dataDir,
+            'sprite',
+            contentHash,
+            paramKey,
+            bytes,
+            frameWidth * columns,
+            frameHeight * rows,
+        )
+        await rm(temporary, { force: true })
         return {
-            path: target,
+            path: cacheKey,
             frameWidth,
             frameHeight,
             columns,

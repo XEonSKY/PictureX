@@ -11,15 +11,9 @@ import {
     type TagExportItem,
 } from '../../../renderer/contracts'
 import type { AppDatabase } from '../database'
-import { syncAlbumTags } from '../album'
-import {
-    createOrGetTag,
-    listGlobalTags,
-    normalizeTagKey,
-    setTagDisplayName,
-    syncTagDisplayNameKeys,
-} from './tags'
-import { parseDisplayNames } from './display-key'
+import { listAlbumRecords } from '../album/registry'
+import { openAlbumStore } from '../album/album-store'
+import { createOrGetTag, listGlobalTags, normalizeTagKey } from './tags'
 import { toUnixSeconds } from '../util/time'
 
 /** 契约允许的标签名与显示名最大长度。 */
@@ -228,71 +222,58 @@ export function importTagsFromFile(
         unique.set(key, { ...item, name })
     }
 
+    const albums = listAlbumRecords(database)
     return database.transaction(() => {
         let removed = 0
-        /** replace 后需要同步 index.db 的受影响相册（ENG-12）。 */
-        let affectedAlbums: string[] = []
         if (body.mode === 'replace') {
-            const total = database.prepare('SELECT COUNT(*) AS total FROM global_tags').get() as {
-                total: number
+            for (const album of albums) {
+                try {
+                    const store = openAlbumStore(database, album.album_id)
+                    const tags = store.listTags()
+                    removed += tags.length
+                    for (const tag of tags) {
+                        store.deleteTag(tag.tag_id)
+                    }
+                } catch {
+                    // 离线相册跳过。
+                }
             }
-            affectedAlbums = (
-                database
-                    .prepare(
-                        'SELECT DISTINCT album_id FROM asset_tags UNION SELECT DISTINCT album_id FROM tags',
-                    )
-                    .all() as { album_id: string }[]
-            ).map((row) => row.album_id)
-            // 先断关联再删标签定义，避免留下悬空绑定。
-            database.prepare('DELETE FROM asset_tags').run()
-            database.prepare('DELETE FROM tags').run()
-            database.prepare('DELETE FROM global_tags').run()
-            // 计数表不再有触发器驱动，随定义一并清空，避免孤儿计数（ENG-12）。
-            database.prepare('DELETE FROM tag_counts').run()
-            database.prepare('DELETE FROM tag_album_counts').run()
-            removed = total.total
         }
-
+        const existedBefore = new Set(listGlobalTags(database).map((tag) => tag.nameKey))
         let created = 0
         let updated = 0
         for (const [key, item] of unique) {
-            const existing = database
-                .prepare('SELECT id FROM global_tags WHERE name_key = ?')
-                .get(key) as { id: string } | undefined
-            if (!existing) {
-                createOrGetTag(database, {
-                    name: item.name,
-                    displayName: item.displayName,
-                    displayNames: item.displayNames,
-                    color: item.color,
-                    now,
-                })
+            const isNew = !existedBefore.has(key)
+            for (const album of albums) {
+                try {
+                    const store = openAlbumStore(database, album.album_id)
+                    const existing = store.findTagByNameKey(key)
+                    if (existing) {
+                        store.updateTag(existing.tag_id, {
+                            display_name: item.displayName,
+                            display_names: JSON.stringify(item.displayNames),
+                            color: item.color,
+                            updated_at: toUnixSeconds(now),
+                        })
+                    } else {
+                        createOrGetTag(database, {
+                            albumId: album.album_id,
+                            name: item.name,
+                            displayName: item.displayName,
+                            displayNames: item.displayNames,
+                            color: item.color,
+                            now,
+                        })
+                    }
+                } catch {
+                    // 离线相册跳过。
+                }
+            }
+            if (isNew) {
                 created += 1
-                continue
+            } else {
+                updated += 1
             }
-            for (const [language, value] of Object.entries(item.displayNames)) {
-                setTagDisplayName(database, existing.id, language, value, now)
-            }
-            database
-                .prepare(
-                    'UPDATE global_tags SET display_name = ?, color = ?, updated_at = ? WHERE id = ?',
-                )
-                .run(item.displayName, item.color, toUnixSeconds(now), existing.id)
-            const current = database
-                .prepare('SELECT display_names FROM global_tags WHERE id = ?')
-                .get(existing.id) as { display_names: string } | undefined
-            syncTagDisplayNameKeys(
-                database,
-                existing.id,
-                item.displayName,
-                parseDisplayNames(current?.display_names ?? '{}'),
-            )
-            updated += 1
-        }
-
-        // replace 后把受影响相册的标签缓存同步进各自的 index.db（ENG-12）。
-        for (const albumId of affectedAlbums) {
-            syncAlbumTags(database, albumId)
         }
         return { created, updated, removed, skipped }
     })

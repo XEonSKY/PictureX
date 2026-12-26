@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import { Button, Card } from 'antdv-next'
 import type {
     PixivOnlineWork,
@@ -147,6 +147,10 @@ let started = false
 let disposed = false
 /** 加载代次：刷新或卸载后，迟到结果直接丢弃。 */
 let generation = 0
+/** 首页是否处于激活状态；被 KeepAlive 缓存但不可见时为 false。 */
+let isActive = true
+/** 不可见期间收到过刷新信号：重新激活时再统一重载。 */
+let reloadOnActivate = false
 
 /**
  * 判断一次异步读取是否仍然有效。
@@ -542,6 +546,10 @@ watch(
             started = false
             return
         }
+        if (!isActive) {
+            reloadOnActivate = true
+            return
+        }
         loadAll()
     },
     { immediate: true },
@@ -551,11 +559,31 @@ watch(
 watch(
     () => props.configured,
     () => {
-        if (started) {
-            loadAll()
+        if (!started) {
+            return
         }
+        if (!isActive) {
+            reloadOnActivate = true
+            return
+        }
+        loadAll()
     },
 )
+
+onDeactivated(() => {
+    isActive = false
+})
+
+onActivated(() => {
+    if (isActive) {
+        return
+    }
+    isActive = true
+    if (reloadOnActivate) {
+        reloadOnActivate = false
+        loadAll()
+    }
+})
 
 onBeforeUnmount(() => {
     disposed = true
