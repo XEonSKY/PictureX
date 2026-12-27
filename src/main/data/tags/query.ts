@@ -107,7 +107,7 @@ function afterCursor(row: TagRow, decoded: (string | number)[], sort: TagSort): 
  * @returns 标签分页
  * @throws {RangeError} 游标损坏时抛出
  */
-export function queryTags(database: AppDatabase, query: TagQuery = {}): TagPage {
+export async function queryTags(database: AppDatabase, query: TagQuery = {}): Promise<TagPage> {
     const sort: TagSort = query.sort ?? 'count'
     const limit = Math.min(MAX_LIMIT, Math.max(1, query.limit ?? DEFAULT_LIMIT))
     const keyword = (query.search ?? '').trim().toLowerCase()
@@ -115,7 +115,7 @@ export function queryTags(database: AppDatabase, query: TagQuery = {}): TagPage 
     let tags = albumId === null ? listGlobalTags(database) : listTags(database, albumId)
     if (keyword.length > 0) {
         const pinyinIds = hasAsciiLetters(keyword)
-            ? new Set(findTagIdsByPinyin(database, keyword))
+            ? new Set(await findTagIdsByPinyin(tags, keyword))
             : new Set<string>()
         tags = tags.filter(
             (tag) =>

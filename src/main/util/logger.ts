@@ -326,6 +326,14 @@ function createMainLogger(): MainLogger {
         meta?: unknown,
         moduleName?: string,
     ): void => {
+        // 默认级别 info：debug 不格式化、不写控制台；排查时用 PX_LOG_LEVEL=debug 显式打开。
+        if (
+            level === 'debug' &&
+            process.env['PX_LOG_LEVEL'] !== 'debug' &&
+            process.env['PX_DEBUG_LOG'] !== '1'
+        ) {
+            return
+        }
         write(formatEntry(level, message, meta, moduleName))
     }
     return {

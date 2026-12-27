@@ -202,10 +202,11 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         const search = (ctx.query.search ?? '').trim().toLowerCase()
         const pinnedLoose =
             search.length === 0 ? findAlbumRecordByPath(database, looseRootPath) : undefined
+        // 先按名称过滤登记再计算摘要：搜索时只重算命中的相册，不为其它的相册白跑聚合查询。
         let summaries = listAlbumRecords(database)
             .filter((record) => record.album_id !== pinnedLoose?.album_id)
+            .filter((record) => search.length === 0 || record.name.toLowerCase().includes(search))
             .map((record) => readAlbumSummary(record.album_id))
-            .filter((summary) => search.length === 0 || summary.name.toLowerCase().includes(search))
         const sortValueOf = (summary: AlbumSummaryView): number | string => {
             if (sort === 'name') {
                 return summary.name.toLowerCase()
@@ -464,7 +465,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             return { removed: 0 }
         }
         if (isLooseAlbum(record.type, record.path)) {
-            const removed = unbindLooseAssets(database, record.album_id).removed
+            const removed = (await unbindLooseAssets(database, record.album_id)).removed
             backfillLooseThumbs(record.album_id)
             return { removed }
         }
@@ -491,7 +492,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             throw new AppError('BAD_REQUEST', '只有关联相册需要重新扫描')
         }
         if (isLooseAlbum(record.type, record.path)) {
-            const removed = unbindLooseAssets(database, record.album_id).removed
+            const removed = (await unbindLooseAssets(database, record.album_id)).removed
             backfillLooseThumbs(record.album_id)
             return { added: 0, removed, modified: 0 }
         }
@@ -582,8 +583,9 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         return readAlbumSummary(record.album_id)
     })
 
-    router.on(listAlbumTagsRoute, (ctx) =>
-        queryTags(database, { ...ctx.query, albumId: ctx.params.albumId }),
+    router.on(
+        listAlbumTagsRoute,
+        async (ctx) => await queryTags(database, { ...ctx.query, albumId: ctx.params.albumId }),
     )
 
     router.on(updateAlbumTagRoute, (ctx) => {

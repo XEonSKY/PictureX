@@ -52,8 +52,8 @@ export interface GroupRouteDeps {
 export function registerGroupRoutes(router: Router, deps: GroupRouteDeps): void {
     const { database, options, toGroupSummary, libraryEvents } = deps
 
-    router.on(listDuplicateGroupsRoute, (ctx) => {
-        const result = findDuplicateGroups(database, ctx.params.albumId)
+    router.on(listDuplicateGroupsRoute, async (ctx) => {
+        const result = await findDuplicateGroups(database, ctx.params.albumId)
         return {
             items: result.groups.map((group) => group.map(toGroupSummary)),
             total: result.total,

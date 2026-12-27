@@ -840,15 +840,17 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
             const localAlbumId = entry?.albumId ?? firstLocal?.albumId ?? null
             const localSeq = entry?.seq ?? firstLocal?.seq ?? null
             if (localAlbumId && localSeq !== null) {
-                const [local, full] = await Promise.all([
-                    readLocalPage(localAlbumId, localSeq, page),
-                    readLocalOriginal(localAlbumId, localSeq),
-                ])
+                // 先取签名原图地址：本地原图可用时直接展示，不再经 IPC 拉回 2048 档缩略图字节。
+                const full = await readLocalOriginal(localAlbumId, localSeq)
                 if (token !== pageToken) {
                     return
                 }
                 if (full) {
                     applyImage(full, 'local')
+                    return
+                }
+                const local = await readLocalPage(localAlbumId, localSeq, page)
+                if (token !== pageToken) {
                     return
                 }
                 if (local) {

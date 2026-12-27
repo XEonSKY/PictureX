@@ -207,6 +207,10 @@ let storeWriteRevision = 0
 let tagWriteRevision = 0
 /** 每册的资产结构代次：Pixiv 镜像按册增量刷新，不因其它相册写入而重建整本。 */
 const albumStructureRevisions = new Map<number, number>()
+/** 每册的 Pixiv 本地匹配相关代次：只在文件名/收录状态变化时递增，收藏与尺寸变化不触发重扫。 */
+const albumMatchRevisions = new Map<number, number>()
+/** 每册的扩展元数据代次（宽高、哈希等）：匹配索引按节流刷新其中的尺寸信息。 */
+const albumExtRevisions = new Map<number, number>()
 /** 每册的标签代次：只刷新发生标签变化的相册。 */
 const albumTagRevisions = new Map<number, number>()
 
@@ -218,6 +222,46 @@ const albumTagRevisions = new Map<number, number>()
  */
 export function getAlbumStoreRevision(albumId?: number): number {
     return albumId === undefined ? storeWriteRevision : (albumStructureRevisions.get(albumId) ?? 0)
+}
+
+/**
+ * 读取相册的 Pixiv 本地匹配代次（文件名/收录状态变化时递增）。
+ *
+ * @param albumId 相册 ID
+ * @returns 当前代次
+ */
+export function getAlbumMatchRevision(albumId: number): number {
+    return albumMatchRevisions.get(albumId) ?? 0
+}
+
+/**
+ * 读取相册的扩展元数据代次（宽高/哈希变化时递增）。
+ *
+ * @param albumId 相册 ID
+ * @returns 当前代次
+ */
+export function getAlbumExtRevision(albumId: number): number {
+    return albumExtRevisions.get(albumId) ?? 0
+}
+
+/**
+ * 递增相册的本地匹配代次。
+ *
+ * @param albumId 相册 ID
+ * @returns 无
+ */
+function bumpAlbumMatchRevision(albumId: number): void {
+    albumMatchRevisions.set(albumId, (albumMatchRevisions.get(albumId) ?? 0) + 1)
+}
+
+/**
+ * 递增相册的扩展元数据代次。
+ *
+ * @param albumId 相册 ID
+ * @returns 无
+ */
+function bumpAlbumExtRevision(albumId: number): void {
+    albumExtRevisions.set(albumId, (albumExtRevisions.get(albumId) ?? 0) + 1)
 }
 
 /**
@@ -612,6 +656,7 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
             const ext = insertExtStatement(store, input.file_id, input)
             db.prepare(ext.sql).run(...ext.args)
             bumpAlbumStoreRevision(albumId)
+            bumpAlbumMatchRevision(albumId)
         },
         updateFile: (fileId, patch) => {
             const clean: Record<string, string | number | null> = {}
@@ -624,6 +669,9 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
             if (statement) {
                 db.prepare(statement.sql).run(...statement.args)
                 bumpAlbumStoreRevision(albumId)
+                if (clean['storage_key'] !== undefined || clean['deleted_at'] !== undefined) {
+                    bumpAlbumMatchRevision(albumId)
+                }
             }
         },
         updateFileExt: (fileId, patch) => {
@@ -651,12 +699,14 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
                 } as InsertAlbumFileInput)
                 db.prepare(ext.sql).run(...ext.args)
                 bumpAlbumStoreRevision(albumId)
+                bumpAlbumExtRevision(albumId)
                 return
             }
             const statement = buildUpdate(store, 'file_exts', clean, fileId)
             if (statement) {
                 db.prepare(statement.sql).run(...statement.args)
                 bumpAlbumStoreRevision(albumId)
+                bumpAlbumExtRevision(albumId)
             }
         },
         deleteFile: (fileId) => {
@@ -675,6 +725,7 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
                 )
                 bumpAlbumStoreRevision(albumId)
                 bumpAlbumTagRevision(albumId)
+                bumpAlbumMatchRevision(albumId)
                 return
             }
             db.prepare('DELETE FROM main.file_tags WHERE file_id = ?').run(fileId)
@@ -682,6 +733,7 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
             db.prepare('DELETE FROM main.files WHERE file_id = ?').run(fileId)
             bumpAlbumStoreRevision(albumId)
             bumpAlbumTagRevision(albumId)
+            bumpAlbumMatchRevision(albumId)
         },
         nextFileId: () => {
             const row = (

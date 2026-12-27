@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 describe('Pixiv 在线结果缓存', () => {
     const dirs: string[] = []
-    afterEach(() => {
+    afterEach(async () => {
+        const cacheDb = await import('../../../../src/main/domain/pixiv/cache-db.ts')
+        cacheDb.closeAllPixivCacheDatabases()
         vi.resetModules()
         for (const dir of dirs.splice(0)) {
             rmSync(dir, { recursive: true, force: true })

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { signCacheUrl, verifyCacheUrl } from '../../../src/renderer/contracts/signing'
 import { parseProfileCacheKey, putProfileImage } from '../../../src/main/domain/pixiv/profile-pack'
+import { closeAllPixivCacheDatabases } from '../../../src/main/domain/pixiv/cache-db'
 import { resolveCachedImage } from '../../../src/main/protocols/cache'
 
 const secret = 'test-secret'
@@ -12,6 +13,7 @@ const secret = 'test-secret'
 let dataDir: string | undefined
 
 afterEach(async () => {
+    closeAllPixivCacheDatabases()
     if (dataDir) {
         await rm(dataDir, { recursive: true, force: true })
         dataDir = undefined

@@ -390,9 +390,9 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
                     // 升级失败保持原档位
                     continue
                 }
-                // 严格模式下基础档已经等于目标档：只对「这一轮真正新生成」的序号换一次地址，
-                // 其余瓦片地址不变，避免把已显示的同一张图再请求一遍。
-                if (strict.value && generatedSeqs.length === 0) {
+                // 预热已移除：没有真正新生成的缩略图就不换地址。
+                // 否则只会让整屏瓦片用新 URL 重新走一遍协议，甚至触发大档按需解码。
+                if (generatedSeqs.length === 0) {
                     continue
                 }
                 const version = 'u' + String(Date.now())

@@ -14,6 +14,7 @@ import {
 import { LruMap, setCoreLogger } from './data/util'
 import { DATA_LAYOUT_DIRS } from './data/util/data-layout'
 import { registerPixivModule } from './domain/pixiv'
+import { closeAllPixivCacheDatabases } from './domain/pixiv/cache-db'
 import { ensureLooseAlbum, populateLooseThumb } from './data/album/loose'
 import { startAlbumAutoWatch } from './data/album/auto-watch'
 import { openAppDatabase } from './data/database'
@@ -43,6 +44,7 @@ import {
     type VideoEncoderChoice,
     type VideoProbe,
 } from './data/media/video'
+import { closeAllVideoCacheConnections } from './data/media/video/cache'
 import {
     applyAssetTagIds,
     mergeAssetTagIds,
@@ -1039,43 +1041,56 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             notifyAlbumUnlinked(albumId)
         },
     }
-    const stopAlbumAutoWatch = startAlbumAutoWatch({
-        database,
-        logger,
-        onChanged: (albumId, changed) => {
-            libraryEvents.albumUpdated(albumId)
-            const changedAlbum = getAlbumRecord(database, albumId)
-            if (changedAlbum?.type === 'normal' && changedAlbum.path) {
-                try {
-                    refreshAlbumCounts(albumId, changedAlbum.path)
-                } catch (error) {
-                    logger.warn('Failed to refresh album metadata after auto-sync', {
-                        albumId,
-                        error: error instanceof Error ? error.message : String(error),
-                    })
+    let stopAlbumAutoWatch: (() => void) | null = null
+    let autoWatchTimer: ReturnType<typeof setTimeout> | null = null
+    /**
+     * 延后启动相册自动监听：首次 reconcile 会为每个相册建立 watcher 并补齐队列，
+     * 属于后台收敛工作，不应抢占引擎启动与首屏窗口创建。
+     */
+    autoWatchTimer = setTimeout(() => {
+        autoWatchTimer = null
+        if (closing) {
+            return
+        }
+        stopAlbumAutoWatch = startAlbumAutoWatch({
+            database,
+            logger,
+            onChanged: (albumId, changed) => {
+                libraryEvents.albumUpdated(albumId)
+                const changedAlbum = getAlbumRecord(database, albumId)
+                if (changedAlbum?.type === 'normal' && changedAlbum.path) {
+                    try {
+                        refreshAlbumCounts(albumId, changedAlbum.path)
+                    } catch (error) {
+                        logger.warn('Failed to refresh album metadata after auto-sync', {
+                            albumId,
+                            error: error instanceof Error ? error.message : String(error),
+                        })
+                    }
                 }
-            }
-            if (changed.added > 0 || changed.modified > 0) {
-                const active = taskCenter
-                    .list({ albumId, limit: 50 })
-                    .items.find(
-                        (item) =>
-                            item.type === 'analyze' &&
-                            (item.status === 'pending' ||
-                                item.status === 'running' ||
-                                item.status === 'paused'),
-                    )
-                if (!active) {
-                    const task = taskCenter.create({
-                        type: 'analyze',
-                        albumId,
-                        payload: { source: 'watch' },
-                    })
-                    launchAnalysis(task)
+                if (changed.added > 0 || changed.modified > 0) {
+                    const active = taskCenter
+                        .list({ albumId, limit: 50 })
+                        .items.find(
+                            (item) =>
+                                item.type === 'analyze' &&
+                                (item.status === 'pending' ||
+                                    item.status === 'running' ||
+                                    item.status === 'paused'),
+                        )
+                    if (!active) {
+                        const task = taskCenter.create({
+                            type: 'analyze',
+                            albumId,
+                            payload: { source: 'watch' },
+                        })
+                        launchAnalysis(task)
+                    }
                 }
-            }
-        },
-    })
+            },
+        })
+    }, 1_500)
+    autoWatchTimer.unref?.()
 
     options.events?.({ type: 'engine.ready', seq: 1, pid: process.pid })
     // 内置路由模块：生命周期与引擎进程一致，直接注册到路由表（无模块宿主）。
@@ -1310,7 +1325,11 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             return
         }
         engineDatabasesClosed = true
-        stopAlbumAutoWatch()
+        if (autoWatchTimer !== null) {
+            clearTimeout(autoWatchTimer)
+            autoWatchTimer = null
+        }
+        stopAlbumAutoWatch?.()
         // 冻结任务快照后再关库：后台流水线的收尾只会读快照，不会写已关闭的数据库。
         taskCenter.close()
         // 转码子进程必须显式终止，否则引擎退出后仍会占着 ffmpeg 与半成品文件。
@@ -1321,6 +1340,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         void encodePool.close()
         closeAllAlbumStores()
         closeAllThumbsDatabases()
+        closeAllPixivCacheDatabases()
+        closeAllVideoCacheConnections()
         database.close()
         logger.info('app.db closed')
     }

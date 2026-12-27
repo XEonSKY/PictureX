@@ -96,7 +96,7 @@ function normalizePath(path: string): string {
  * @param albumId 当前散装相册 ID
  * @returns 规范路径集合
  */
-function adoptedPathSet(database: AppDatabase, albumId: number): Set<string> {
+async function adoptedPathSet(database: AppDatabase, albumId: number): Promise<Set<string>> {
     const result = new Set<string>()
     for (const album of listAlbumRecords(database)) {
         if (
@@ -114,6 +114,10 @@ function adoptedPathSet(database: AppDatabase, albumId: number): Set<string> {
         } catch {
             // 离线相册不参与去重。
         }
+        // 每册之间让出事件循环：大库首次汇总时不再整段占住主进程。
+        await new Promise<void>((resolvePromise) => {
+            setImmediate(resolvePromise)
+        })
     }
     return result
 }
@@ -125,13 +129,25 @@ function adoptedPathSet(database: AppDatabase, albumId: number): Set<string> {
  * @param albumId 相册 ID
  * @returns 解除的记录数
  */
-export function unbindLooseAssets(database: AppDatabase, albumId: number): { removed: number } {
+export async function unbindLooseAssets(
+    database: AppDatabase,
+    albumId: number,
+): Promise<{ removed: number }> {
     const store = openAlbumStore(database, albumId)
     const rows = store.listFiles({ includeDeleted: false })
-    const adopted = adoptedPathSet(database, albumId)
+    const adopted = await adoptedPathSet(database, albumId)
     const readableDirs = new Map<string, boolean>()
     const orphaned: number[] = []
-    for (const row of rows) {
+    for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index]
+        if (row === undefined) {
+            continue
+        }
+        if (index > 0 && index % 512 === 0) {
+            await new Promise<void>((resolvePromise) => {
+                setImmediate(resolvePromise)
+            })
+        }
         const absolute = resolve(row.storage_key)
         const directory = dirname(absolute)
         let readable = readableDirs.get(directory)

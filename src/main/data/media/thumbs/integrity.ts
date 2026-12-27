@@ -29,6 +29,8 @@ const healthCache = new Map<
     string,
     { at: number; health: ThumbPackHealth; size: number; mtimeMs: number; ino: number }
 >()
+/** 正在进行的整包结构校验：同一档位并发读取只扫一次。 */
+const validationInflight = new Map<string, Promise<ThumbPackHealth>>()
 
 /**
  * 失效 pack 健康缓存。
@@ -40,16 +42,24 @@ const healthCache = new Map<
 export function invalidateThumbPackHealth(cacheRoot?: string, size?: ThumbSize): void {
     if (cacheRoot === undefined) {
         healthCache.clear()
+        validationInflight.clear()
         return
     }
     if (size !== undefined) {
-        healthCache.delete(`${cacheRoot}|${String(size)}`)
+        const key = `${cacheRoot}|${String(size)}`
+        healthCache.delete(key)
+        validationInflight.delete(key)
         return
     }
     const prefix = `${cacheRoot}|`
     for (const key of healthCache.keys()) {
         if (key.startsWith(prefix)) {
             healthCache.delete(key)
+        }
+    }
+    for (const key of validationInflight.keys()) {
+        if (key.startsWith(prefix)) {
+            validationInflight.delete(key)
         }
     }
 }
@@ -98,12 +108,42 @@ export async function ensureThumbPackIndex(
     size: ThumbSize,
 ): Promise<ThumbPackHealth> {
     const key = `${cacheRoot}|${String(size)}`
-    const now = Date.now()
     const cached = healthCache.get(key)
-    if (cached) {
-        if (now - cached.at < healthTtlMs) {
-            return cached.health
+    if (cached && Date.now() - cached.at < healthTtlMs) {
+        return cached.health
+    }
+    const pending = validationInflight.get(key)
+    if (pending) {
+        return pending
+    }
+    const task = validateThumbPack(cacheRoot, size, key, cached).finally(() => {
+        if (validationInflight.get(key) === task) {
+            validationInflight.delete(key)
         }
+    })
+    validationInflight.set(key, task)
+    return task
+}
+
+/**
+ * 真正执行一次健康探测；仅由 {@link ensureThumbPackIndex} 在无在途校验时调用。
+ *
+ * @param cacheRoot 缓存根
+ * @param size 尺寸档位
+ * @param key 健康缓存键
+ * @param cached 上一份健康缓存
+ * @returns 健康状态
+ */
+async function validateThumbPack(
+    cacheRoot: string,
+    size: ThumbSize,
+    key: string,
+    cached:
+        | { at: number; health: ThumbPackHealth; size: number; mtimeMs: number; ino: number }
+        | undefined,
+): Promise<ThumbPackHealth> {
+    const now = Date.now()
+    if (cached) {
         try {
             const stat = statSync(cached.health.path)
             if (
@@ -157,6 +197,52 @@ export async function ensureThumbPackIndex(
         )
     }
     return health
+}
+
+/**
+ * 追加写入前清理损坏的 pack：只删明显无效的整包，缺失文件交给追加逻辑创建。
+ *
+ * @param cacheRoot 缓存根
+ * @param size 尺寸档位
+ * @returns 无
+ */
+export function prepareThumbPackForAppend(cacheRoot: string, size: ThumbSize): void {
+    const inspection = inspectThumbPack(cacheRoot, size)
+    if (inspection.state === 'invalid' || inspection.state === 'empty') {
+        removeCorruptThumbPack(cacheRoot, size)
+    }
+}
+
+/**
+ * 追加写入成功后直接刷新健康缓存，避免下一次读取为此重新扫描整个 pack。
+ *
+ * @param cacheRoot 缓存根
+ * @param size 尺寸档位
+ * @returns 无
+ */
+export function noteThumbPackHealthy(cacheRoot: string, size: ThumbSize): void {
+    const key = `${cacheRoot}|${String(size)}`
+    const path = thumbPackPath(cacheRoot, size, 0)
+    try {
+        const info = statSync(path)
+        const health: ThumbPackHealth = {
+            usable: true,
+            state: 'ready',
+            path,
+            size: info.size,
+            revision: `${String(info.size)}-${String(info.mtimeMs)}`,
+        }
+        healthCache.set(key, {
+            at: Date.now(),
+            health,
+            size: info.size,
+            mtimeMs: info.mtimeMs,
+            ino: info.ino,
+        })
+        packEpoch.set(key, 'ready')
+    } catch {
+        invalidateThumbPackHealth(cacheRoot, size)
+    }
 }
 
 /**

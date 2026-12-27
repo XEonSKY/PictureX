@@ -90,7 +90,51 @@ export function countPendingAnalysis(
     albumId: number,
     cacheRoot = '',
 ): number {
-    return loadRows(database, albumId, undefined, cacheRoot).length
+    const albumRecord = getAlbumRecord(database, albumId)
+    if (albumRecord?.type === 'normal' && !existsSync(albumRecord.path)) {
+        return 0
+    }
+    const root = cacheRoot === '' ? dirname(database.path) : cacheRoot
+    const thumbs = openThumbsCacheDatabase(root)
+    const readyTiers = new Map<number, Set<number>>()
+    const thumbRows = thumbs
+        .prepare(
+            "SELECT asset_seq, size FROM thumbs WHERE album_id = ? AND state = 'ready' AND size IN (64, 256)",
+        )
+        .all(albumId) as { asset_seq: number; size: number }[]
+    for (const row of thumbRows) {
+        const seq = Number(row.asset_seq)
+        const sizes = readyTiers.get(seq) ?? new Set<number>()
+        sizes.add(Number(row.size))
+        readyTiers.set(seq, sizes)
+    }
+    const store = openAlbumStore(database, albumId)
+    const isLinkAlbum = store.type === 'link'
+    const files = store
+        .prepare(
+            `SELECT f.file_id, f.kind, e.phash AS phash
+             FROM album_files f
+             LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id
+             WHERE f.deleted_at IS NULL${isLinkAlbum ? ' AND f.album_id = ?' : ''}`,
+        )
+        .all(...(isLinkAlbum ? [albumId] : [])) as {
+        file_id: number
+        kind: string
+        phash: string | null
+    }[]
+    let pending = 0
+    for (const file of files) {
+        const seq = Number(file.file_id)
+        const sizes = readyTiers.get(seq)
+        const hasThumbnails = sizes?.has(256) === true && sizes?.has(64) === true
+        if (
+            !hasThumbnails ||
+            (file.kind !== 'video' && (file.phash === null || file.phash === ''))
+        ) {
+            pending += 1
+        }
+    }
+    return pending
 }
 
 /**
@@ -133,25 +177,46 @@ function loadRows(
     // 只取判定待分析所需的列：整册 listFiles 要构造并排序几十万个完整资产对象，
     // 同步占住主进程事件循环近一秒，任务启动与点击「开始分析」都会卡住窗口。
     const isLinkAlbum = store.type === 'link'
-    const files = store
-        .prepare(
-            `SELECT f.file_id, f.storage_key, f.kind, COALESCE(e.width, 0) AS width,
-                    COALESCE(e.height, 0) AS height, e.phash AS phash
-             FROM album_files f
-             LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id
-             WHERE f.deleted_at IS NULL${isLinkAlbum ? ' AND f.album_id = ?' : ''}
-             ORDER BY f.file_id ASC`,
-        )
-        .all(...(isLinkAlbum ? [albumId] : [])) as {
+    const selectColumns = `SELECT f.file_id, f.storage_key, f.kind, COALESCE(e.width, 0) AS width,
+            COALESCE(e.height, 0) AS height, e.phash AS phash
+     FROM album_files f
+     LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id`
+    let files: {
         file_id: number
         storage_key: string
         kind: string
         width: number
         height: number
         phash: string | null
-    }[]
+    }[] = []
+    if (wanted === null) {
+        files = store
+            .prepare(
+                `${selectColumns}
+                 WHERE f.deleted_at IS NULL${isLinkAlbum ? ' AND f.album_id = ?' : ''}
+                 ORDER BY f.file_id ASC`,
+            )
+            .all(...(isLinkAlbum ? [albumId] : [])) as typeof files
+    } else {
+        // 按序号批处理时只查这一批，避免每次分析调用都把整册资产重读一遍（流式导入下是 O(N²)）。
+        const ids = [...wanted]
+        const chunkSize = 500
+        for (let start = 0; start < ids.length; start += chunkSize) {
+            const chunk = ids.slice(start, start + chunkSize)
+            const placeholders = chunk.map(() => '?').join(', ')
+            const rows = store
+                .prepare(
+                    `${selectColumns}
+                     WHERE f.deleted_at IS NULL${isLinkAlbum ? ' AND f.album_id = ?' : ''}
+                       AND f.file_id IN (${placeholders})
+                     ORDER BY f.file_id ASC`,
+                )
+                .all(...(isLinkAlbum ? [albumId] : []), ...chunk) as typeof files
+            files.push(...rows)
+        }
+        files.sort((left, right) => Number(left.file_id) - Number(right.file_id))
+    }
     return files
-        .filter((file) => wanted === null || wanted.has(Number(file.file_id)))
         .filter((file) => {
             const sizes = readyTiers.get(Number(file.file_id))
             const hasThumbnails = sizes?.has(256) === true && sizes?.has(64) === true

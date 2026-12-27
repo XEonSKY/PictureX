@@ -3,12 +3,8 @@
  * 单独取一份摘要作为展示覆盖项，直到列表位置发生变化。
  */
 import { computed, ref, watch } from 'vue'
-import { getAssetThumbnailRoute, type AssetSummary } from '../../contracts'
+import type { AssetSummary } from '../../contracts'
 import { getAssetInfo } from '../api/assets'
-import { createRequest, requestData } from '../api/core'
-
-/** 分P 跳转取预览图时使用的缩略图档位：够看清整页，又不必取回原图。 */
-const PINNED_THUMB_SIZE = 1024
 
 /** 覆盖项依赖。 */
 export interface ViewerPinnedOptions {
@@ -48,14 +44,8 @@ export function useViewerPinnedAsset(options: ViewerPinnedOptions) {
      */
     async function fetchPinnedSummary(albumId: number, seq: number): Promise<AssetSummary> {
         const info = await getAssetInfo(albumId, seq)
-        const thumb = await requestData<{ data: string | null }>(
-            createRequest(getAssetThumbnailRoute, {
-                albumId,
-                seq,
-                size: PINNED_THUMB_SIZE,
-            }),
-        )
-        const thumbUrl = thumb.data === null ? null : 'data:image/jpeg;base64,' + thumb.data
+        // 直接使用摘要里已签名的缩略图地址，不再经 IPC 拉回 1024 档字节。
+        const thumbUrl = info.thumbUrl ?? null
         return {
             id: info.id,
             albumId: info.albumId,
@@ -69,7 +59,7 @@ export function useViewerPinnedAsset(options: ViewerPinnedOptions) {
             addedAt: info.addedAt,
             favorite: false,
             thumbUrl,
-            thumbUrls: thumbUrl === null ? null : { [PINNED_THUMB_SIZE]: thumbUrl },
+            thumbUrls: thumbUrl === null ? null : { 256: thumbUrl },
             previewUrl: info.previewUrl ?? null,
             originalUrl: info.originalUrl ?? null,
         }

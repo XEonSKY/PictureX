@@ -31,13 +31,3 @@ export function pixivCacheDir(engineDataDir: string): string {
 export function pixivCredentialsFile(engineDataDir: string): string {
     return join(userDataDir(engineDataDir), 'pixiv.json')
 }
-
-/**
- * 计算 Pixiv 缓存数据库路径。
- *
- * @param engineDataDir 引擎数据目录
- * @returns `pixiv.cache.db` 绝对路径
- */
-export function pixivCacheDbPath(engineDataDir: string): string {
-    return join(engineDataDir, 'pixiv.cache.db')
-}

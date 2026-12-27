@@ -15,7 +15,29 @@ interface VideoCacheRow extends ThumbEntry {
 }
 
 function openVideoCache(dataDir: string) {
-    return openSqliteDatabase(join(dataDir, 'video.cache.db'), { schema: videoCacheSchemaSql })
+    const path = join(dataDir, 'video.cache.db')
+    const cached = videoConnections.get(path)
+    if (cached) {
+        return cached
+    }
+    const database = openSqliteDatabase(path, { schema: videoCacheSchemaSql })
+    videoConnections.set(path, database)
+    return database
+}
+
+/** 按数据根缓存的 `video.cache.db` 连接。 */
+const videoConnections = new Map<string, ReturnType<typeof openSqliteDatabase>>()
+
+/**
+ * 关闭全部视频缓存库连接。
+ *
+ * @returns 无
+ */
+export function closeAllVideoCacheConnections(): void {
+    for (const connection of videoConnections.values()) {
+        connection.close()
+    }
+    videoConnections.clear()
 }
 
 /**
@@ -58,7 +80,7 @@ export async function putVideoPackEntry(
     const entry = await appendThumb(packPath, data)
     const now = nowSeconds()
     const db = openVideoCache(dataDir)
-    try {
+    {
         db.prepare(
             `INSERT INTO ${kind} (source_hash, param_key, part, offset, length, crc32, width, height, last_access, updated_at)
              VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
@@ -81,8 +103,6 @@ export async function putVideoPackEntry(
             `INSERT INTO packs (kind, part, fingerprint, updated_at) VALUES (?, 0, ?, ?)
              ON CONFLICT(kind, part) DO UPDATE SET fingerprint = excluded.fingerprint, updated_at = excluded.updated_at`,
         ).run(kind, `${String(info.size)}:${String(Math.floor(info.mtimeMs))}`, now)
-    } finally {
-        db.close()
     }
     return { ...entry, part: 0, width, height }
 }
@@ -103,7 +123,7 @@ export function probeVideoPackEntry(
     paramKey: string,
 ): VideoCacheRow | null {
     const db = openVideoCache(dataDir)
-    try {
+    {
         const row = db
             .prepare(
                 `SELECT part, offset, length, crc32, width, height FROM ${kind} WHERE source_hash = ? AND param_key = ?`,
@@ -120,8 +140,6 @@ export function probeVideoPackEntry(
             return null
         }
         return row
-    } finally {
-        db.close()
     }
 }
 
@@ -146,14 +164,9 @@ export async function readVideoPackEntry(
     }
     try {
         const bytes = await readThumb(videoPackPath(dataDir, kind), row)
-        const db = openVideoCache(dataDir)
-        try {
-            db.prepare(
-                `UPDATE ${kind} SET last_access = ? WHERE source_hash = ? AND param_key = ?`,
-            ).run(nowSeconds(), sourceHash, paramKey)
-        } finally {
-            db.close()
-        }
+        openVideoCache(dataDir)
+            .prepare(`UPDATE ${kind} SET last_access = ? WHERE source_hash = ? AND param_key = ?`)
+            .run(nowSeconds(), sourceHash, paramKey)
         return bytes
     } catch {
         return null
@@ -170,14 +183,12 @@ export async function readVideoPackEntry(
 /** 公开接口。 @public */
 export function clearVideoPack(dataDir: string, kind: VideoPackKind): void {
     const db = openVideoCache(dataDir)
-    try {
+    {
         db.prepare(`DELETE FROM ${kind}`).run()
         db.prepare('DELETE FROM packs WHERE kind = ?').run(kind)
         const packPath = videoPackPath(dataDir, kind)
         mkdirSync(join(dataDir, 'cache', 'video'), { recursive: true })
         writeFileSync(packPath, thumbPackMagic)
-    } finally {
-        db.close()
     }
 }
 
@@ -201,7 +212,7 @@ export function registerVideoTranscode(
     durationMs: number,
 ): void {
     const db = openVideoCache(dataDir)
-    try {
+    {
         const now = nowSeconds()
         db.prepare(
             `INSERT INTO transcode (source_sha256, param_fingerprint, width, height, duration_ms, moov_front, last_access, updated_at)
@@ -209,8 +220,6 @@ export function registerVideoTranscode(
              ON CONFLICT(source_sha256, param_fingerprint) DO UPDATE SET width = excluded.width,
                 height = excluded.height, duration_ms = excluded.duration_ms, updated_at = excluded.updated_at`,
         ).run(sourceSha256, paramFingerprint, width, height, durationMs, now, now)
-    } finally {
-        db.close()
     }
 }
 
@@ -231,12 +240,10 @@ export function removeVideoTranscode(
         return
     }
     const db = openVideoCache(dataDir)
-    try {
+    {
         db.prepare('DELETE FROM transcode WHERE source_sha256 = ? AND param_fingerprint = ?').run(
             sourceSha256,
             paramFingerprint,
         )
-    } finally {
-        db.close()
     }
 }

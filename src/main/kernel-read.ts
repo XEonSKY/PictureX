@@ -3,8 +3,8 @@ import { existsSync, statSync } from 'node:fs'
 import { fromUnixSeconds } from './data/util/time'
 import { isLooseAlbum, looseRootPath, unbindLooseAssets } from './data/album/loose'
 import { unlinkMissingAssetsAsync } from './data/album/linked'
-import { openAlbumStore, type AlbumStore } from './data/album/album-store'
-import { listAlbumRecords, type AlbumRecord } from './data/album/registry'
+import { getAlbumStoreRevision, openAlbumStore, type AlbumStore } from './data/album/album-store'
+import { getAlbumRegistryRevision, listAlbumRecords, type AlbumRecord } from './data/album/registry'
 import { readAlbumMeta } from './data/album/album-meta'
 import {
     assetIdOf,
@@ -158,6 +158,30 @@ function readAlbumAssetStats(store: AlbumStore): AlbumAssetStats {
  */
 export function createEngineReader(deps: EngineReaderDeps): EngineReader {
     const { database, mediaSecret, logger, onAlbumUnlinked } = deps
+    /** 相册摘要短时缓存：避免排序/刷新时反复执行每册两条聚合查询。 */
+    const summaryCache = new Map<
+        number,
+        { readonly at: number; readonly signature: string; readonly value: AlbumSummaryView }
+    >()
+    const summaryCacheTtlMs = 1_500
+
+    /**
+     * 计算相册摘要缓存签名：登记代次 + 相关相册库写入代次。
+     *
+     * @param record 相册登记
+     * @returns 签名
+     */
+    function summarySignature(record: AlbumRecord): string {
+        const registry = getAlbumRegistryRevision()
+        if (isLooseAlbum(record.type, record.path)) {
+            const parts = listAlbumRecords(database).map(
+                (album) =>
+                    `${String(album.album_id)}:${String(getAlbumStoreRevision(album.album_id))}`,
+            )
+            return `${String(registry)}|loose|${parts.join(',')}`
+        }
+        return `${String(registry)}|${String(record.album_id)}|${String(getAlbumStoreRevision(record.album_id))}|${record.path}`
+    }
 
     /**
      * 读取单个相册摘要。
@@ -170,6 +194,19 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
         const record = listAlbumRecords(database).find((item) => item.album_id === albumId)
         if (!record) {
             throw new Error(`相册不存在：${String(albumId)}`)
+        }
+        const signature = summarySignature(record)
+        const cached = summaryCache.get(albumId)
+        if (
+            cached !== undefined &&
+            cached.signature === signature &&
+            Date.now() - cached.at < summaryCacheTtlMs
+        ) {
+            return cached.value
+        }
+        const remember = (value: AlbumSummaryView): AlbumSummaryView => {
+            summaryCache.set(albumId, { at: Date.now(), signature, value })
+            return value
         }
         if (isLooseAlbum(record.type, record.path)) {
             let assetCount = 0
@@ -198,12 +235,14 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                     // 离线相册跳过。
                 }
             }
-            return buildSummary(record, {
-                assetCount,
-                imageCount,
-                videoCount,
-                cover,
-            })
+            return remember(
+                buildSummary(record, {
+                    assetCount,
+                    imageCount,
+                    videoCount,
+                    cover,
+                }),
+            )
         }
         const normalRootReady =
             record.type !== 'normal' ||
@@ -215,12 +254,14 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                 }
             })()
         if (!normalRootReady) {
-            return buildSummary(record, {
-                assetCount: 0,
-                imageCount: 0,
-                videoCount: 0,
-                cover: null,
-            })
+            return remember(
+                buildSummary(record, {
+                    assetCount: 0,
+                    imageCount: 0,
+                    videoCount: 0,
+                    cover: null,
+                }),
+            )
         }
         const store = openAlbumStore(database, albumId)
         const meta = readAlbumMeta(database, albumId)
@@ -232,12 +273,14 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                 cover = { album_id: explicit.album_id, file_id: explicit.file_id, sortAt: 0 }
             }
         }
-        return buildSummary(record, {
-            assetCount: stats.assetCount,
-            imageCount: stats.imageCount,
-            videoCount: stats.videoCount,
-            cover,
-        })
+        return remember(
+            buildSummary(record, {
+                assetCount: stats.assetCount,
+                imageCount: stats.imageCount,
+                videoCount: stats.videoCount,
+                cover,
+            }),
+        )
     }
 
     /**
@@ -363,7 +406,7 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
             }
             if (isLooseAlbum(row.type, row.path)) {
                 try {
-                    const removed = unbindLooseAssets(database, row.album_id).removed
+                    const removed = (await unbindLooseAssets(database, row.album_id)).removed
                     if (removed > 0) {
                         logger.info('Loose media unlinked stale records', {
                             albumId: row.album_id,

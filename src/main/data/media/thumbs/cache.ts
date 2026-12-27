@@ -2,7 +2,7 @@ import { mkdir, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { openThumbsCacheDatabase } from '../../database/thumbs'
 import { forgetThumbMiss, thumbMissKey } from './negative-cache'
-import { invalidateThumbPackHealth } from './integrity'
+import { noteThumbPackHealthy, prepareThumbPackForAppend } from './integrity'
 import { appendThumbs, readThumb, type ThumbEntry } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
 import { toUnixSeconds } from '../../util/time'
@@ -81,11 +81,14 @@ export async function putThumbBatch(options: PutThumbBatchOptions): Promise<Thum
     await mkdir(dirname(path), { recursive: true })
     // 先打开索引库：首次打开可能因格式版本/旧表迁移清理 pack，必须在追加之前完成。
     const db = openThumbsCacheDatabase(cacheRoot)
+    // 损坏/空文件先清掉再追加，避免把新条目接在坏魔数后面。
+    prepareThumbPackForAppend(cacheRoot, size)
     const entries = await appendThumbs(
         path,
         items.map((item) => item.data),
     )
-    invalidateThumbPackHealth(cacheRoot, size)
+    // 刚追加的字节一定有效：直接刷新健康缓存，下一次读取无需再扫整包。
+    noteThumbPackHealthy(cacheRoot, size)
     const table = 'thumbs'
     const now = toUnixSeconds(options.now ?? Date.now())
     const statement = db.prepare(

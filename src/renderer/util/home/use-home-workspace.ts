@@ -81,7 +81,19 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @returns 无
      */
     let albumReloadTimer: ReturnType<typeof setTimeout> | null = null
+    let assetReloadTimer: ReturnType<typeof setTimeout> | null = null
     let libraryListening = false
+
+    /** 合并短时间内的多次资产列表刷新，避免每个变更事件都回放全部已加载页。 */
+    function scheduleAssetsReload(): void {
+        if (assetReloadTimer !== null) {
+            return
+        }
+        assetReloadTimer = setTimeout(() => {
+            assetReloadTimer = null
+            void refreshAssets()
+        }, 300)
+    }
 
     /**
      * 合并短时间内的多次相册列表刷新。
@@ -133,8 +145,8 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
             void loadTrash(album)
             return
         }
-        // 保留已加载页数与起始偏移，只刷新当前窗口内容。
-        void refreshAssets()
+        // 保留已加载页数与起始偏移；多个连续事件合并为一次刷新。
+        scheduleAssetsReload()
     }
 
     function bindLibraryListener(): void {
@@ -149,6 +161,10 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         if (albumReloadTimer !== null) {
             clearTimeout(albumReloadTimer)
             albumReloadTimer = null
+        }
+        if (assetReloadTimer !== null) {
+            clearTimeout(assetReloadTimer)
+            assetReloadTimer = null
         }
         if (!libraryListening) {
             return

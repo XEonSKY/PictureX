@@ -96,6 +96,9 @@ function entryRevision(row: { crc32: number; length: number }): string {
 
 /** 读取命中时节流更新 last_access：同一热条目每小时最多写一次。 */
 const thumbAccessTouchIntervalMs = 60 * 60 * 1000
+/** 进程内访问节流表：避免每次命中都执行一条无效果的 UPDATE。 */
+const thumbAccessTouchedAt = new Map<string, number>()
+const thumbAccessTouchedLimit = 4_096
 
 /**
  * 记录一次缩略图访问，供 LRU 清理排序使用。
@@ -112,8 +115,22 @@ function touchThumbAccess(
     assetSeq: number,
     size: ThumbSize,
 ): void {
+    const now = Date.now()
+    const key = `${cacheRoot}|${String(albumId)}|${String(assetSeq)}|${String(size)}`
+    const last = thumbAccessTouchedAt.get(key)
+    if (last !== undefined && now - last < thumbAccessTouchIntervalMs) {
+        return
+    }
+    thumbAccessTouchedAt.delete(key)
+    thumbAccessTouchedAt.set(key, now)
+    while (thumbAccessTouchedAt.size > thumbAccessTouchedLimit) {
+        const oldest = thumbAccessTouchedAt.keys().next().value
+        if (oldest === undefined) {
+            break
+        }
+        thumbAccessTouchedAt.delete(oldest)
+    }
     try {
-        const now = Date.now()
         openThumbsCacheDatabase(cacheRoot)
             .prepare(
                 `UPDATE thumbs SET last_access = ?
@@ -270,16 +287,19 @@ export async function readThumbForProtocol(
     }
     const candidates: readonly ThumbSize[] = [requested, ...thumbFallbackOrder(requested)]
     for (const [index, size] of candidates.entries()) {
-        const health = await ensureThumbPackIndex(cacheRoot, size)
-        if (!health.usable) {
-            continue
-        }
+        // 先查索引行：绝大多数回退档位根本没有条目，不必为它们做 pack stat/健康校验。
         const row = readThumbRow(cacheRoot, albumId, assetSeq, size)
         if (!row) {
             continue
         }
+        const health = await ensureThumbPackIndex(cacheRoot, size)
+        if (!health.usable) {
+            continue
+        }
         try {
             const data = await readThumb(health.path, row)
+            // 协议命中同样要刷新 LRU，否则清理会按“创建先后”淘汰最常看的 64/256 档。
+            touchThumbAccess(cacheRoot, albumId, assetSeq, size)
             return { data, revision: entryRevision(row), fallback: index > 0 }
         } catch {
             dropThumbRow(cacheRoot, albumId, assetSeq, size)

@@ -93,11 +93,10 @@ export function useViewerDisplay(options: ViewerDisplayOptions) {
         if (count > 0 && index + 1 >= count) {
             options.onRequestMore()
         }
-        // 预热前后相邻两张，并压到 1024 档：连续翻页方向可预测，大档留给当前图解码。
-        const tier = viewerMediaTier(1024)
+        // 只预取已默认生成的 256 档：1024 档需要按需解码生成，翻页时预取会抢占大档生成槽位。
         for (const offset of [1, -1]) {
             const neighbor = items[index + offset]
-            const url = neighbor?.thumbUrls?.[tier] ?? neighbor?.thumbUrl
+            const url = neighbor?.thumbUrls?.[256] ?? neighbor?.thumbUrl
             if (url) {
                 const image = new Image()
                 image.src = url

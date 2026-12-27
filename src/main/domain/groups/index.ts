@@ -147,7 +147,10 @@ const duplicateCache = new Map<number, { signature: string; page: AssetGroupPage
  * @param albumId 相册 ID
  * @returns 重复分组结果
  */
-export function findDuplicateGroups(database: AppDatabase, albumId: number): AssetGroupPage {
+export async function findDuplicateGroups(
+    database: AppDatabase,
+    albumId: number,
+): Promise<AssetGroupPage> {
     const store = openAlbumStore(database, albumId)
     const eligibleSql = `((e.phash IS NOT NULL AND e.phash <> '') OR (e.sha256 IS NOT NULL AND e.sha256 <> ''))`
     // 先用一条纯聚合 SQL 取签名判定缓存：命中时不再把整册资产读入内存与排序。
@@ -177,7 +180,14 @@ export function findDuplicateGroups(database: AppDatabase, albumId: number): Ass
         .sort((left, right) => left.added_at - right.added_at || left.file_id - right.file_id)
 
     const buckets = new Map<string, AssetGroupRow[]>()
-    for (const raw of active) {
+    for (let index = 0; index < active.length; index += 1) {
+        const raw = active[index]
+        if (raw === undefined) {
+            continue
+        }
+        if (index > 0 && index % 2048 === 0) {
+            await yieldToEventLoop()
+        }
         const key = duplicateKey(raw)
         if (key === null) {
             continue

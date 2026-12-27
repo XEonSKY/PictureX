@@ -256,6 +256,8 @@ async function resolvePlaceholderAssetSizes(
         byAlbum.set(row.album_id, list)
     }
     const resolved = new Map<string, { width: number; height: number }>()
+    /** 单页占位探测并发上限：避免为补齐尺寸瞬间拉起上百个 sharp/ffprobe 任务。 */
+    const probeConcurrency = 8
     await Promise.all(
         [...byAlbum].map(async ([albumId, items]) => {
             const album = getAlbumRecord(database, albumId)
@@ -263,8 +265,15 @@ async function resolvePlaceholderAssetSizes(
                 return
             }
             const store = openAlbumStore(database, albumId)
-            await Promise.all(
-                items.map(async (row) => {
+            const patches: Array<{ seq: number; width: number; height: number }> = []
+            let cursor = 0
+            const worker = async (): Promise<void> => {
+                while (cursor < items.length) {
+                    const row = items[cursor]
+                    cursor += 1
+                    if (!row) {
+                        continue
+                    }
                     const path = isAbsolute(row.storage_key)
                         ? row.storage_key
                         : resolve(album.path, row.storage_key)
@@ -283,15 +292,23 @@ async function resolvePlaceholderAssetSizes(
                         size = null
                     }
                     if (!size || size.width <= 0 || size.height <= 0) {
-                        return
+                        continue
                     }
-                    store.updateFileExt(row.file_id, {
-                        width: size.width,
-                        height: size.height,
-                    })
+                    patches.push({ seq: row.file_id, width: size.width, height: size.height })
                     resolved.set(`${String(row.album_id)}:${String(row.file_id)}`, size)
-                }),
+                }
+            }
+            await Promise.all(
+                Array.from({ length: Math.min(probeConcurrency, items.length) }, () => worker()),
             )
+            if (patches.length > 0) {
+                // 同页尺寸回写合并为一个事务，避免 200 次独立提交。
+                store.transaction(() => {
+                    for (const patch of patches) {
+                        store.updateFileExt(patch.seq, { width: patch.width, height: patch.height })
+                    }
+                })
+            }
         }),
     )
     if (resolved.size === 0) {
@@ -335,6 +352,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         decodeLibraryCursor,
         LIBRARY_CURSOR_VERSION,
         parseTagIds,
+        escapeLike,
     } = deps
 
     /** 读取资产行并抛出 NOT_FOUND。 */
@@ -344,34 +362,6 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             throw new AppError('NOT_FOUND', '资产不存在或已移入回收站')
         }
         return row
-    }
-
-    /** 判断资产是否命中标签过滤。 */
-    const matchesTagRefs = (
-        store: ReturnType<typeof openAlbumStore>,
-        fileId: number,
-        refs: readonly string[],
-    ): boolean => {
-        if (refs.length === 0) {
-            return true
-        }
-        const own = new Set(store.listFileTagIds(fileId))
-        for (const raw of refs) {
-            const ref = parseTagId(raw, store.albumId)
-            if (!ref || ref.albumId !== store.albumId || !own.has(ref.tagId)) {
-                return false
-            }
-        }
-        return true
-    }
-
-    /** 读取相册全部标签的搜索文本映射。 */
-    const tagTextOf = (store: ReturnType<typeof openAlbumStore>): Map<number, string> => {
-        const map = new Map<number, string>()
-        for (const tag of store.listTags()) {
-            map.set(tag.tag_id, `${tag.name} ${tag.display_name}`.toLowerCase())
-        }
-        return map
     }
 
     router.on(listAssetsRoute, async (ctx) => {
@@ -396,154 +386,95 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         const trash = ctx.query.trash === 'true'
         const tagRefs = parseTagIds(ctx.query.tagId, ctx.query.tagIds)
         const keyword = (ctx.query.search ?? '').trim().toLowerCase()
-        if (keyword.length === 0) {
-            // 常规列表：筛选、排序、游标与分页全部下推 SQL，只为当前页按主键取完整行。
-            // 旧实现每次请求都把整册资产读成对象，8 万张的相册单页就要 200ms 以上。
-            const refs: number[] = []
-            let hasInvalidRef = false
-            for (const raw of tagRefs) {
-                const ref = parseTagId(raw, store.albumId)
-                if (!ref || ref.albumId !== store.albumId) {
-                    hasInvalidRef = true
-                    break
-                }
-                refs.push(ref.tagId)
-            }
-            if (hasInvalidRef) {
+        const refs: number[] = []
+        for (const raw of tagRefs) {
+            const ref = parseTagId(raw, store.albumId)
+            if (!ref || ref.albumId !== store.albumId) {
                 return { items: [], nextCursor: null, total: 0 }
             }
-            const sortKey = ctx.query.sort ?? 'takenAt'
-            const ascendingKeys = ctx.query.direction === 'asc'
-            const directionSql = ascendingKeys ? 'ASC' : 'DESC'
-            const operatorSql = ascendingKeys ? '>' : '<'
-            const orderExpr =
-                sortKey === 'addedAt'
-                    ? 'f.added_at'
-                    : sortKey === 'seq'
-                      ? 'f.file_id'
-                      : 'COALESCE(e.taken_at, f.added_at)'
-            const fromSql = `FROM album_files f
-                LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id`
-            const conditions = [
-                'f.album_id = ?',
-                trash ? 'f.deleted_at IS NOT NULL' : 'f.deleted_at IS NULL',
-            ]
-            const filterParams: number[] = [store.albumId]
-            if (ctx.query.favorite === 'true') {
-                conditions.push('f.favorite = 1')
-            }
-            for (const tagId of refs) {
-                conditions.push(`EXISTS (
-                    SELECT 1 FROM album_file_tags ft
-                    WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id AND ft.tag_id = ?
-                )`)
-                filterParams.push(tagId)
-            }
-            const totalRow = store
-                .prepare(`SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`)
-                .get(...filterParams) as { total: number } | undefined
-            const pageConditions = [...conditions]
-            const pageParams: number[] = [...filterParams]
-            if (cursor) {
-                pageConditions.push(
-                    `(${orderExpr} ${operatorSql} ? OR (${orderExpr} = ? AND f.file_id ${operatorSql} ?))`,
-                )
-                pageParams.push(cursor.time, cursor.time, cursorSeq)
-            }
-            let pageSql = `SELECT f.file_id AS file_id ${fromSql}
-                WHERE ${pageConditions.join(' AND ')}
-                ORDER BY ${orderExpr} ${directionSql}, f.file_id ${directionSql}
-                LIMIT ?`
-            const pageParamsWithLimit = [...pageParams, limit + 1]
-            if (offset !== undefined) {
-                pageSql += ' OFFSET ?'
-                pageParamsWithLimit.push(offset)
-            }
-            const idRows = store.prepare(pageSql).all(...pageParamsWithLimit) as {
-                file_id: number
-            }[]
-            const page = idRows.slice(0, limit).flatMap((row) => {
-                const file = store.getFile(Number(row.file_id), true)
-                return file === undefined ? [] : [file]
-            })
-            const last = page.at(-1)
-            const sortValueOf = (file: AlbumFileRow): number =>
-                sortKey === 'addedAt'
-                    ? file.added_at
-                    : sortKey === 'seq'
-                      ? file.file_id
-                      : (file.taken_at ?? file.added_at)
-            const visibleRows = await resolvePlaceholderAssetSizes(database, page)
-            return {
-                items: visibleRows.map((row) => toAssetSummary(mediaSecret, row)),
-                nextCursor:
-                    idRows.length > limit && last
-                        ? `${String(sortValueOf(last))}:${String(last.file_id)}`
-                        : null,
-                total: Number(totalRow?.total ?? 0),
-            }
+            refs.push(ref.tagId)
         }
-        const tagText = keyword.length > 0 ? tagTextOf(store) : new Map<number, string>()
-        const taggedMatches = new Set<number>()
+        // 筛选、排序、游标与分页全部下推 SQL，只为当前页按主键取完整行。
+        // 关键词也改成 SQL 条件（文件名 + 标签名/展示名），不再整册读入内存逐行查标签。
+        const sortKey = ctx.query.sort ?? 'takenAt'
+        const ascendingKeys = ctx.query.direction === 'asc'
+        const directionSql = ascendingKeys ? 'ASC' : 'DESC'
+        const operatorSql = ascendingKeys ? '>' : '<'
+        const orderExpr =
+            sortKey === 'addedAt'
+                ? 'f.added_at'
+                : sortKey === 'seq'
+                  ? 'f.file_id'
+                  : 'COALESCE(e.taken_at, f.added_at)'
+        const fromSql = `FROM album_files f
+            LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id`
+        const conditions = [
+            'f.album_id = ?',
+            trash ? 'f.deleted_at IS NOT NULL' : 'f.deleted_at IS NULL',
+        ]
+        const filterParams: Array<string | number> = [store.albumId]
+        if (ctx.query.favorite === 'true') {
+            conditions.push('f.favorite = 1')
+        }
+        for (const tagId of refs) {
+            conditions.push(`EXISTS (
+                SELECT 1 FROM album_file_tags ft
+                WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id AND ft.tag_id = ?
+            )`)
+            filterParams.push(tagId)
+        }
         if (keyword.length > 0) {
-            for (const file of store.listFiles({ includeDeleted: true })) {
-                if (file.filename.toLowerCase().includes(keyword)) {
-                    taggedMatches.add(file.file_id)
-                    continue
-                }
-                for (const tagId of store.listFileTagIds(file.file_id)) {
-                    if ((tagText.get(tagId) ?? '').includes(keyword)) {
-                        taggedMatches.add(file.file_id)
-                        break
-                    }
-                }
-            }
+            const pattern = `%${escapeLike(keyword)}%`
+            conditions.push(`(LOWER(f.storage_key) LIKE ? ESCAPE '\\' OR EXISTS (
+                SELECT 1 FROM album_file_tags ft
+                JOIN album_tags t ON t.album_id = ft.album_id AND t.tag_id = ft.tag_id
+                WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id
+                  AND (LOWER(t.name) LIKE ? ESCAPE '\\' OR LOWER(t.display_name) LIKE ? ESCAPE '\\')
+            ))`)
+            filterParams.push(pattern, pattern, pattern)
         }
-        const sort = ctx.query.sort ?? 'takenAt'
-        const ascending = ctx.query.direction === 'asc'
+        const totalRow = store
+            .prepare(`SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`)
+            .get(...filterParams) as { total: number } | undefined
+        const pageConditions = [...conditions]
+        const pageParams: Array<string | number> = [...filterParams]
+        if (cursor) {
+            pageConditions.push(
+                `(${orderExpr} ${operatorSql} ? OR (${orderExpr} = ? AND f.file_id ${operatorSql} ?))`,
+            )
+            pageParams.push(cursor.time, cursor.time, cursorSeq)
+        }
+        let pageSql = `SELECT f.file_id AS file_id ${fromSql}
+            WHERE ${pageConditions.join(' AND ')}
+            ORDER BY ${orderExpr} ${directionSql}, f.file_id ${directionSql}
+            LIMIT ?`
+        const pageParamsWithLimit = [...pageParams, limit + 1]
+        if (offset !== undefined) {
+            pageSql += ' OFFSET ?'
+            pageParamsWithLimit.push(offset)
+        }
+        const idRows = store.prepare(pageSql).all(...pageParamsWithLimit) as {
+            file_id: number
+        }[]
+        const page = idRows.slice(0, limit).flatMap((row) => {
+            const file = store.getFile(Number(row.file_id), true)
+            return file === undefined ? [] : [file]
+        })
+        const last = page.at(-1)
         const sortValueOf = (file: AlbumFileRow): number =>
-            sort === 'addedAt'
+            sortKey === 'addedAt'
                 ? file.added_at
-                : sort === 'seq'
+                : sortKey === 'seq'
                   ? file.file_id
                   : (file.taken_at ?? file.added_at)
-        const filtered = store
-            .listFiles({ includeDeleted: true })
-            .filter((file) => (trash ? file.deleted_at !== null : file.deleted_at === null))
-            .filter((file) => ctx.query.favorite !== 'true' || file.favorite === 1)
-            .filter((file) => matchesTagRefs(store, file.file_id, tagRefs))
-            .filter((file) => keyword.length === 0 || taggedMatches.has(file.file_id))
-        const total = filtered.length
-        const sorted = filtered.sort((left, right) => {
-            const diff = sortValueOf(left) - sortValueOf(right)
-            if (diff !== 0) {
-                return ascending ? diff : -diff
-            }
-            return ascending ? left.file_id - right.file_id : right.file_id - left.file_id
-        })
-        let afterCursor = sorted
-        if (cursor) {
-            afterCursor = sorted.filter((file) => {
-                const value = sortValueOf(file)
-                return ascending
-                    ? value > cursor.time || (value === cursor.time && file.file_id > cursorSeq)
-                    : value < cursor.time || (value === cursor.time && file.file_id < cursorSeq)
-            })
-        }
-        const sliced =
-            offset !== undefined
-                ? afterCursor.slice(offset, offset + limit + 1)
-                : afterCursor.slice(0, limit + 1)
-        const page = sliced.slice(0, limit)
-        const last = page[page.length - 1]
         const visibleRows = await resolvePlaceholderAssetSizes(database, page)
         return {
             items: visibleRows.map((row) => toAssetSummary(mediaSecret, row)),
             nextCursor:
-                sliced.length > limit && last
+                idRows.length > limit && last
                     ? `${String(sortValueOf(last))}:${String(last.file_id)}`
                     : null,
-            total,
+            total: Number(totalRow?.total ?? 0),
         }
     })
 
@@ -561,117 +492,14 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         const keyword = (ctx.query.search ?? '').trim().toLowerCase()
         const favoriteOnly = ctx.query.favorite === 'true'
         const pixivOnly = ctx.query.pixiv === 'true'
-        if (keyword.length === 0 && !pixivOnly) {
-            // 跨相册 SQL 分页：每个相册只取自己的前 limit+1 条候选，再在内存里合并排序。
-            // 全局前 N 一定落在各册前 N 之内，因此不需要把整库资产读成对象再排序。
-            interface LightLibraryEntry {
-                readonly file: AlbumFileRow
-                readonly value: number
-            }
-            let total = 0
-            const candidates: LightLibraryEntry[] = []
-            for (const album of listAlbumRecords(database)) {
-                let store: ReturnType<typeof openAlbumStore>
-                try {
-                    store = openAlbumStore(database, album.album_id)
-                } catch {
-                    continue
-                }
-                const refs: number[] = []
-                let hasInvalidRef = false
-                for (const raw of tagRefs) {
-                    const ref = parseTagId(raw, store.albumId)
-                    if (!ref || ref.albumId !== store.albumId) {
-                        hasInvalidRef = true
-                        break
-                    }
-                    refs.push(ref.tagId)
-                }
-                if (hasInvalidRef) {
-                    continue
-                }
-                const fromSql = `FROM album_files f
-                    LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id`
-                const conditions = ['f.album_id = ?', 'f.deleted_at IS NULL']
-                const filterParams: number[] = [store.albumId]
-                if (favoriteOnly) {
-                    conditions.push('f.favorite = 1')
-                }
-                for (const tagId of refs) {
-                    conditions.push(`EXISTS (
-                        SELECT 1 FROM album_file_tags ft
-                        WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id AND ft.tag_id = ?
-                    )`)
-                    filterParams.push(tagId)
-                }
-                const totalRow = store
-                    .prepare(
-                        `SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`,
-                    )
-                    .get(...filterParams) as { total: number } | undefined
-                total += Number(totalRow?.total ?? 0)
-                const pageConditions = [...conditions]
-                const pageParams: number[] = [...filterParams]
-                if (cursor) {
-                    pageConditions.push(
-                        `(COALESCE(e.taken_at, f.added_at) < ? OR (COALESCE(e.taken_at, f.added_at) = ? AND (? < ? OR (? = ? AND f.file_id < ?))))`,
-                    )
-                    pageParams.push(
-                        cursor.value,
-                        cursor.value,
-                        album.album_id,
-                        cursor.albumId,
-                        album.album_id,
-                        cursor.albumId,
-                        cursor.seq,
-                    )
-                }
-                const rows = store
-                    .prepare(
-                        `SELECT f.album_id AS album_id, f.file_id AS file_id, f.storage_key AS storage_key,
-                                f.mime AS mime, f.kind AS kind, f.size AS size, f.added_at AS added_at,
-                                f.favorite AS favorite, f.deleted_at AS deleted_at,
-                                COALESCE(e.width, 0) AS width, COALESCE(e.height, 0) AS height,
-                                e.duration_ms AS duration_ms, e.sha256 AS sha256, e.phash AS phash,
-                                e.taken_at AS taken_at, COALESCE(e.meta_json, '{}') AS meta_json
-                         ${fromSql}
-                         WHERE ${pageConditions.join(' AND ')}
-                         ORDER BY COALESCE(e.taken_at, f.added_at) DESC, f.file_id DESC
-                         LIMIT ?`,
-                    )
-                    .all(...pageParams, limit + 1) as Record<string, unknown>[]
-                for (const row of rows) {
-                    const file = albumFileRowFromSql(row)
-                    candidates.push({ file, value: file.taken_at ?? file.added_at })
-                }
-            }
-            candidates.sort(
-                (left, right) =>
-                    right.value - left.value ||
-                    right.file.album_id - left.file.album_id ||
-                    right.file.file_id - left.file.file_id,
-            )
-            const sliced = candidates.slice(0, limit + 1)
-            const page = sliced.slice(0, limit)
-            const last = page.at(-1)
-            const visibleRows = await resolvePlaceholderAssetSizes(
-                database,
-                page.map((entry) => entry.file),
-            )
-            return {
-                items: visibleRows.map((row) => toAssetSummary(mediaSecret, row)),
-                nextCursor:
-                    sliced.length > limit && last
-                        ? `${LIBRARY_CURSOR_VERSION}:${String(last.value)}:${String(last.file.album_id)}:${String(last.file.file_id)}`
-                        : null,
-                total,
-            }
-        }
+        // 跨相册 SQL 分页：每个相册只取自己的前 limit+1 条候选，再在内存里合并排序。
+        // 全局前 N 一定落在各册前 N 之内；关键词、Pixiv 文件名粗筛与标签筛选都下推 SQL。
         interface LibraryEntry {
             readonly file: AlbumFileRow
             readonly value: number
         }
-        let entries: LibraryEntry[] = []
+        let total = 0
+        const candidates: LibraryEntry[] = []
         for (const album of listAlbumRecords(database)) {
             let store: ReturnType<typeof openAlbumStore>
             try {
@@ -679,108 +507,94 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             } catch {
                 continue
             }
-            if (keyword.length === 0) {
-                // 无关键词的图库列表：过滤与字段投影都走 SQL，不再为每个相册把全部资产读成完整对象。
-                const refs: number[] = []
-                let hasInvalidRef = false
-                for (const raw of tagRefs) {
-                    const ref = parseTagId(raw, store.albumId)
-                    if (!ref || ref.albumId !== store.albumId) {
-                        hasInvalidRef = true
-                        break
-                    }
-                    refs.push(ref.tagId)
+            const refs: number[] = []
+            let hasInvalidRef = false
+            for (const raw of tagRefs) {
+                const ref = parseTagId(raw, store.albumId)
+                if (!ref || ref.albumId !== store.albumId) {
+                    hasInvalidRef = true
+                    break
                 }
-                if (hasInvalidRef) {
-                    continue
-                }
-                const conditions = ['f.album_id = ?', 'f.deleted_at IS NULL']
-                const params: number[] = [store.albumId]
-                if (favoriteOnly) {
-                    conditions.push('f.favorite = 1')
-                }
-                for (const tagId of refs) {
-                    conditions.push(`EXISTS (
-                        SELECT 1 FROM album_file_tags ft
-                        WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id AND ft.tag_id = ?
-                    )`)
-                    params.push(tagId)
-                }
-                const rows = store
-                    .prepare(
-                        `SELECT f.album_id AS album_id, f.file_id AS file_id, f.storage_key AS storage_key,
-                                f.mime AS mime, f.kind AS kind, f.size AS size, f.added_at AS added_at,
-                                f.favorite AS favorite, f.deleted_at AS deleted_at,
-                                COALESCE(e.width, 0) AS width, COALESCE(e.height, 0) AS height,
-                                e.duration_ms AS duration_ms, e.sha256 AS sha256, e.phash AS phash,
-                                e.taken_at AS taken_at, COALESCE(e.meta_json, '{}') AS meta_json
-                         FROM album_files f
-                         LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id
-                         WHERE ${conditions.join(' AND ')}`,
-                    )
-                    .all(...params) as Record<string, unknown>[]
-                for (const row of rows) {
-                    const file = albumFileRowFromSql(row)
-                    if (pixivOnly && !/\d+_p\d+/.test(file.filename)) {
-                        continue
-                    }
-                    entries.push({ file, value: file.taken_at ?? file.added_at })
-                }
+                refs.push(ref.tagId)
+            }
+            if (hasInvalidRef) {
                 continue
             }
-            let tagText: Map<number, string> | null = null
-            const searchable = keyword.length > 0
-            const files = store.listFiles({ includeDeleted: false })
-            for (const file of files) {
-                if (favoriteOnly && file.favorite !== 1) {
-                    continue
-                }
-                if (pixivOnly && !/\d+_p\d+/.test(file.filename)) {
-                    continue
-                }
-                if (!matchesTagRefs(store, file.file_id, tagRefs)) {
-                    continue
-                }
-                if (searchable) {
-                    let matched = file.filename.toLowerCase().includes(keyword)
-                    if (!matched) {
-                        if (tagText === null) {
-                            tagText = tagTextOf(store)
-                        }
-                        for (const tagId of store.listFileTagIds(file.file_id)) {
-                            if ((tagText.get(tagId) ?? '').includes(keyword)) {
-                                matched = true
-                                break
-                            }
-                        }
-                    }
-                    if (!matched) {
-                        continue
-                    }
-                }
-                entries.push({ file, value: file.taken_at ?? file.added_at })
+            const fromSql = `FROM album_files f
+                LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id`
+            const conditions = ['f.album_id = ?', 'f.deleted_at IS NULL']
+            const filterParams: Array<string | number> = [store.albumId]
+            if (favoriteOnly) {
+                conditions.push('f.favorite = 1')
+            }
+            for (const tagId of refs) {
+                conditions.push(`EXISTS (
+                    SELECT 1 FROM album_file_tags ft
+                    WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id AND ft.tag_id = ?
+                )`)
+                filterParams.push(tagId)
+            }
+            if (keyword.length > 0) {
+                const pattern = `%${escapeLike(keyword)}%`
+                conditions.push(`(LOWER(f.storage_key) LIKE ? ESCAPE '\\' OR EXISTS (
+                    SELECT 1 FROM album_file_tags ft
+                    JOIN album_tags t ON t.album_id = ft.album_id AND t.tag_id = ft.tag_id
+                    WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id
+                      AND (LOWER(t.name) LIKE ? ESCAPE '\\' OR LOWER(t.display_name) LIKE ? ESCAPE '\\')
+                ))`)
+                filterParams.push(pattern, pattern, pattern)
+            }
+            if (pixivOnly) {
+                conditions.push("f.storage_key GLOB '*[0-9]_p[0-9]*'")
+            }
+            const totalRow = store
+                .prepare(`SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`)
+                .get(...filterParams) as { total: number } | undefined
+            total += Number(totalRow?.total ?? 0)
+            const pageConditions = [...conditions]
+            const pageParams: Array<string | number> = [...filterParams]
+            if (cursor) {
+                pageConditions.push(
+                    `(COALESCE(e.taken_at, f.added_at) < ? OR (COALESCE(e.taken_at, f.added_at) = ? AND (? < ? OR (? = ? AND f.file_id < ?))))`,
+                )
+                pageParams.push(
+                    cursor.value,
+                    cursor.value,
+                    album.album_id,
+                    cursor.albumId,
+                    album.album_id,
+                    cursor.albumId,
+                    cursor.seq,
+                )
+            }
+            const rows = store
+                .prepare(
+                    `SELECT f.album_id AS album_id, f.file_id AS file_id, f.storage_key AS storage_key,
+                            f.mime AS mime, f.kind AS kind, f.size AS size, f.added_at AS added_at,
+                            f.favorite AS favorite, f.deleted_at AS deleted_at,
+                            COALESCE(e.width, 0) AS width, COALESCE(e.height, 0) AS height,
+                            e.duration_ms AS duration_ms, e.sha256 AS sha256, e.phash AS phash,
+                            e.taken_at AS taken_at, COALESCE(e.meta_json, '{}') AS meta_json
+                     ${fromSql}
+                     WHERE ${pageConditions.join(' AND ')}
+                     ORDER BY COALESCE(e.taken_at, f.added_at) DESC, f.file_id DESC
+                     LIMIT ?`,
+                )
+                .all(...pageParams, limit + 1) as Record<string, unknown>[]
+            for (const row of rows) {
+                const file = albumFileRowFromSql(row)
+                candidates.push({ file, value: file.taken_at ?? file.added_at })
             }
         }
-        const total = entries.length
-        entries.sort(
+        candidates.sort(
             (left, right) =>
                 right.value - left.value ||
                 right.file.album_id - left.file.album_id ||
                 right.file.file_id - left.file.file_id,
         )
-        if (cursor) {
-            entries = entries.filter(({ file, value }) => {
-                return (
-                    value < cursor.value ||
-                    (value === cursor.value &&
-                        (file.album_id < cursor.albumId ||
-                            (file.album_id === cursor.albumId && file.file_id < cursor.seq)))
-                )
-            })
-        }
-        const sliced = entries.slice(0, limit + 1)
+        const sliced = candidates.slice(0, limit + 1)
         const page = sliced.slice(0, limit)
-        const last = page[page.length - 1]
+        const last = page.at(-1)
         const visibleRows = await resolvePlaceholderAssetSizes(
             database,
             page.map((entry) => entry.file),

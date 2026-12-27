@@ -41,11 +41,11 @@ export async function warmThumbnails(
 ): Promise<{ queued: number; failed: number; generatedSeqs: number[] }> {
     void albumId
     void size
-    if (signal?.aborted === true) {
-        return { queued: 0, failed: 0, generatedSeqs: [] }
-    }
-    const list = seqs ?? []
-    return { queued: list.length, failed: 0, generatedSeqs: list }
+    void seqs
+    void signal
+    // 预热已移除：图片协议会在瓦片真正加载时按需生成并缓存。
+    // 这里必须报告“没有生成任何新产物”，否则调用方会误以为写了新缩略图并推进 URL 版本号。
+    return { queued: 0, failed: 0, generatedSeqs: [] }
 }
 
 /**

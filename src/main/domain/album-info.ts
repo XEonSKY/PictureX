@@ -12,7 +12,7 @@ import { openThumbsCacheDatabase } from '../data/database/thumbs'
 const PIXIV_ID_CHUNK = 400
 
 /** 统计结果的短时缓存时长（毫秒）：汇总卡片与并发请求不重复扫整册文件。 */
-const statsTtlMs = 750
+const statsTtlMs = 5_000
 
 /** 缓存条目。 */
 interface StatsCacheEntry {

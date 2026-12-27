@@ -11,8 +11,9 @@ import {
     type ThumbEntry,
 } from '../../data/media/thumbs/pack'
 import { loadSharp } from '../../data/media/image'
-import { openSqliteDatabase, type SqliteDatabase } from '../../data/database/sqlite'
-import { pixivCacheSchemaSql, type PixivCacheKind } from '../../data/database/cache-schema'
+import type { SqliteDatabase } from '../../data/database/sqlite'
+import type { PixivCacheKind } from '../../data/database/cache-schema'
+import { openPixivCacheConnection } from './cache-db'
 import { nowSeconds } from '../../data/util/time'
 
 /** Pixiv 资料图片种类：旧公开类型保留，内部映射为目标缓存表。 */
@@ -53,7 +54,7 @@ function tableOf(kind: ProfileImageKind): PixivCacheKind {
 }
 
 function openCache(dataDir: string): SqliteDatabase {
-    return openSqliteDatabase(join(dataDir, 'pixiv.cache.db'), { schema: pixivCacheSchemaSql })
+    return openPixivCacheConnection(dataDir)
 }
 
 function packFileName(kind: ProfileImageKind): string {
@@ -148,7 +149,7 @@ export async function putProfileImage(options: {
             options.lastAccess === undefined ? fetchedAt : Math.floor(options.lastAccess / 1000)
         const table = tableOf(options.kind)
         const db = openCache(dataDir)
-        try {
+        {
             db.prepare(
                 `INSERT INTO ${table}
                     (cache_key, url, ext, source, part, offset, length, crc32, width, height,
@@ -172,8 +173,6 @@ export async function putProfileImage(options: {
                 fetchedAt,
             )
             refreshPackRow(db, table, packPath)
-        } finally {
-            db.close()
         }
         return {
             offset: written.offset,
@@ -214,15 +213,13 @@ export function probeProfileImage(
     key: string,
 ): ProfileIndexItem | null {
     const db = openCache(profileDir)
-    try {
+    {
         const row = db
             .prepare(
                 `SELECT cache_key, part, offset, length, crc32, width, height, fetched_at, last_access FROM ${tableOf(kind)} WHERE cache_key = ?`,
             )
             .get(key) as CacheRow | undefined
         return row ? toItem(row) : null
-    } finally {
-        db.close()
     }
 }
 
@@ -291,15 +288,13 @@ export function touchProfileImage(
     now = Date.now(),
 ): boolean {
     const db = openCache(profileDir)
-    try {
+    {
         const result = db
             .prepare(
                 `UPDATE ${tableOf(kind)} SET last_access = ?, updated_at = ? WHERE cache_key = ?`,
             )
             .run(Math.floor(now / 1000), nowSeconds(), key)
         return Number(result.changes) > 0
-    } finally {
-        db.close()
     }
 }
 
@@ -318,15 +313,13 @@ export interface ProfilePackStats {
  */
 export function profilePackStats(profileDir: string, kind: ProfileImageKind): ProfilePackStats {
     const db = openCache(profileDir)
-    try {
+    {
         const row = db
             .prepare(
                 `SELECT COUNT(*) AS entries, COALESCE(SUM(length), 0) AS bytes FROM ${tableOf(kind)}`,
             )
             .get() as { entries: number; bytes: number }
         return { entries: Number(row.entries), bytes: Number(row.bytes) }
-    } finally {
-        db.close()
     }
 }
 
@@ -392,7 +385,7 @@ export async function enforceProfileQuota(
 ): Promise<number> {
     const dataDir = profileDir
     const db = openCache(dataDir)
-    try {
+    {
         const table = tableOf(kind)
         const rows = db
             .prepare(`SELECT cache_key, last_access, length FROM ${table} ORDER BY last_access ASC`)
@@ -431,8 +424,6 @@ export async function enforceProfileQuota(
         })
         await rewriteKind(db, dataDir, kind)
         return removed.length
-    } finally {
-        db.close()
     }
 }
 
@@ -451,7 +442,7 @@ export async function removeProfileImages(
 ): Promise<number> {
     const dataDir = profileDir
     const db = openCache(dataDir)
-    try {
+    {
         const table = tableOf(kind)
         const remove = db.prepare(`DELETE FROM ${table} WHERE cache_key = ?`)
         let removed = 0
@@ -464,8 +455,6 @@ export async function removeProfileImages(
             await rewriteKind(db, dataDir, kind)
         }
         return removed
-    } finally {
-        db.close()
     }
 }
 
@@ -479,15 +468,13 @@ export async function removeProfileImages(
 export function clearProfilePack(profileDir: string, kind: ProfileImageKind): void {
     const dataDir = profileDir
     const db = openCache(dataDir)
-    try {
+    {
         const table = tableOf(kind)
         db.prepare(`DELETE FROM ${table}`).run()
         db.prepare('DELETE FROM packs WHERE kind = ?').run(table)
         const packPath = profilePackPath(dataDir, kind)
         mkdirSync(join(dataDir, 'cache', 'pixiv'), { recursive: true })
         writeFileSync(packPath, thumbPackMagic)
-    } finally {
-        db.close()
     }
 }
 

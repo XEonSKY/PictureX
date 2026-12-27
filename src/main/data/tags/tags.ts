@@ -1,6 +1,11 @@
 import type { AppDatabase } from '../database'
-import { openAlbumStore, type AlbumTagRow } from '../album/album-store'
-import { listAlbumRecords } from '../album/registry'
+import {
+    getAlbumStoreRevision,
+    getAlbumTagRevision,
+    openAlbumStore,
+    type AlbumTagRow,
+} from '../album/album-store'
+import { getAlbumRegistryRevision, listAlbumRecords } from '../album/registry'
 import { fromUnixSeconds, nowSeconds } from '../util/time'
 import { normalizeDisplayKeys, parseDisplayNames } from './display-key'
 
@@ -307,6 +312,16 @@ export function getGlobalTag(database: AppDatabase, id: string): TagRow | null {
  * @returns 标签行
  */
 export function listGlobalTags(database: AppDatabase): TagRow[] {
+    const now = Date.now()
+    const signature = `${String(getAlbumRegistryRevision())}|${String(getAlbumStoreRevision())}|${String(getAlbumTagRevision())}`
+    const cached = globalTagsCaches.get(database)
+    if (
+        cached !== undefined &&
+        cached.signature === signature &&
+        now - cached.at < globalTagsCacheTtlMs
+    ) {
+        return [...cached.tags]
+    }
     const tags: TagRow[] = []
     for (const album of listAlbumRecords(database)) {
         try {
@@ -319,11 +334,20 @@ export function listGlobalTags(database: AppDatabase): TagRow[] {
             // 离线相册的标签库不可读时跳过该册。
         }
     }
-    return tags.sort(
+    const sorted = tags.sort(
         (left, right) =>
             right.assetCount - left.assetCount || left.nameKey.localeCompare(right.nameKey),
     )
+    globalTagsCaches.set(database, { signature, at: now, tags: sorted })
+    return [...sorted]
 }
+
+/** 全局标签聚合缓存：同一写代次下多次读取（查询、拼音筛选、仪表盘）不再重复聚合。 */
+const globalTagsCaches = new WeakMap<
+    AppDatabase,
+    { readonly signature: string; readonly at: number; readonly tags: TagRow[] }
+>()
+const globalTagsCacheTtlMs = 1_000
 
 /**
  * 把标签关联到资产。

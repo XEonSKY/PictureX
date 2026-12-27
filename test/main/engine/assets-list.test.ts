@@ -196,4 +196,63 @@ describe('相册资产列表分页', () => {
             rmSync(dataDir, { recursive: true, force: true })
         }
     })
+
+    it('关键词与 Pixiv 文件名筛选走 SQL 后结果与总数一致', async () => {
+        const { engine, dataDir } = await openEngine()
+        try {
+            const albums = await readData<{ items: { id: number; assetCount: number }[] }>(
+                engine.handle(commandRequest('listAlbums', { id: 's1', query: { limit: '50' } })),
+            )
+            const album = albums.items.find((item) => item.assetCount === 6)
+            if (album === undefined) {
+                throw new Error('示例数据缺少 6 张资产的相册')
+            }
+            const albumPage = await readData<AssetPage>(
+                engine.handle(
+                    commandRequest('listAssets', {
+                        id: 's2',
+                        params: { albumId: String(album.id) },
+                        query: { limit: '10', search: '00000001' },
+                    }),
+                ),
+            )
+            expect(albumPage.total).toBe(1)
+            expect(albumPage.items.map((item) => item.seq)).toEqual([1])
+
+            const libraryPage = await readData<AssetPage>(
+                engine.handle(
+                    commandRequest('listLibraryAssets', {
+                        id: 's3',
+                        query: { limit: '10', search: '00000001' },
+                    }),
+                ),
+            )
+            expect(libraryPage.total).toBe(3)
+            expect(libraryPage.items).toHaveLength(3)
+
+            const nonePage = await readData<AssetPage>(
+                engine.handle(
+                    commandRequest('listLibraryAssets', {
+                        id: 's4',
+                        query: { limit: '10', search: '不存在的关键词' },
+                    }),
+                ),
+            )
+            expect(nonePage.total).toBe(0)
+            expect(nonePage.items).toHaveLength(0)
+
+            const pixivPage = await readData<AssetPage>(
+                engine.handle(
+                    commandRequest('listLibraryAssets', {
+                        id: 's5',
+                        query: { limit: '10', pixiv: 'true' },
+                    }),
+                ),
+            )
+            expect(pixivPage.total).toBe(0)
+        } finally {
+            engine.close()
+            rmSync(dataDir, { recursive: true, force: true })
+        }
+    })
 })

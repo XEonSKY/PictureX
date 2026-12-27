@@ -138,6 +138,8 @@ describe('Pixiv 模块注册', () => {
         } finally {
             dispose?.()
             core.close()
+            const cacheDb = await import('../../../../src/main/domain/pixiv/cache-db.ts')
+            cacheDb.closeAllPixivCacheDatabases()
             rmSync(dataDir, { recursive: true, force: true })
         }
     })

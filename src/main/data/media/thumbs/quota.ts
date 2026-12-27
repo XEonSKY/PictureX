@@ -13,6 +13,16 @@ const lowWatermarkRatio = 0.8
 /** 最小磁盘保留空间：5GB。 */
 const minimumDiskReserveBytes = 5 * 1024 ** 3
 
+/** 容量复查间隔：短时间连续生成的多张缩略图共用一次磁盘占用统计。 */
+const capacityCheckIntervalMs = 30_000
+
+/** 最近一次容量检查结果；缓存根切换或超过间隔后失效。 */
+let lastCapacityCheck: {
+    readonly root: string
+    readonly at: number
+    readonly usage: number
+} | null = null
+
 /** 估算单张缩略图写入字节，用于生成前的容量准入。 */
 export function estimateThumbnailBytes(size: ThumbSize): number {
     switch (size) {
@@ -82,38 +92,6 @@ async function evictEntries(
 }
 
 /**
- * 超过高水位时按 LRU 自动清理缩略图缓存并压缩 pack。
- *
- * @param cacheRoot 缓存根目录
- * @param limitBytes 缓存上限字节
- * @returns 清理结果
- */
-export async function enforceThumbnailCacheLimit(
-    cacheRoot: string,
-    limitBytes: number,
-): Promise<{ removedEntries: number; freedBytes: number; usageBytes: number }> {
-    const usage = await thumbnailCacheUsageBytes(cacheRoot)
-    if (usage <= limitBytes * highWatermarkRatio) {
-        return { removedEntries: 0, freedBytes: 0, usageBytes: usage }
-    }
-    const targetUsage = limitBytes * lowWatermarkRatio
-    const { entries, sizes } = await evictEntries(cacheRoot, Math.max(0, usage - targetUsage))
-    for (const size of sizes) {
-        try {
-            await compactThumbPack(cacheRoot, size)
-        } catch {
-            // 压缩失败不影响已删除的索引；下次 GC 再回收死字节。
-        }
-    }
-    const nextUsage = await thumbnailCacheUsageBytes(cacheRoot)
-    return {
-        removedEntries: entries,
-        freedBytes: Math.max(0, usage - nextUsage),
-        usageBytes: nextUsage,
-    }
-}
-
-/**
  * 生成缩略图前的容量准入：先触发配额清理，再检查缓存上限与磁盘保留空间。
  *
  * @param cacheRoot 缓存根目录
@@ -127,8 +105,31 @@ export async function ensureThumbnailCapacity(
     estimatedBytes: number,
 ): Promise<boolean> {
     try {
-        await enforceThumbnailCacheLimit(cacheRoot, limitBytes)
-        const usage = await thumbnailCacheUsageBytes(cacheRoot)
+        const now = Date.now()
+        const previous = lastCapacityCheck
+        if (
+            previous !== null &&
+            previous.root === cacheRoot &&
+            now - previous.at < capacityCheckIntervalMs &&
+            previous.usage + estimatedBytes <= limitBytes
+        ) {
+            return true
+        }
+        let usage = await thumbnailCacheUsageBytes(cacheRoot)
+        // 超过高水位时按 LRU 逐行删除并压缩 pack，给新条目腾出空间；只做一次完整统计。
+        if (usage > limitBytes * highWatermarkRatio) {
+            const targetUsage = limitBytes * lowWatermarkRatio
+            const { sizes } = await evictEntries(cacheRoot, Math.max(0, usage - targetUsage))
+            for (const size of sizes) {
+                try {
+                    await compactThumbPack(cacheRoot, size)
+                } catch {
+                    // 压缩失败不影响已删除的索引；下次 GC 再回收死字节。
+                }
+            }
+            usage = await thumbnailCacheUsageBytes(cacheRoot)
+        }
+        lastCapacityCheck = { root: cacheRoot, at: Date.now(), usage }
         if (usage + estimatedBytes > limitBytes) {
             return false
         }

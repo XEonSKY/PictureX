@@ -77,11 +77,20 @@ const libraryTabs = computed<PxTabItem[]>(() => [
     { value: 'tags', label: t('tab.tags'), icon: 'tag' },
 ])
 const items = ref<AssetSummary[]>([])
-/** 图库里同一作品的多页合并成一张卡片。 */
-const mergedItems = computed(() => groupPixivAssets(items.value))
 const nextCursor = ref<string | null>(null)
 /** 当前过滤条件下的资产总数，用于虚拟滚动条。 */
 const total = ref<number | null>(null)
+/**
+ * 图库里同一作品的多页合并成一张卡片。
+ *
+ * 只在完整列表加载完后合并：否则每追加一页都要重扫此前全部已加载项（O(n²)），
+ * 且窗口内合并比例变化会让虚拟列表下标与总数错位。
+ */
+const mergedItems = computed(() =>
+    total.value !== null && items.value.length >= total.value
+        ? groupPixivAssets(items.value)
+        : items.value,
+)
 const {
     search,
     favoriteOnly,

@@ -159,7 +159,7 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
         albumId: number,
         seq: number,
         size: number,
-    ): Promise<{ buffer: Buffer; fallback: boolean } | null> {
+    ): Promise<{ buffer: Buffer; fallback: boolean; revision: string } | null> {
         const response = await requestEngine<ResponseOf<typeof getAssetThumbnailRoute>>(
             getAssetThumbnailRoute,
             { albumId: String(albumId), seq: String(seq), size: String(size) },
@@ -172,7 +172,7 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
         if (buffer.length === 0 || buffer.length > thumbMaxBytes) {
             return null
         }
-        return { buffer, fallback: response.data.fallback }
+        return { buffer, fallback: response.data.fallback, revision: response.data.revision }
     }
 
     /**
@@ -274,14 +274,20 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
                         headers: { 'Cache-Control': 'no-store' },
                     })
                 }
+                // 缩略图会随重建/回退变化，不能用 immutable；用 ETag 做条件请求，
+                // 内容没变时 304 省掉传输，内容变了也能及时换新。
+                const etag = `"${thumb.revision}"`
+                const headers: Record<string, string> = {
+                    'Content-Type': 'image/webp',
+                    'Cache-Control': 'private, max-age=300',
+                    ETag: etag,
+                    ...mediaCorsHeaders(request),
+                }
+                if (request.headers.get('if-none-match') === etag) {
+                    return new Response(null, { status: 304, headers })
+                }
                 return new Response(new Uint8Array(thumb.buffer), {
-                    headers: {
-                        'Content-Type': 'image/webp',
-                        'Cache-Control': thumb.fallback
-                            ? 'private, max-age=300'
-                            : 'private, max-age=86400, immutable',
-                        ...mediaCorsHeaders(request),
-                    },
+                    headers,
                 })
             }
             const original = await resolveOriginal(verified.albumId, verified.seq)

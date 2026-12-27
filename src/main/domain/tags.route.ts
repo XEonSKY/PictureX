@@ -35,7 +35,7 @@ export interface TagRouteDeps {
 export function registerTagRoutes(router: Router, deps: TagRouteDeps): void {
     const { database } = deps
 
-    router.on(listGlobalTagsRoute, (ctx) => queryTags(database, ctx.query))
+    router.on(listGlobalTagsRoute, async (ctx) => await queryTags(database, ctx.query))
 
     router.on(createGlobalTagRoute, (ctx) => {
         const albums = listAlbumRecords(database)

@@ -117,7 +117,29 @@ export function startAlbumAutoWatch(options: AlbumAutoWatchOptions): () => void 
     const watchers = new Map<number, FSWatcher>()
     const timers = new Map<number, ReturnType<typeof setTimeout>>()
     const scanning = new Set<number>()
+    /** 延迟的 Pixiv 缺失队列扫描定时器：逐个错峰执行，避免启动瞬间全库同步阻塞。 */
+    const enqueueTimers = new Set<ReturnType<typeof setTimeout>>()
+    let enqueueSequence = 0
     let disposed = false
+
+    /**
+     * 错峰调度一次缺失 Pixiv 作品入队扫描。
+     *
+     * @param albumId 相册 ID
+     * @returns 无
+     */
+    const scheduleEnqueue = (albumId: number): void => {
+        enqueueSequence += 1
+        const delay = 300 + Math.min(20_000, enqueueSequence * 200)
+        const timer = setTimeout(() => {
+            enqueueTimers.delete(timer)
+            if (!disposed) {
+                enqueueMissingPixivWorks(database, pixivDb, albumId, logger)
+            }
+        }, delay)
+        timer.unref?.()
+        enqueueTimers.add(timer)
+    }
 
     const scanAlbum = async (albumId: number): Promise<void> => {
         if (disposed || scanning.has(albumId)) {
@@ -238,7 +260,7 @@ export function startAlbumAutoWatch(options: AlbumAutoWatchOptions): () => void 
                 } catch {
                     // 递归监听不可用时由轮询兜底。
                 }
-                enqueueMissingPixivWorks(database, pixivDb, album.album_id, logger)
+                scheduleEnqueue(album.album_id)
             }
         }
         for (const [albumId, watcher] of watchers) {
@@ -273,6 +295,10 @@ export function startAlbumAutoWatch(options: AlbumAutoWatchOptions): () => void 
             watcher.close()
         }
         watchers.clear()
+        for (const timer of enqueueTimers) {
+            clearTimeout(timer)
+        }
+        enqueueTimers.clear()
         try {
             pixivDb.close()
         } catch {

@@ -1,7 +1,11 @@
 import { basename } from 'node:path'
 import { parsePixivFilename } from '../../../renderer/contracts'
 import type { AppDatabase } from '../../data/database'
-import { getAlbumStoreRevision, openAlbumStore } from '../../data/album/album-store'
+import {
+    getAlbumExtRevision,
+    getAlbumMatchRevision,
+    openAlbumStore,
+} from '../../data/album/album-store'
 import { getAlbumRegistryRevision, listAlbumRecords } from '../../data/album/registry'
 
 /** 本地相册中命中 Pixiv 文件名的一页。 */
@@ -19,6 +23,8 @@ export interface LocalPageMatch {
 /** 单册的本地文件名解析结果。 */
 interface AlbumLocalState {
     revision: number
+    extRevision: number
+    scannedAt: number
     pages: readonly (LocalPageMatch & { illustId: string; pageIndex: number })[]
 }
 
@@ -27,14 +33,25 @@ interface LocalMatchState {
     albums: Map<number, AlbumLocalState>
     byIllust: Map<string, Map<number, LocalPageMatch>>
     allPages: number
-    /** 上次刷新时的相册库写入代次 */
-    scannedStoreRevision: number
     /** 上次刷新时的相册登记代次 */
     scannedRegistryRevision: number
 }
 
 const states = new WeakMap<AppDatabase, LocalMatchState>()
+/** 本地匹配状态每次重建后的全局代次，供 Pixiv 聚合缓存判断是否需要重算。 */
+let localMatchRevision = 0
+/** 扩展元数据变化后的重扫最小间隔，避免分析期间每个批次都触发整册重扫。 */
+const extRescanIntervalMs = 2_000
 const CORE_DATABASE = Symbol('picturex.pixiv.localMatchCore')
+
+/**
+ * 读取本地匹配状态的全局代次。
+ *
+ * @returns 每次整册重扫后递增
+ */
+export function getLocalMatchRevision(): number {
+    return localMatchRevision
+}
 
 /**
  * 为 Pixiv 模块的包装连接绑定核心应用库；本地索引始终从核心库的相册记录读取。
@@ -119,44 +136,44 @@ function localStateOf(database: AppDatabase): LocalMatchState {
             albums: new Map(),
             byIllust: new Map(),
             allPages: 0,
-            scannedStoreRevision: -1,
             scannedRegistryRevision: -1,
         }
         states.set(core, state)
     }
-    const storeRevision = getAlbumStoreRevision()
     const registryRevision = getAlbumRegistryRevision()
-    // 热路径每行都会查本地页：两个代次都没变时直接复用内存索引，不再重复查相册登记表。
-    if (
-        state.scannedStoreRevision === storeRevision &&
-        state.scannedRegistryRevision === registryRevision
-    ) {
-        return state
-    }
     const albums = listAlbumRecords(core)
     const currentIds = new Set(albums.map((album) => album.album_id))
     let changed = false
-    for (const albumId of state.albums.keys()) {
-        if (!currentIds.has(albumId)) {
-            state.albums.delete(albumId)
-            changed = true
+    if (state.scannedRegistryRevision !== registryRevision) {
+        for (const albumId of state.albums.keys()) {
+            if (!currentIds.has(albumId)) {
+                state.albums.delete(albumId)
+                changed = true
+            }
         }
+        state.scannedRegistryRevision = registryRevision
     }
+    const now = Date.now()
     for (const album of albums) {
-        const revision = getAlbumStoreRevision(album.album_id)
+        const revision = getAlbumMatchRevision(album.album_id)
+        const extRevision = getAlbumExtRevision(album.album_id)
         const existing = state.albums.get(album.album_id)
-        if (existing !== undefined && existing.revision === revision) {
+        if (
+            existing !== undefined &&
+            existing.revision === revision &&
+            (existing.extRevision === extRevision || now - existing.scannedAt < extRescanIntervalMs)
+        ) {
             continue
         }
         state.albums.set(album.album_id, {
             revision,
+            extRevision,
+            scannedAt: now,
             pages: scanAlbumPages(core, album.album_id),
         })
         changed = true
     }
     if (!changed) {
-        state.scannedStoreRevision = storeRevision
-        state.scannedRegistryRevision = registryRevision
         return state
     }
     const byIllust = new Map<string, Map<number, LocalPageMatch>>()
@@ -188,8 +205,7 @@ function localStateOf(database: AppDatabase): LocalMatchState {
     }
     state.byIllust = byIllust
     state.allPages = allPages
-    state.scannedStoreRevision = storeRevision
-    state.scannedRegistryRevision = registryRevision
+    localMatchRevision += 1
     return state
 }
 

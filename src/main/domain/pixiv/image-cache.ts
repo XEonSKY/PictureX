@@ -15,8 +15,7 @@ import { pixivCacheDir } from './paths'
 import type { PixivImageEvent, PixivImagePhase } from '../../../renderer/contracts'
 import { mimeToExtension } from '../../data/media/mime'
 import { toUnixSeconds } from '../../data/util/time'
-import { openSqliteDatabase } from '../../data/database/sqlite'
-import { pixivCacheSchemaSql } from '../../data/database/cache-schema'
+import { openPixivCacheConnection } from './cache-db'
 import { pixivFetch } from './pixiv-connection'
 import { pixivAppHeaders } from './headers'
 import { pixivImageCandidates } from './mirrors'
@@ -860,45 +859,35 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
     function indexEntry(entry: PixivImageCacheEntry, url: string, hit: boolean): boolean {
         const now = toUnixSeconds(options.now ? options.now() : Date.now())
         const table = entry.partition === 'thumb' ? 'medium' : entry.partition
-        const db = openSqliteDatabase(join(dataDir, 'pixiv.cache.db'), {
-            schema: pixivCacheSchemaSql,
-        })
+        const db = openPixivCacheConnection(dataDir)
         if (hit) {
             // 命中写入节流：1 小时内重复命中不再写 WAL，避免滚动列表时产生大量写放大。
-            try {
-                const existing = db
-                    .prepare(`SELECT last_access FROM ${table} WHERE cache_key = ?`)
-                    .get(entry.cacheKey) as { last_access: number } | undefined
-                if (existing && now - existing.last_access < 3600) {
-                    return false
-                }
-                db.prepare(
-                    `UPDATE ${table} SET last_access = ?, updated_at = ? WHERE cache_key = ?`,
-                ).run(now, now, entry.cacheKey)
-                return true
-            } finally {
-                db.close()
+            const existing = db
+                .prepare(`SELECT last_access FROM ${table} WHERE cache_key = ?`)
+                .get(entry.cacheKey) as { last_access: number } | undefined
+            if (existing && now - existing.last_access < 3600) {
+                return false
             }
-        }
-        try {
             db.prepare(
-                `UPDATE ${table} SET url = ?, ext = ?, source = ?, width = COALESCE(?, width),
-                    height = COALESCE(?, height), fetched_at = ?, last_access = ?, updated_at = ?
-                 WHERE cache_key = ?`,
-            ).run(
-                url,
-                entry.ext,
-                sourceOfPartition(entry.partition),
-                entry.width,
-                entry.height,
-                now,
-                now,
-                now,
-                entry.cacheKey,
-            )
-        } finally {
-            db.close()
+                `UPDATE ${table} SET last_access = ?, updated_at = ? WHERE cache_key = ?`,
+            ).run(now, now, entry.cacheKey)
+            return true
         }
+        db.prepare(
+            `UPDATE ${table} SET url = ?, ext = ?, source = ?, width = COALESCE(?, width),
+                height = COALESCE(?, height), fetched_at = ?, last_access = ?, updated_at = ?
+             WHERE cache_key = ?`,
+        ).run(
+            url,
+            entry.ext,
+            sourceOfPartition(entry.partition),
+            entry.width,
+            entry.height,
+            now,
+            now,
+            now,
+            entry.cacheKey,
+        )
         return true
     }
 

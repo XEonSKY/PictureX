@@ -1,6 +1,6 @@
 import type { AppDatabase } from '../../data/database'
-import { getAlbumStoreRevision } from '../../data/album/album-store'
 import { getAlbumRegistryRevision } from '../../data/album/registry'
+import { getLocalMatchRevision } from './local-match'
 
 /** Pixiv 资料库写入代次：任何对 pixiv 主表的写语句执行后递增，供聚合查询缓存失效。 */
 let pixivDataRevision = 0
@@ -46,7 +46,7 @@ function aggregateSignature(database: AppDatabase): string {
                  (SELECT COUNT(*) FROM main.pixiv_authors) AS authors`,
         )
         .get() as Record<string, number> | undefined
-    return `${String(getPixivDataRevision())}|${String(getAlbumStoreRevision())}|${String(getAlbumRegistryRevision())}|${String(row?.['works'] ?? 0)}|${String(row?.['illust_tags'] ?? 0)}|${String(row?.['tags'] ?? 0)}|${String(row?.['pages'] ?? 0)}|${String(row?.['authors'] ?? 0)}`
+    return `${String(getPixivDataRevision())}|${String(getLocalMatchRevision())}|${String(getAlbumRegistryRevision())}|${String(row?.['works'] ?? 0)}|${String(row?.['illust_tags'] ?? 0)}|${String(row?.['tags'] ?? 0)}|${String(row?.['pages'] ?? 0)}|${String(row?.['authors'] ?? 0)}`
 }
 
 /**
