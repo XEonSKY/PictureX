@@ -310,6 +310,11 @@ export function createQueryPool(options: QueryPoolOptions): QueryPool {
                 }
             }
             await Promise.allSettled(terminations)
+            // 内联兜底也可能懒加载过 Pixiv 只读连接，关闭时一并释放，避免数据目录迁移时占用句柄。
+            if (options.inlineRuntime.pixiv !== undefined) {
+                options.inlineRuntime.pixiv.close()
+                options.inlineRuntime.pixiv = undefined
+            }
         },
     }
 }

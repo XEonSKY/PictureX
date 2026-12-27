@@ -59,6 +59,8 @@ import { exportPixivData } from '../export'
 import { importPixivData } from '../import'
 import { recordVisitedPixivWork } from '../store'
 import {
+    buildPixivAuthorPage,
+    buildPixivTagPage,
     listPixivAuthors,
     listPixivTags,
     listPixivWorks,
@@ -69,6 +71,7 @@ import {
 } from '../works'
 import { listPixivWorkTags, setPixivWorkTags } from '../custom-tags'
 import { localPagesOf, localPixivOfAsset } from '../local-match'
+import { currentLocalMatchVersion } from '../local-match'
 import {
     readAuthorDetail,
     readTagDetail,
@@ -120,6 +123,7 @@ import { type PixivImageCache } from '../image-cache'
 import { createCachedImageUrlSigner } from '../cache-urls'
 import { type FailureThrottle } from '../../../data/net/log-throttle'
 import { type Router } from '../../../../renderer/contracts'
+import type { QueryPool } from '../../../query/query-pool'
 
 /**
  * Pixiv 登录、作品、作者、标签、库同步与图片代理路由。
@@ -142,6 +146,8 @@ export interface PixivRouteDeps {
     assertPixivImageUrl: (raw: string) => string
     pixivImageCache: PixivImageCache
     mediaSecret: string
+    /** 同进程只读查询池；省略时路由直接内联查询（测试） */
+    queryPool?: QueryPool
     imageFailureThrottle: FailureThrottle
     requirePixivClient: () => Promise<PixivClient>
     /**
@@ -191,6 +197,7 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         assertPixivImageUrl,
         pixivImageCache,
         mediaSecret,
+        queryPool,
         imageFailureThrottle,
         requirePixivClient,
         resetPixivClient,
@@ -248,7 +255,12 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
 
     router.on(getPixivStatusRoute, () => readPixivStatus(options.dataDir))
 
-    router.on(getPixivOverviewRoute, () => readPixivOverview(database))
+    router.on(getPixivOverviewRoute, async () => {
+        if (queryPool === undefined) {
+            return readPixivOverview(database)
+        }
+        return await queryPool.run('readPixivOverview', { version: currentLocalMatchVersion() })
+    })
 
     router.on(loginPixivRoute, async (ctx) => {
         const connection = ctx.body.connection ?? readPixivConnection()
@@ -319,12 +331,32 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         return readPixivStatus(options.dataDir)
     })
 
-    router.on(listPixivWorksRoute, (ctx) => {
-        return listPixivWorks(database, ctx.query, {
+    router.on(listPixivWorksRoute, async (ctx) => {
+        const view = {
             thumbUrl: pixivCoverUrl,
             allowR18: getSettingsStore(options.dataDir).get('pixiv.showR18'),
             ...shieldFilter(),
+        }
+        if (queryPool === undefined) {
+            return listPixivWorks(database, ctx.query, view)
+        }
+        const page = await queryPool.run('listPixivWorks', {
+            query: ctx.query,
+            allowR18: view.allowR18 === true,
+            version: currentLocalMatchVersion(),
         })
+        return {
+            ...page,
+            items: page.items.map((item) =>
+                item.firstLocal === undefined
+                    ? item
+                    : {
+                          ...item,
+                          coverThumbUrl:
+                              view.thumbUrl?.(item.firstLocal.albumId, item.firstLocal.seq) ?? null,
+                      },
+            ),
+        }
     })
 
     router.on(getPixivWorkRoute, (ctx) => {
@@ -336,9 +368,27 @@ export function registerPixivRoutes(router: Router, deps: PixivRouteDeps): void 
         }
         return work
     })
-    router.on(listPixivAuthorsRoute, (ctx) => listPixivAuthors(database, ctx.query, profileView))
+    router.on(listPixivAuthorsRoute, async (ctx) => {
+        if (queryPool === undefined) {
+            return listPixivAuthors(database, ctx.query, profileView)
+        }
+        const page = await queryPool.run('listPixivAuthors', {
+            query: ctx.query,
+            version: currentLocalMatchVersion(),
+        })
+        return buildPixivAuthorPage(page, profileView)
+    })
 
-    router.on(listPixivTagsRoute, (ctx) => listPixivTags(database, ctx.query, profileView))
+    router.on(listPixivTagsRoute, async (ctx) => {
+        if (queryPool === undefined) {
+            return listPixivTags(database, ctx.query, profileView)
+        }
+        const page = await queryPool.run('listPixivTags', {
+            query: ctx.query,
+            version: currentLocalMatchVersion(),
+        })
+        return buildPixivTagPage(page, profileView)
+    })
 
     router.on(getPixivWorkTagsRoute, (ctx) => ({
         items: listPixivWorkTags(database, ctx.params.illustId),

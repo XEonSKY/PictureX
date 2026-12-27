@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { statSync } from 'node:fs'
 import {
     mkdir as mkdirAsync,
@@ -32,6 +32,7 @@ import {
     removeProfileImages,
     touchProfileImage,
 } from './profile-pack'
+import { pixivImageCacheKey } from './image-key'
 
 /**
  * Pixiv 图片缓存分区。
@@ -78,9 +79,6 @@ const PIXIV_IMAGE_PARTITION_EXTENSIONS: Readonly<Record<PixivImagePartition, rea
     cover: ['jpg', 'png', 'webp', 'gif'],
     original: ['jpg', 'png', 'webp', 'gif', 'bin', 'mp4'],
 }
-
-/** 缓存键哈希长度，与既有图片缓存保持一致。 */
-const CACHE_KEY_HASH_LENGTH = 32
 
 /**
  * 资料图片（头像/封面）分区：落 pack 而不是单文件。
@@ -300,18 +298,6 @@ interface PixivImagePartitionStats {
     readonly bytes: number
     /** 配额字节 */
     readonly quotaBytes: number
-}
-
-/**
- * 计算缓存键。
- *
- * 只对规范化后的 URL 求哈希，算法与既有图片缓存一致；URL 唯一即保证键唯一。
- *
- * @param url 规范化后的远程地址
- * @returns 32 位十六进制摘要
- */
-export function pixivImageCacheKey(url: string): string {
-    return createHash('sha256').update(url).digest('hex').slice(0, CACHE_KEY_HASH_LENGTH)
 }
 
 /**

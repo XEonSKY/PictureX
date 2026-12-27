@@ -107,7 +107,7 @@ async function withTimeout<T>(
  */
 export function registerMediaProtocol(options: MediaProtocolOptions): MediaProtocolHandle {
     const { mediaSecret } = options
-    // 缩略图字节交给 Chromium 对 pxasset:// 的磁盘/内存缓存（响应带 immutable），
+    // 缩略图字节交给 Chromium 对 pxasset:// 的 ETag 与短 max-age 缓存，
     // 主进程不再持有字节 LRU，避免大网格下常驻内存；仅保留少量元信息缓存。
     /** 单个缩略图条目的最大长度，防御异常响应导致的超大分配。 */
     const thumbMaxBytes = 8 * 1024 * 1024
@@ -148,7 +148,7 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
      * 读取缩略图字节。
      *
      * 每次走一趟引擎只读路由（字节与 pack 版本一起返回，避免两次 IPC）；进程内不再缓存字节，
-     * 重复请求由 Chromium 的 immutable 磁盘/内存缓存吸收。
+     * 重复请求由 Chromium 的 ETag 与短 max-age 缓存吸收。
      *
      * @param albumId 相册 ID
      * @param seq 资产序号

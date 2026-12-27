@@ -6,9 +6,17 @@ import {
     getAlbumExtRevision,
     getAlbumMatchSignalRevision,
     getAlbumMatchRevision,
-    openAlbumStore,
+    openAlbumReadView,
 } from '../../data/album/album-store'
 import { getAlbumRegistryRevision, listAlbumRecords } from '../../data/album/registry'
+
+/** 本地匹配索引跨线程同步用的版本快照。 */
+export interface LocalMatchVersion {
+    /** 相册登记与匹配结构代次组合；任一变化都必须重建索引。 */
+    readonly epoch: string
+    /** 全局扩展元数据代次；用于节流刷新宽高。 */
+    readonly extSignal: number
+}
 
 /** 本地相册中命中 Pixiv 文件名的一页。 */
 export interface LocalPageMatch {
@@ -34,6 +42,8 @@ interface LocalMatchState {
     albums: Map<number, AlbumLocalState>
     byIllust: Map<string, Map<number, LocalPageMatch>>
     allPages: number
+    /** 创建该状态时的本地匹配同步代次；跨线程版本变化后旧状态直接作废。 */
+    generation: number
     /** 上次刷新时的相册登记代次 */
     scannedRegistryRevision: number
     /** 上次刷新时的全局匹配信号 */
@@ -47,6 +57,10 @@ interface LocalMatchState {
 const states = new WeakMap<AppDatabase, LocalMatchState>()
 /** 本地匹配状态每次重建后的全局代次，供 Pixiv 聚合缓存判断是否需要重算。 */
 let localMatchRevision = 0
+/** 跨线程同步的版本快照：worker 线程读不到主线程的相册库内存信号，由任务载荷带入。 */
+let syncedVersion: LocalMatchVersion | null = null
+/** 同步版本变化时递增；旧状态带旧 generation，下次访问会整册重建。 */
+let stateGeneration = 0
 /** 扩展元数据变化后的重扫最小间隔，避免分析期间每个批次都触发整册重扫。 */
 const extRescanIntervalMs = 5_000
 const CORE_DATABASE = Symbol('picturex.pixiv.localMatchCore')
@@ -58,6 +72,32 @@ const CORE_DATABASE = Symbol('picturex.pixiv.localMatchCore')
  */
 export function getLocalMatchRevision(): number {
     return localMatchRevision
+}
+
+/**
+ * 读取当前线程的本地匹配版本快照。
+ *
+ * @returns 版本快照
+ */
+export function currentLocalMatchVersion(): LocalMatchVersion {
+    return {
+        epoch: `${String(getAlbumRegistryRevision())}:${String(getAlbumMatchSignalRevision())}`,
+        extSignal: getAlbumExtSignalRevision(),
+    }
+}
+
+/**
+ * 同步另一线程的本地匹配版本。
+ *
+ * @param version 主线程计算出的版本快照
+ * @returns 无
+ */
+export function syncLocalMatchVersion(version: LocalMatchVersion): void {
+    if (syncedVersion !== null && syncedVersion.epoch !== version.epoch) {
+        stateGeneration += 1
+        localMatchRevision += 1
+    }
+    syncedVersion = version
 }
 
 /**
@@ -94,10 +134,8 @@ function scanAlbumPages(
     core: AppDatabase,
     albumId: number,
 ): readonly (LocalPageMatch & { illustId: string; pageIndex: number })[] {
-    let store: ReturnType<typeof openAlbumStore>
-    try {
-        store = openAlbumStore(core, albumId)
-    } catch {
+    const store = openAlbumReadView(core, albumId)
+    if (store === null) {
         return []
     }
     const rows = store
@@ -138,11 +176,12 @@ function scanAlbumPages(
 function localStateOf(database: AppDatabase): LocalMatchState {
     const core = coreOf(database)
     let state = states.get(core)
-    if (state === undefined) {
+    if (state === undefined || state.generation !== stateGeneration) {
         state = {
             albums: new Map(),
             byIllust: new Map(),
             allPages: 0,
+            generation: stateGeneration,
             scannedRegistryRevision: -1,
             scannedMatchSignal: -1,
             scannedExtSignal: -1,
@@ -152,7 +191,9 @@ function localStateOf(database: AppDatabase): LocalMatchState {
     }
     const registryRevision = getAlbumRegistryRevision()
     const matchSignal = getAlbumMatchSignalRevision()
-    const extSignal = getAlbumExtSignalRevision()
+    // 主线程有真实的相册写入信号；worker 线程内部信号恒为 0，改用任务带入的跨线程快照。
+    const internalExtSignal = getAlbumExtSignalRevision()
+    const extSignal = internalExtSignal !== 0 ? internalExtSignal : (syncedVersion?.extSignal ?? 0)
     const now = Date.now()
     // 热路径 O(1) 快速返回：绝大多数 localPagesOf 调用发生在聚合循环里，不能被“查相册列表”拖慢。
     if (

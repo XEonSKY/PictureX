@@ -866,9 +866,15 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     let activeLargeThumbGen = 0
     const thumbGenWaiters: Array<() => void> = []
     const largeThumbGenWaiters: Array<() => void> = []
+    /** 等待队列上限：网格异常批量请求时宁可让新瓦片暂缺，也不能无限堆积几分钟的过期任务。 */
+    const maxPendingThumbGen = 1024
+    const maxPendingLargeThumbGen = 256
 
     async function withThumbGenSlot<T>(task: () => Promise<T>): Promise<T> {
         if (activeThumbGen >= MAX_CONCURRENT_THUMB_GEN) {
+            if (thumbGenWaiters.length >= maxPendingThumbGen) {
+                throw new AppError('UNAVAILABLE', '缩略图生成队列繁忙，请稍后重试')
+            }
             await new Promise<void>((resolve) => {
                 thumbGenWaiters.push(resolve)
             })
@@ -895,6 +901,9 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
      */
     async function withLargeThumbGenSlot<T>(task: () => Promise<T>): Promise<T> {
         if (activeLargeThumbGen >= MAX_CONCURRENT_LARGE_THUMB_GEN) {
+            if (largeThumbGenWaiters.length >= maxPendingLargeThumbGen) {
+                throw new AppError('UNAVAILABLE', '大图缩略图生成队列繁忙，请稍后重试')
+            }
             await new Promise<void>((resolve) => {
                 largeThumbGenWaiters.push(resolve)
             })

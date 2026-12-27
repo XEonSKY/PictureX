@@ -200,6 +200,8 @@ export interface AlbumStore {
 
 const stores = new Map<string, AlbumStore>()
 const connections = new Map<string, SqliteDatabase>()
+/** 只读扫描连接：Pixiv 文件名匹配只读相册索引，不能给离线相册建目录或加写锁。 */
+const readConnections = new Map<string, SqliteDatabase>()
 
 /** 相册库写入代次；Pixiv 等派生视图据此判断是否需要重建跨册镜像。 */
 let storeWriteRevision = 0
@@ -924,6 +926,49 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
 }
 
 /**
+ * 打开只读相册视图，仅供文件名匹配等只读扫描使用。
+ *
+ * 目录离线、索引缺失或损坏时返回 null；不创建目录、不写 schema、不加写锁。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @returns 只读语句入口；不可读时为 null
+ */
+export function openAlbumReadView(
+    database: AppDatabase,
+    albumId: number,
+): { prepare: SqliteDatabase['prepare'] } | null {
+    const record = getAlbumRecord(database, albumId)
+    if (!record) {
+        return null
+    }
+    if (record.type === 'normal') {
+        try {
+            if (!statSync(record.path).isDirectory()) {
+                return null
+            }
+        } catch {
+            return null
+        }
+    }
+    const databasePath =
+        record.type === 'normal'
+            ? join(record.path, '.px', 'index.db')
+            : join(dirname(database.path), 'link.db')
+    let db = readConnections.get(databasePath)
+    if (!db) {
+        try {
+            db = openSqliteDatabase(databasePath, { readOnly: true, foreignKeys: false })
+            db.handle.exec(albumViewSql(albumId, record.type))
+        } catch {
+            return null
+        }
+        readConnections.set(databasePath, db)
+    }
+    return { prepare: (sql) => db.prepare(sql) }
+}
+
+/**
  * 关闭某个普通相册库或 link 库的连接。
  *
  * @param databasePath 数据库绝对路径
@@ -942,6 +987,10 @@ export function closeAllAlbumStores(): void {
     for (const connection of connections.values()) {
         connection.close()
     }
+    for (const connection of readConnections.values()) {
+        connection.close()
+    }
     stores.clear()
     connections.clear()
+    readConnections.clear()
 }

@@ -49,7 +49,10 @@ export interface OpenSqliteOptions {
  * @returns 数据库连接
  */
 export function openSqliteDatabase(path: string, options: OpenSqliteOptions = {}): SqliteDatabase {
-    mkdirSync(dirname(path), { recursive: true })
+    // 只读连接不得为缺失的离线相册目录创建任何父目录或文件。
+    if (options.readOnly !== true) {
+        mkdirSync(dirname(path), { recursive: true })
+    }
     const db =
         options.readOnly === true
             ? new DatabaseSync(path, { readOnly: true })

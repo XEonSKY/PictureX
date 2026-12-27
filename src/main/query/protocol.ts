@@ -2,6 +2,15 @@ import type { AssetGroupPage } from '../domain/groups'
 import type { AlbumListQueryParams, AlbumListQueryResult } from '../domain/album-list-query'
 import type { LibraryQueryParams, LibraryQueryResult } from '../domain/library-query'
 import type { TagPage, TagQuery } from '../data/tags/query'
+import type {
+    PixivAuthorsQuery,
+    PixivOverview,
+    PixivTagsQuery,
+    PixivWorkPage,
+    PixivWorksQuery,
+} from '../../renderer/contracts'
+import type { LocalMatchVersion } from '../domain/pixiv/local-match'
+import type { PixivAuthorQueryPage, PixivTagQueryPage } from '../domain/pixiv/works'
 
 /**
  * 查询 worker 任务表。
@@ -20,6 +29,23 @@ export interface QueryTaskMap {
     duplicateGroups: { payload: { albumId: number }; result: AssetGroupPage }
     /** 相似资产分组 */
     similarGroups: { payload: { albumId: number; maxDistance: number }; result: AssetGroupPage }
+    /** Pixiv 本地作品列表 */
+    listPixivWorks: {
+        payload: { query: PixivWorksQuery; allowR18: boolean; version: LocalMatchVersion }
+        result: PixivWorkPage
+    }
+    /** Pixiv 标签聚合列表（纯数据，媒体地址由调用线程签名） */
+    listPixivTags: {
+        payload: { query: PixivTagsQuery; version: LocalMatchVersion }
+        result: PixivTagQueryPage
+    }
+    /** Pixiv 作者聚合列表（纯数据，媒体地址由调用线程签名） */
+    listPixivAuthors: {
+        payload: { query: PixivAuthorsQuery; version: LocalMatchVersion }
+        result: PixivAuthorQueryPage
+    }
+    /** Pixiv 总览计数 */
+    readPixivOverview: { payload: { version: LocalMatchVersion }; result: PixivOverview }
 }
 
 /** 查询任务类型。 */

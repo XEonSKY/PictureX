@@ -91,7 +91,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         }
         assetReloadTimer = setTimeout(() => {
             assetReloadTimer = null
-            void refreshAssets()
+            void refreshAssetsWindow()
         }, 300)
     }
 
@@ -258,6 +258,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         loadMoreAssets,
         loadMoreFavorites,
         refreshAssets,
+        refreshAssetsWindow,
         applyFilters,
         onSearchQuery,
         filterByTag,
@@ -962,7 +963,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         openAlbum,
         openAlbumById,
         revealAsset,
-        refreshAssets,
+        refreshAssetsWindow,
         loadAlbums,
         dispose: () => {
             disposeSelection()

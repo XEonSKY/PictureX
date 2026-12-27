@@ -60,8 +60,8 @@ export interface UseHomeNavigationOptions {
     openAlbumById: (albumId: number) => Promise<AlbumSummary | null>
     /** 定位资产序号并打开查看器 */
     revealAsset: (seq: number) => Promise<void>
-    /** 刷新当前相册资产 */
-    refreshAssets: () => Promise<void>
+    /** 轻量窗口刷新：后台任务与图库事件不重放全部已加载页 */
+    refreshAssetsWindow: () => Promise<void>
     /** 重新加载相册列表 */
     loadAlbums: (quiet?: boolean) => Promise<void>
     /** 清理页面内的收尾定时器 */
@@ -101,7 +101,7 @@ export function useHomeNavigation(options: UseHomeNavigationOptions): void {
         openAlbum,
         openAlbumById,
         revealAsset,
-        refreshAssets,
+        refreshAssetsWindow,
         loadAlbums,
         dispose,
     } = options
@@ -160,7 +160,7 @@ export function useHomeNavigation(options: UseHomeNavigationOptions): void {
         thumbRevision.value += 1
         coverRevision.value += 1
         if (activeAlbum.value) {
-            void refreshAssets()
+            void refreshAssetsWindow()
         } else {
             void loadAlbums()
         }
@@ -278,7 +278,7 @@ export function useHomeNavigation(options: UseHomeNavigationOptions): void {
             refreshTimer = window.setTimeout(() => {
                 refreshTimer = undefined
                 if (activeAlbum.value) {
-                    void refreshAssets()
+                    void refreshAssetsWindow()
                 } else {
                     void loadAlbums()
                 }

@@ -20,7 +20,7 @@ import { cachedAggregate } from './query-version'
 import { localIllustIds, localPagesOf, localPageCount, type LocalPageMatch } from './local-match'
 import type { PixivTagDetailInfo } from './client'
 import type { PixivImageCache } from './image-cache'
-import { pixivImageCacheKey } from './image-cache'
+import { pixivImageCacheKey } from './image-key'
 
 /**
  * 推导远程图片地址在新版图片缓存里的键；无地址或地址不合法时返回 null。
@@ -646,30 +646,10 @@ function toWorkSummary(row: WorkRow, view: PixivWorkViewOptions = {}): PixivWork
 }
 
 /**
- * 计算作者封面的三级回退：已落盘封面 → 上游封面地址 → 作品方形缩略图 → 头像。
- *
- * 已落盘封面用签名地址，其余都是原始地址，渲染层必须经 /pixiv/image 代理；
- * 头像排在最后，是因为封面缺失时拿头像顶替比空占位更容易认人。
- *
- * @param row 作者汇总行
- * @param view 标签与封面的展示选项
- * @returns 封面地址；四级都没有时返回 null
- */
-function authorCoverUrl(row: AuthorRow, view: PixivTagCoverOptions): string | null {
-    if (row.cover_local_key !== null && row.cover_local_key.length > 0) {
-        const signed = view.localUrl?.(row.cover_local_key) ?? null
-        if (signed !== null) {
-            return signed
-        }
-    }
-    return authorRemoteCoverUrl(row)
-}
-
-/**
  * 计算作者封面的上游地址：资料封面 → 作品方形缩略图 → 头像。
  *
  * 这个地址永远不经本地签名，渲染层拿到后按 /pixiv/image 代理；
- * 与 {@link authorCoverUrl} 成对返回，本地封面 404 时可以无缝回退。
+ * 与本地签名封面成对返回，本地封面 404 时可以无缝回退。
  *
  * @param row 作者汇总行
  * @returns 上游封面地址；都没有时为 null
@@ -805,16 +785,24 @@ function queryWorks(
         // “本地存在过”包含已删除的作品：标记只增不减，删除链接不会回退。
         conditions.push('w.has_local_ever = 1')
     }
+    let tagMissing = false
     if (query.tag) {
-        // 直接查规范化关联表：引用计算视图的 tags_json 会让整表逐行展开三个聚合子查询。
-        conditions.push(
-            `EXISTS (
-                SELECT 1 FROM main.pixiv_illust_tags AS tag_link
-                JOIN main.pixiv_tags AS tag_row ON tag_row.pixiv_tag_id = tag_link.pixiv_tag_id
-                WHERE tag_link.illust_id = w.illust_id AND tag_row.tag = ?
-            )`,
-        )
-        params.push(query.tag)
+        // 先按唯一索引把标签名解析成整数 ID，再走 pixiv_tag_id 索引的半连接。
+        // 旧写法把标签名条件放在相关子查询里，SQLite 会对每个作品重扫该标签的全部关联，
+        // 5 万作品 / 34 万关联下实测超过 180 秒并直接卡死主进程。
+        const tagRow = database
+            .prepare('SELECT pixiv_tag_id FROM main.pixiv_tags WHERE tag = ?')
+            .get(query.tag) as { pixiv_tag_id: number } | undefined
+        if (tagRow === undefined) {
+            tagMissing = true
+        } else {
+            conditions.push(
+                `w.illust_id IN (
+                    SELECT illust_id FROM main.pixiv_illust_tags WHERE pixiv_tag_id = ?
+                )`,
+            )
+            params.push(Number(tagRow.pixiv_tag_id))
+        }
     }
     // 总数只按筛选条件统计：游标是分页状态，不应让「共 N 件」随着滚动变小。
     const filterConditions = [...conditions]
@@ -832,6 +820,9 @@ function queryWorks(
             `(${orderColumn} ${operator} ? OR (${orderColumn} = ? AND w.illust_id ${operator} ?))`,
         )
         params.push(value as string | number, value as string | number, decoded.key)
+    }
+    if (tagMissing) {
+        return { items: [], nextCursor: null, total: 0 }
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const offset = query.offset ?? 0
@@ -1080,12 +1071,41 @@ function localPagesByTag(database: AppDatabase): Map<string, number> {
  * @returns 作者分页
  * @throws {AppError} 游标非法时抛出 BAD_REQUEST
  */
-function queryAuthors(
+/** 作者列表查询的纯数据结果：不含媒体签名地址，可跨线程传输。 */
+export interface PixivAuthorQueryItem {
+    readonly userId: string
+    readonly online: boolean
+    readonly userName: string
+    readonly avatarUrl: string | null
+    readonly avatarCacheKey: string | null
+    readonly works: number
+    readonly localPages: number
+    readonly assetCount: number
+    readonly coverLocalKey: string | null
+    readonly coverRemoteUrl: string | null
+    readonly complete: boolean
+}
+
+/** 作者列表查询分页。 */
+export interface PixivAuthorQueryPage {
+    readonly items: PixivAuthorQueryItem[]
+    readonly nextCursor: string | null
+    readonly total: number
+}
+
+/**
+ * 查询作者汇总列表（纯数据，不含签名地址）。
+ *
+ * @param database Pixiv 资料库
+ * @param query 查询条件
+ * @param limit 每页条数；null 表示不分页
+ * @returns 纯数据作者分页
+ */
+export function queryPixivAuthorsRaw(
     database: AppDatabase,
     query: PixivAuthorsQuery,
     limit: number | null,
-    view: PixivTagCoverOptions = {},
-): PixivAuthorPage {
+): PixivAuthorQueryPage {
     const conditions: string[] = []
     const params: (string | number)[] = []
     if (query.cursor) {
@@ -1140,14 +1160,11 @@ function queryAuthors(
             online: isOnlineAuthorKey(row.user_id),
             userName: row.user_name,
             avatarUrl: row.avatar_url ?? null,
-            avatarLocalUrl: (() => {
-                const key = cacheKeyOfUrl(row.avatar_url)
-                return key === null ? null : (view.avatarUrl?.(key) ?? null)
-            })(),
+            avatarCacheKey: cacheKeyOfUrl(row.avatar_url),
             works: row.works,
             localPages: row.local_pages,
             assetCount: row.asset_count,
-            coverThumbUrl: authorCoverUrl(row, view),
+            coverLocalKey: row.cover_local_key,
             coverRemoteUrl: authorRemoteCoverUrl(row),
             complete: isAuthorComplete(row),
         })),
@@ -1155,6 +1172,45 @@ function queryAuthors(
             limit !== null && rows.length > limit && last
                 ? buildCursor(last.works, last.user_id)
                 : null,
+    }
+}
+
+/**
+ * 把作者查询结果映射成契约分页，媒体地址在调用线程按需签名。
+ *
+ * @param page 纯数据分页
+ * @param view 媒体地址签名器
+ * @returns 作者分页
+ */
+export function buildPixivAuthorPage(
+    page: PixivAuthorQueryPage,
+    view: PixivTagCoverOptions = {},
+): PixivAuthorPage {
+    return {
+        total: page.total,
+        nextCursor: page.nextCursor,
+        items: page.items.map((item) => {
+            let coverThumbUrl = item.coverRemoteUrl
+            if (item.coverLocalKey !== null) {
+                coverThumbUrl = view.localUrl?.(item.coverLocalKey) ?? item.coverRemoteUrl
+            }
+            return {
+                userId: item.userId,
+                online: item.online,
+                userName: item.userName,
+                avatarUrl: item.avatarUrl,
+                avatarLocalUrl:
+                    item.avatarCacheKey === null
+                        ? null
+                        : (view.avatarUrl?.(item.avatarCacheKey) ?? null),
+                works: item.works,
+                localPages: item.localPages,
+                assetCount: item.assetCount,
+                coverThumbUrl,
+                coverRemoteUrl: item.coverRemoteUrl,
+                complete: item.complete,
+            }
+        }),
     }
 }
 
@@ -1168,12 +1224,39 @@ function queryAuthors(
  * @returns 标签分页
  * @throws {AppError} 游标非法时抛出 BAD_REQUEST
  */
-function queryTags(
+/** 标签列表查询的纯数据项：保留缓存键，由调用线程签名。 */
+export interface PixivTagQueryItem {
+    readonly tag: string
+    readonly translatedName: string
+    readonly coverLocalKey: string | null
+    readonly coverCacheKey: string | null
+    readonly coverRemoteUrl: string | null
+    readonly coverFetchedAt: number | null
+    readonly coverSource: string | null
+    readonly works: number
+    readonly localPages: number
+}
+
+/** 标签列表查询分页（纯数据）。 */
+export interface PixivTagQueryPage {
+    readonly items: PixivTagQueryItem[]
+    readonly nextCursor: string | null
+    readonly total: number
+}
+
+/**
+ * 查询标签汇总列表（纯数据，不含签名地址）。
+ *
+ * @param database Pixiv 资料库
+ * @param query 查询条件
+ * @param limit 每页条数；null 表示不分页
+ * @returns 纯数据标签分页
+ */
+export function queryPixivTagsRaw(
     database: AppDatabase,
     query: PixivTagsQuery,
     limit: number | null,
-    view: PixivTagCoverOptions = {},
-): PixivTagPage {
+): PixivTagQueryPage {
     // 标签聚合是整表 GROUP BY：按写入代次 + 行数签名缓存整页结果，翻页/重复进入不再重算。
     const cached = cachedAggregate(
         database,
@@ -1193,7 +1276,66 @@ function queryTags(
         const matched = localStats.get(row.tag)
         return matched === undefined ? row : { ...row, local_pages: matched }
     })
-    return buildTagPage(rows, cached.total, limit, view)
+    const page = limit === null ? rows : rows.slice(0, limit)
+    const last = page.at(-1)
+    return {
+        total: cached.total,
+        items: page.map((row) => ({
+            tag: row.tag,
+            translatedName: row.translated_name ?? '',
+            coverLocalKey: row.cover_local_key,
+            coverCacheKey: cacheKeyOfUrl(row.cover_url),
+            coverRemoteUrl: row.cover_url,
+            coverFetchedAt: row.cover_fetched_at,
+            coverSource: row.cover_source,
+            works: row.works,
+            localPages: row.local_pages,
+        })),
+        nextCursor:
+            limit !== null && rows.length > limit && last
+                ? buildCursor(last.works, last.tag)
+                : null,
+    }
+}
+
+/**
+ * 把标签查询结果映射成契约分页，并解析已落盘图标。
+ *
+ * @param page 纯数据分页
+ * @param view 媒体地址签名器
+ * @returns 标签分页
+ */
+export function buildPixivTagPage(
+    page: PixivTagQueryPage,
+    view: PixivTagCoverOptions = {},
+): PixivTagPage {
+    return {
+        total: page.total,
+        nextCursor: page.nextCursor,
+        items: page.items.map((item) => {
+            const icon = resolveTagIcon(
+                {
+                    cover_local_key: item.coverLocalKey,
+                    cover_cache_key: item.coverCacheKey,
+                    cover_url: item.coverRemoteUrl,
+                    cover_fetched_at: item.coverFetchedAt,
+                    cover_source: item.coverSource,
+                },
+                view,
+            )
+            return {
+                tag: item.tag,
+                translatedName: item.translatedName,
+                coverLocalUrl: icon.coverLocalUrl,
+                coverRemoteUrl: icon.coverRemoteUrl,
+                coverSource: icon.coverSource,
+                coverFetchedAt: icon.coverFetchedAt,
+                works: item.works,
+                localPages: item.localPages,
+                complete: item.translatedName.length > 0 || icon.coverSource !== 'placeholder',
+            }
+        }),
+    }
 }
 
 /**
@@ -1244,50 +1386,6 @@ function buildTagQueryParts(
 }
 
 /**
- * 把标签查询结果组装成分页响应。
- *
- * @param rows 聚合结果行
- * @param total 标签去重总数
- * @param limit 每页条数；null 表示不分页
- * @param view 展示选项
- * @returns 标签分页
- */
-function buildTagPage(
-    rows: TagRow[],
-    total: number,
-    limit: number | null,
-    view: PixivTagCoverOptions,
-): PixivTagPage {
-    const page = limit === null ? rows : rows.slice(0, limit)
-    const last = page.at(-1)
-    return {
-        total,
-        items: page.map((row) => {
-            const cover = resolveTagIcon(
-                { ...row, cover_cache_key: cacheKeyOfUrl(row.cover_url) },
-                view,
-            )
-            return {
-                tag: row.tag,
-                translatedName: row.translated_name ?? '',
-                coverLocalUrl: cover.coverLocalUrl,
-                coverRemoteUrl: cover.coverRemoteUrl,
-                coverSource: cover.coverSource,
-                coverFetchedAt: cover.coverFetchedAt,
-                works: row.works,
-                localPages: row.local_pages,
-                complete:
-                    (row.translated_name ?? '').length > 0 || cover.coverSource !== 'placeholder',
-            }
-        }),
-        nextCursor:
-            limit !== null && rows.length > limit && last
-                ? buildCursor(last.works, last.tag)
-                : null,
-    }
-}
-
-/**
  * 查询 Pixiv 作品列表。
  *
  * @param database 应用数据库
@@ -1318,7 +1416,7 @@ export function listPixivAuthors(
     query: PixivAuthorsQuery,
     view: PixivTagCoverOptions = {},
 ): PixivAuthorPage {
-    return queryAuthors(database, query, query.limit, view)
+    return buildPixivAuthorPage(queryPixivAuthorsRaw(database, query, query.limit), view)
 }
 
 /**
@@ -1335,7 +1433,7 @@ export function listPixivTags(
     query: PixivTagsQuery,
     view: PixivTagCoverOptions = {},
 ): PixivTagPage {
-    return queryTags(database, query, query.limit, view)
+    return buildPixivTagPage(queryPixivTagsRaw(database, query, query.limit), view)
 }
 
 /**

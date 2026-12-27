@@ -7,16 +7,28 @@ import { queryLibraryAssets } from '../domain/library-query'
 import { queryAlbumList, type AlbumSummarySource } from '../domain/album-list-query'
 import { findDuplicateGroups, findSimilarGroups } from '../domain/groups'
 import { queryTags } from '../data/tags/query'
+import { bindLocalMatchCore, syncLocalMatchVersion } from '../domain/pixiv/local-match'
+import { openPixivQueryConnection, type PixivQueryConnection } from '../domain/pixiv/query-db'
+import {
+    listPixivWorks,
+    queryPixivAuthorsRaw,
+    queryPixivTagsRaw,
+    readPixivOverview,
+} from '../domain/pixiv/works'
 import type { QueryTask } from './protocol'
 
 /** 查询执行器运行依赖：主线程内联与 worker 线程共用同一份执行逻辑。 */
 export interface QueryExecutorRuntime {
+    /** 引擎数据目录 */
+    readonly dataDir: string
     /** 应用数据库（只读使用） */
     readonly database: AppDatabase
     /** 媒体签名密钥（仅用于相册摘要里生成签名封面地址） */
     readonly mediaSecret: string
     /** 相册摘要读取器 */
     readonly reader: AlbumSummarySource
+    /** 懒加载的 Pixiv 只读连接；由第一次 Pixiv 查询创建 */
+    pixiv?: PixivQueryConnection
 }
 
 /**
@@ -39,15 +51,34 @@ export function createQueryRuntime(
             warn: () => undefined,
         },
     })
-    return {
+    const runtime: QueryExecutorRuntime & { readonly close: () => void } = {
+        dataDir,
         database,
         mediaSecret,
         reader,
         close: () => {
+            runtime.pixiv?.close()
+            runtime.pixiv = undefined
             closeAllAlbumStores()
             database.close()
         },
     }
+    return runtime
+}
+
+/**
+ * 读取（必要时打开）Pixiv 只读连接。
+ *
+ * @param runtime 运行环境
+ * @returns Pixiv 资料库连接
+ */
+function pixivDatabaseOf(runtime: QueryExecutorRuntime): AppDatabase {
+    if (runtime.pixiv === undefined) {
+        const connection = openPixivQueryConnection(runtime.dataDir, runtime.database.path)
+        bindLocalMatchCore(connection.database, runtime.database)
+        runtime.pixiv = connection
+    }
+    return runtime.pixiv.database
 }
 
 /**
@@ -79,5 +110,28 @@ export async function executeQueryTask(
                 task.payload.albumId,
                 task.payload.maxDistance,
             )
+        case 'listPixivWorks': {
+            syncLocalMatchVersion(task.payload.version)
+            return listPixivWorks(pixivDatabaseOf(runtime), task.payload.query, {
+                allowR18: task.payload.allowR18,
+            })
+        }
+        case 'listPixivTags':
+            syncLocalMatchVersion(task.payload.version)
+            return queryPixivTagsRaw(
+                pixivDatabaseOf(runtime),
+                task.payload.query,
+                task.payload.query.limit,
+            )
+        case 'listPixivAuthors':
+            syncLocalMatchVersion(task.payload.version)
+            return queryPixivAuthorsRaw(
+                pixivDatabaseOf(runtime),
+                task.payload.query,
+                task.payload.query.limit,
+            )
+        case 'readPixivOverview':
+            syncLocalMatchVersion(task.payload.version)
+            return readPixivOverview(pixivDatabaseOf(runtime))
     }
 }

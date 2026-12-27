@@ -26,6 +26,8 @@ import { registerPixivRoutes } from './route/pixiv.route.ts'
 import { dirname, join } from 'node:path'
 import { openSqliteDatabase } from '../../data/database/sqlite'
 import { pixivDatabaseSchemaSql } from '../../data/database/pixiv-schema'
+import { attachPixivAppViews } from './database-views'
+import type { QueryPool } from '../../query/query-pool'
 /** 媒体签名有效期：7 天，与引擎媒体地址一致。 */
 const mediaUrlTtl = 7 * 24 * 60 * 60 * 1000
 
@@ -135,6 +137,8 @@ export interface PixivModuleContext {
     readonly taskCenter: TaskCenter
     /** 媒体签名密钥 */
     readonly mediaSecret: string
+    /** 同进程只读查询池；省略时路由直接内联查询（测试） */
+    readonly queryPool?: QueryPool
     /** 日志 */
     readonly logger: PixivLogger
     /**
@@ -184,6 +188,7 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         router,
         taskCenter,
         mediaSecret,
+        queryPool,
         logger,
         emit,
         onAlbumDeleted,
@@ -196,34 +201,7 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         schema: pixivDatabaseSchemaSql,
         foreignKeys: false,
     })
-    pixivConnection.handle.exec(
-        `ATTACH DATABASE '${coreDatabase.path.replaceAll("'", "''")}' AS app`,
-    )
-    pixivConnection.handle.exec(
-        `CREATE TEMP VIEW albums AS
-         SELECT album_id, path, type, name, created_at, updated_at,
-                album_id AS id, path AS root_path, type AS kind
-         FROM app.albums`,
-    )
-    pixivConnection.handle.exec(`
-        CREATE TEMP VIEW pixiv_illusts AS
-        SELECT i.illust_id AS id, i.title, i.user_name, i.page_count, i.thumb_url,
-            i.updated_at, i.user_id,
-            CASE WHEN i.illust_type = 'ugoira' THEN 1 ELSE 0 END AS is_ugoira,
-            i.fetched_at, i.status, i.illust_type,
-            CASE WHEN i.create_date IS NULL THEN NULL ELSE strftime('%Y-%m-%dT%H:%M:%SZ', i.create_date, 'unixepoch') END AS create_date,
-            i.width, i.height, i.x_restrict, i.sanity_level, i.stats_json, i.description,
-            i.series_id, i.series_title, i.series_order, i.origin, i.has_local_ever,
-            i.local_first_seen_at, i.local_last_seen_at
-        FROM main.pixiv_illusts i;
-        CREATE TEMP VIEW pixiv_tags AS
-        SELECT tag, translated_name, fetched_at, cover_url, cover_local_key, cover_fetched_at, cover_source
-        FROM main.pixiv_tags;
-        CREATE TEMP VIEW pixiv_authors AS
-        SELECT user_id, user_name, account, comment, avatar_url, following, total_works, fetched_at,
-               cover_url, cover_local_key, cover_fetched_at, status
-        FROM main.pixiv_authors;
-    `)
+    attachPixivAppViews(pixivConnection.handle, coreDatabase.path)
 
     const rawPrepare = pixivConnection.prepare
     const database: AppDatabase = {
@@ -453,6 +431,7 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         assertPixivImageUrl,
         pixivImageCache,
         mediaSecret,
+        queryPool,
         imageFailureThrottle: createFailureThrottle(60_000),
         requirePixivClient: () => pixivClientFor(dataDir),
         resetPixivClient: () => resetPixivClient(dataDir),

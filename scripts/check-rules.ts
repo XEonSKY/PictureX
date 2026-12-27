@@ -609,6 +609,31 @@ function checkPerformanceInvariants(): void {
             'src/main/domain/pixiv/local-match.ts：必须保留代次信号的 O(1) 快速返回（否则聚合循环会退化为百万次查库）',
         )
     }
+    if (!localMatch.includes('openAlbumReadView')) {
+        problems.push('local-match.ts：相册扫描必须走只读视图，不得为离线相册建目录或加写锁')
+    }
+    const pixivRoute = readText('src/main/domain/pixiv/route/pixiv.route.ts')
+    for (const expected of [
+        "queryPool.run('listPixivWorks'",
+        "queryPool.run('listPixivTags'",
+        "queryPool.run('listPixivAuthors'",
+        "queryPool.run('readPixivOverview'",
+    ]) {
+        if (!pixivRoute.includes(expected)) {
+            problems.push(
+                `src/main/domain/pixiv/route/pixiv.route.ts：Pixiv 粗查询必须经 queryPool 执行（缺少 ${expected}）`,
+            )
+        }
+    }
+    const pixivWorks = readText('src/main/domain/pixiv/works.ts')
+    if (
+        !pixivWorks.includes('SELECT pixiv_tag_id FROM main.pixiv_tags WHERE tag = ?') ||
+        pixivWorks.includes('tag_row.tag = ?')
+    ) {
+        problems.push(
+            'pixiv/works.ts：标签筛选必须先把标签名解析为整数 ID 再走 pixiv_tag_id 索引，禁止恢复相关 EXISTS',
+        )
+    }
 
     // 4. 查询 worker 必须进入构建与打包解包清单，否则生产环境只会静默走内联。
     if (!readText('electron.vite.config.ts').includes("'query-worker':")) {

@@ -416,7 +416,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         enabled: options.queryWorkers === true,
         dataDir: options.dataDir,
         mediaSecret,
-        inlineRuntime: { database, mediaSecret, reader },
+        inlineRuntime: { dataDir: options.dataDir, database, mediaSecret, reader },
         logger,
     })
     /** 总数缓存：同一过滤条件在短时间内重复翻页时复用 COUNT 结果。 */
@@ -1200,6 +1200,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         router,
         taskCenter,
         mediaSecret,
+        queryPool,
         logger,
         emit: (event) => options.events?.(event),
         registerTaskLauncher: (type, launcher) => {
