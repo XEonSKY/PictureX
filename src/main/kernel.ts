@@ -60,6 +60,7 @@ import { registerAlbumRoutes } from './domain/albums.route.ts'
 import { registerAssetRoutes } from './domain/assets.route.ts'
 import { registerGroupRoutes } from './domain/groups.route.ts'
 import { registerExportRoutes } from './domain/exports.route.ts'
+import { createQueryPool } from './query/query-pool'
 import { registerImportRoutes } from './domain/imports.route.ts'
 import { registerTaskRoutes } from './domain/tasks.route.ts'
 import { registerTagRoutes } from './domain/tags.route.ts'
@@ -74,7 +75,6 @@ import {
     decodeCursor,
     decodeLibraryCursor,
     escapeLike,
-    LIBRARY_CURSOR_VERSION,
     parseTagIds,
     readDuplicateMode,
     seedSampleData,
@@ -121,6 +121,13 @@ export interface EngineOptions {
     appVersion?: string
     /** 是否校验响应契约（开发/测试或 PX_CONTRACT_CHECK=1 时打开，打包版关闭） */
     contractCheck?: boolean
+    /**
+     * 是否启用同进程只读查询 worker。
+     *
+     * Electron 宿主传 true，把全库图库/相册列表/标签聚合/分组扫描等粗粒度只读查询
+     * 放到 worker_threads；测试与无构建产物环境默认 false，直接内联执行同一套查询函数。
+     */
+    queryWorkers?: boolean
 }
 
 /** 引擎实例。 */
@@ -363,7 +370,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     /**
      * 相册删除的显式监听者（如 Pixiv 自有表清理）；载荷只传相册 ID。
      *
-     * 取代原 旧 core/hooks 全局总线：不再有进程级事件表，模块通过引擎注册的回调联动。
+     * 取代原 旧 core/hooks 全局总线：不再有全局事件表，模块通过内核注册的回调联动。
      */
     const albumDeletedListeners = new Set<(albumId: number) => void>()
     /** 相册解除关联的显式监听者；载荷只传相册 ID。 */
@@ -403,6 +410,14 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         mediaSecret,
         logger,
         onAlbumUnlinked: notifyAlbumUnlinked,
+    })
+    // 只读查询 worker：与主线程共用 executeQueryTask，worker 不可用时自动内联兜底。
+    const queryPool = createQueryPool({
+        enabled: options.queryWorkers === true,
+        dataDir: options.dataDir,
+        mediaSecret,
+        inlineRuntime: { database, mediaSecret, reader },
+        logger,
     })
     /** 总数缓存：同一过滤条件在短时间内重复翻页时复用 COUNT 结果。 */
     const totalCache = new LruMap<string, { value: number; expiresAt: number }>({ maxEntries: 64 })
@@ -1093,7 +1108,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     autoWatchTimer.unref?.()
 
     options.events?.({ type: 'engine.ready', seq: 1, pid: process.pid })
-    // 内置路由模块：生命周期与引擎进程一致，直接注册到路由表（无模块宿主）。
+    // 内置路由模块：生命周期与内核一致，直接注册到路由表（无模块宿主）。
     registerSystemRoutes(router, {
         startedAt,
         database,
@@ -1117,6 +1132,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         unreadableLinkedAlbums: reader.unreadableAlbums,
         decodeAlbumCursor,
         escapeLike,
+        queryPool,
     })
     registerAssetRoutes(router, {
         database,
@@ -1145,15 +1161,16 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         albumRootPathOf,
         decodeCursor,
         decodeLibraryCursor,
-        LIBRARY_CURSOR_VERSION,
         parseTagIds,
         escapeLike,
+        queryPool,
     })
     registerGroupRoutes(router, {
         database,
         options,
         libraryEvents,
         toGroupSummary: (row) => toGroupSummary(row, mediaSecret),
+        queryPool,
     })
     registerExportRoutes(router, {
         database,
@@ -1169,6 +1186,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     })
     registerTagRoutes(router, {
         database,
+        queryPool,
     })
     registerSettingsRoutes(router, {
         options,
@@ -1255,6 +1273,8 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 )
                 return
             }
+            // 先停掉只读查询 worker，避免数据目录切换/迁移时旧 worker 仍持有文件句柄。
+            await queryPool.close()
             closeEngineDatabases()
         },
     }
@@ -1325,6 +1345,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             return
         }
         engineDatabasesClosed = true
+        void queryPool.close()
         if (autoWatchTimer !== null) {
             clearTimeout(autoWatchTimer)
             autoWatchTimer = null

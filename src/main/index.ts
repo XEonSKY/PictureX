@@ -2,7 +2,7 @@
  * 主进程入口编排。
  *
  * 只负责应用级启动顺序与模块接线：路径/凭据解析在 app-paths，
- * 窗口外壳在 window-shell，内嵌内核宿主在 bootstrap/host，菜单/托盘在 app-menu，
+ * 窗口外壳在 window-shell，同进程内核宿主在 bootstrap/host，菜单/托盘在 app-menu，
  * 安全策略在 window-security，退出清理在本文件的 performShutdown。
  */
 import { randomBytes } from 'node:crypto'
@@ -130,7 +130,7 @@ const shell: WindowShellController = createWindowShell({
     },
 })
 
-/** 主进程内嵌内核宿主：直接创建内核，不再派生独立进程与端口。 */
+/** 主进程内核宿主：同进程直接创建内核，粗粒度只读查询由 worker_threads 承担。 */
 const engineLifecycle = createKernelHost({
     mediaSecret,
     isDevMode,

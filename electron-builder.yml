@@ -44,12 +44,18 @@ asarUnpack:
     - node_modules/libheif-js/**
     - node_modules/ffmpeg-static/**
     - node_modules/ffprobe-static/**
-    # 计算/解码 worker 由 utilityProcess 启动（可选 PX_WORKER_POOL=child 仍走子进程），需要能在
-    # app.asar 之外被加载；连带共享 chunk 一起解包，worker 里 `require('./chunks/…')` 才能解析到实际文件。
+    # 只读查询 worker 运行在 unpacked 目录，运行时会加载这些外部依赖（以及延迟加载的拼音词典）。
+    - node_modules/zod/**
+    - node_modules/pinyin-pro/**
+    - node_modules/write-file-atomic/**
+    - node_modules/signal-exit/**
+    # 计算/解码/查询 worker 运行在 worker_threads 或子进程池中，需要能在 app.asar 之外被加载；
+    # 连带共享 chunk 一起解包，worker 里 `require('./chunks/…')` 才能解析到实际文件。
     - dist/out/desktop/main/hash-worker.js
     - dist/out/desktop/main/analyze-worker.js
     - dist/out/desktop/main/decode-worker.js
     - dist/out/desktop/main/encode-worker.js
+    - dist/out/desktop/main/query-worker.js
     - dist/out/desktop/main/chunks/**
 fileAssociations:
     - ext:

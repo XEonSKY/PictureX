@@ -63,7 +63,7 @@ interface SealedCredentials {
 /**
  * 读取主进程注入的凭据加密密钥。
  *
- * 密钥由 Electron `safeStorage` 保护后落盘，引擎进程只拿到解密后的 32 字节，
+ * 密钥由 Electron `safeStorage` 保护后落盘，主进程内核只拿到解密后的 32 字节，
  * 因此即使数据目录被拷贝，没有当前系统账户也无法还原 refresh token。
  *
  * @returns 32 字节密钥；未注入或长度非法时返回 null

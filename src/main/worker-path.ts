@@ -1,7 +1,7 @@
 /**
  * 解析构建输出目录中的 worker 入口文件。
  *
- * 引擎 utilityProcess 与主进程共用同一套定位规则：worker 与入口同目录；
+ * 主进程与各类 worker（worker_threads / 计算子进程）共用同一套定位规则：worker 与入口同目录；
  * 打包后优先取 asar 外的解包文件（见 electron-builder 的 asarUnpack）。
  */
 import { existsSync } from 'node:fs'

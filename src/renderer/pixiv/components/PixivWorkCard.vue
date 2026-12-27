@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { PxIcon, PxSelectMark } from '../../design-system'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import type { PixivCardItem } from './pixiv-card'
-import { warmPixivCover } from './pixiv-local-covers'
-import { observeOnce } from './use-pixiv-thumb'
 import type { AssetLayout } from '../../util/asset-layout'
 import { t } from '../../util/i18n'
 import { usePreferences } from '../../util/preferences'
@@ -118,106 +116,10 @@ const isMasonry = computed<boolean>(() => props.layout === 'masonry')
 
 /** 是否只显示封面：瀑布流或矩阵图组。 */
 const showOverlay = computed<boolean>(() => isMasonry.value || props.tileOnly === true)
-
-/** 卡片根节点：进入视口后才预热本地高清封面。 */
-const cardRef = ref<HTMLElement | null>(null)
-
-/** 当前展示的本地封面；预热完成后追加版本号强制重取。 */
-const localSrc = ref<string | null>(props.item.coverUrl)
-
-/** 本地封面重取版本号。 */
-let localVersion = 0
-
-/** 停止共享视口观察。 */
-let stopObserve: (() => void) | null = null
-
-/**
- * 预热本地封面并切换高清地址。
- *
- * 卡片先显示引擎按 1024 签名、但可能就近回退到 256 的图；这里在进入视口后
- * 补齐 1024，再追加版本参数让 <img> 重新取一次，避免长列表一次性解码所有大图。
- *
- * @returns 无
- */
-async function ensureSharpCover(): Promise<void> {
-    const albumId = props.item.localAlbumId
-    const seq = props.item.localSeq
-    if (!albumId || seq === null || !props.item.coverUrl) {
-        return
-    }
-    const generated = await warmPixivCover(albumId, seq)
-    if (!generated || !props.item.coverUrl) {
-        return
-    }
-    localVersion += 1
-    localSrc.value = `${props.item.coverUrl}&v=${String(localVersion)}`
-}
-
-/**
- * 开始观察卡片是否进入视口；不支持 IntersectionObserver 时直接预热。
- *
- * @returns 无
- */
-function observeCard(): void {
-    stopObserve?.()
-    stopObserve = null
-    const element = cardRef.value
-    if (typeof IntersectionObserver !== 'function' || !element) {
-        void ensureSharpCover()
-        return
-    }
-    // 所有卡片共用一个观察器：长列表下不再为每张卡各建一个。
-    stopObserve = observeOnce(element, () => {
-        stopObserve = null
-        void ensureSharpCover()
-    })
-}
-
-// 切换作品时重置本地封面与预热状态。
-watch(
-    () => props.item.coverUrl,
-    (next) => {
-        localSrc.value = next
-        localVersion = 0
-        if (props.compact) {
-            return
-        }
-        if (stopObserve) {
-            observeCard()
-        }
-    },
-)
-
-onMounted(() => {
-    // 小尺寸矩阵不预热高清封面：一屏上百张时逐个 IntersectionObserver 会成为主要开销。
-    if (!props.compact) {
-        observeCard()
-    }
-})
-
-watch(
-    () => props.compact,
-    (compact) => {
-        if (compact) {
-            stopObserve?.()
-            stopObserve = null
-            return
-        }
-        if (!stopObserve) {
-            observeCard()
-        }
-    },
-)
-
-onBeforeUnmount(() => {
-    stopObserve?.()
-    stopObserve = null
-})
 </script>
 
 <template>
     <article
-        ref="cardRef"
         class="work-card"
         :class="[
             `work-card--${props.layout}`,
@@ -235,7 +137,7 @@ onBeforeUnmount(() => {
     >
         <span class="work-card__cover" :class="{ 'work-card__cover--blurred': blurCover }">
             <PixivRemoteThumb
-                :local-url="localSrc"
+                :local-url="props.item.coverUrl"
                 :remote-url="props.item.remoteUrl"
                 :label="
                     props.compact

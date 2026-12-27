@@ -4,12 +4,7 @@ import type { AssetGroup, AssetSummary } from '../contracts'
 import { PxButton, PxDialog, PxEmpty, PxStatePanel } from '../design-system'
 import ViewerOverlay from './viewer/ViewerOverlay.vue'
 import AssetThumb from './asset-view/AssetThumb.vue'
-import {
-    cleanupDuplicateGroup,
-    listDuplicateGroups,
-    listSimilarGroups,
-    warmThumbnails,
-} from '../util/engine'
+import { cleanupDuplicateGroup, listDuplicateGroups, listSimilarGroups } from '../util/engine'
 import { t } from '../util/i18n'
 import { usePreferences } from '../util/preferences'
 import { describeIpcError } from '../util/ipc-error'
@@ -85,10 +80,6 @@ const batchPlan = ref<KeepBestPlan | null>(null)
 const batchRunning = ref(false)
 /** 一键保留最佳失败时的错误文案，与加载错误分开以免盖住列表。 */
 const batchError = ref<string | null>(null)
-/** 缩略图版本号：预热补齐后递增，让失败的瓦片重新取图。 */
-const thumbRevision = ref(0)
-/** 预热轮次标记，重新加载列表时作废旧轮次，避免继续补已不在列表里的图。 */
-let warmToken = 0
 /** 大图预览队列：当前分组内的全部资产。 */
 const previewItems = ref<AssetSummary[]>([])
 /** 大图预览当前下标；null 表示关闭。 */
@@ -323,53 +314,6 @@ watch(mode, () => {
 })
 
 /**
- * 读取分组内的缩略图地址。
- *
- * 预热补齐后带上版本参数，浏览器才会重新请求刚生成的缩略图。
- *
- * @param asset 资产摘要
- * @returns 缩略图地址；引擎尚未给出地址时为 null
- */
-function thumbSrc(asset: AssetSummary): string | null {
-    if (!asset.thumbUrl) {
-        return null
-    }
-    return thumbRevision.value > 0
-        ? `${asset.thumbUrl}&v=${String(thumbRevision.value)}`
-        : asset.thumbUrl
-}
-
-/**
- * 补齐分组内缺失的缩略图。
- *
- * 重复与相似页不走资产网格的视口预热，未就绪的缩略图会一直显示空占位；
- * 这里按批请求预热，每完成一批就递增版本号，让对应瓦片重新取图。
- *
- * @returns 无
- */
-async function warmGroupThumbs(): Promise<void> {
-    const token = ++warmToken
-    const seqs = [...new Set(groups.value.flatMap((group) => group.map((asset) => asset.seq)))]
-    // 分组可能很多，单次进页面先补前 240 张；其余等下次切换或重新加载时继续。
-    const limit = Math.min(seqs.length, 240)
-    let generated = 0
-    for (let offset = 0; offset < limit; offset += 40) {
-        if (token !== warmToken) {
-            return
-        }
-        try {
-            const result = await warmThumbnails(props.albumId, 256, seqs.slice(offset, offset + 40))
-            generated += result.queued
-        } catch {
-            return
-        }
-        if (generated > 0) {
-            thumbRevision.value += 1
-        }
-    }
-}
-
-/**
  * 按当前分组方式加载列表。
  *
  * @returns 无
@@ -377,9 +321,6 @@ async function warmGroupThumbs(): Promise<void> {
 async function load(): Promise<void> {
     // 先占号再请求：之后每次状态写入都要确认自己仍是最新一次加载。
     const current = ++requestId
-    // 列表重建后旧缩略图地址失效，回到不带版本的地址，避免沿用上一轮的补图结果。
-    warmToken += 1
-    thumbRevision.value = 0
     loading.value = true
     error.value = null
     notice.value = null
@@ -406,7 +347,6 @@ async function load(): Promise<void> {
             }
         }
         keepSeqs.value = nextKeep
-        void warmGroupThumbs()
     } catch (caught) {
         // 过期请求的错误同样丢弃，避免旧失败盖住新列表。
         if (current !== requestId) {
@@ -561,7 +501,7 @@ watch(
                             :aria-label="t('groups.openLarge')"
                             @click="openPreview(group, asset)"
                         >
-                            <AssetThumb :src="thumbSrc(asset)" :animate="false" contain />
+                            <AssetThumb :src="asset.thumbUrl" :animate="false" contain />
                         </button>
                         <PxButton
                             class="group-item__keep"

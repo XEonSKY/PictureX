@@ -683,7 +683,6 @@ onBeforeUnmount(() => {
                     @selection-change="onSelectionChange"
                     @context-menu="openAssetMenu"
                     @load-more="loadMore"
-                    @thumbs-warmed="thumbRevision += 1"
                 />
             </div>
         </template>

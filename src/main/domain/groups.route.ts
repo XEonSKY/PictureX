@@ -6,10 +6,10 @@ import {
 } from '../../renderer/contracts'
 import { type AppDatabase } from '../data/database'
 import { deleteAssets } from '../data/media/trash'
-import { findDuplicateGroups, findSimilarGroups } from './groups'
 import { getSettingsStore } from '../data/settings'
 import { type Router } from '../../renderer/contracts'
 import type { GroupSummaryRow } from '../media-resolve'
+import type { QueryPool } from '../query/query-pool'
 
 /**
  * 重复与相似分组查询、清理路由。
@@ -19,6 +19,8 @@ import type { GroupSummaryRow } from '../media-resolve'
 export interface GroupRouteDeps {
     database: AppDatabase
     options: { dataDir: string }
+    /** 同进程只读查询 worker 池 */
+    queryPool: QueryPool
     /** 删除事件广播：重复组清理走完整删除路径后需通知渲染层与索引。 */
     libraryEvents: {
         assetDeleted: (albumId: number, seq: number) => void
@@ -50,10 +52,10 @@ export interface GroupRouteDeps {
  * @returns 无
  */
 export function registerGroupRoutes(router: Router, deps: GroupRouteDeps): void {
-    const { database, options, toGroupSummary, libraryEvents } = deps
+    const { database, options, toGroupSummary, libraryEvents, queryPool } = deps
 
     router.on(listDuplicateGroupsRoute, async (ctx) => {
-        const result = await findDuplicateGroups(database, ctx.params.albumId)
+        const result = await queryPool.run('duplicateGroups', { albumId: ctx.params.albumId })
         return {
             items: result.groups.map((group) => group.map(toGroupSummary)),
             total: result.total,
@@ -66,7 +68,10 @@ export function registerGroupRoutes(router: Router, deps: GroupRouteDeps): void 
         const similarThreshold = getSettingsStore(options.dataDir).get('browsing.similarThreshold')
         const maxDistance =
             ctx.query.maxDistance ?? Math.round(((100 - similarThreshold) / 100) * 64)
-        const result = await findSimilarGroups(database, ctx.params.albumId, maxDistance)
+        const result = await queryPool.run('similarGroups', {
+            albumId: ctx.params.albumId,
+            maxDistance,
+        })
         return {
             items: result.groups.map((group) => group.map(toGroupSummary)),
             total: result.total,

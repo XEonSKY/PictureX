@@ -23,32 +23,6 @@ import {
 import { createRequest, requestData } from './core'
 
 /**
- * 让可见瓦片按需请求目标档位（已移除后台预热任务）。
- *
- * 不发起 IPC、不批量解码；图片协议在瓦片真正加载时生成并缓存缩略图。
- *
- * @param albumId 相册 ID
- * @param size 目标档位
- * @param seqs 目标资产序号
- * @param signal 可选取消信号
- * @returns 需要按需加载的序号
- */
-export async function warmThumbnails(
-    albumId: number,
-    size: 64 | 256 | 1024 | 2048 | 4096 = 256,
-    seqs?: number[],
-    signal?: AbortSignal,
-): Promise<{ queued: number; failed: number; generatedSeqs: number[] }> {
-    void albumId
-    void size
-    void seqs
-    void signal
-    // 预热已移除：图片协议会在瓦片真正加载时按需生成并缓存。
-    // 这里必须报告“没有生成任何新产物”，否则调用方会误以为写了新缩略图并推进 URL 版本号。
-    return { queued: 0, failed: 0, generatedSeqs: [] }
-}
-
-/**
  * 读取系统信息。
  *
  * @returns 系统信息

@@ -20,6 +20,8 @@ class IncompatibleSchemaError extends Error {
 export interface OpenDatabaseOptions {
     /** 忙等待毫秒，默认 5000 */
     busyTimeoutMs?: number
+    /** 是否只读打开（查询 worker 等只读消费者使用；不执行建表与孤儿日志清理） */
+    readOnly?: boolean
 }
 
 /** 应用数据库连接。 */
@@ -145,7 +147,9 @@ function isCorruptDatabaseError(error: unknown): boolean {
  */
 export function openAppDatabase(path: string, options: OpenDatabaseOptions = {}): AppDatabase {
     mkdirSync(dirname(path), { recursive: true })
-    discardOrphanJournals(path)
+    if (options.readOnly !== true) {
+        discardOrphanJournals(path)
+    }
     try {
         return createDatabaseConnection(path, options)
     } catch (error) {
@@ -171,9 +175,12 @@ export function openAppDatabase(path: string, options: OpenDatabaseOptions = {})
 function createDatabaseConnection(path: string, options: OpenDatabaseOptions): AppDatabase {
     const database = openSqliteDatabase(path, {
         busyTimeoutMs: options.busyTimeoutMs,
+        readOnly: options.readOnly,
     })
     try {
-        ensureSchema(database.handle)
+        if (options.readOnly !== true) {
+            ensureSchema(database.handle)
+        }
     } catch (error) {
         database.close()
         throw error

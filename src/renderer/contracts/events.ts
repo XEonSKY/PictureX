@@ -11,7 +11,7 @@ interface EventBase {
 /** 引擎就绪事件。 */
 interface EngineReadyEvent extends EventBase {
     readonly type: 'engine.ready'
-    /** 引擎进程 ID */
+    /** 内核宿主进程 ID */
     readonly pid: number
 }
 

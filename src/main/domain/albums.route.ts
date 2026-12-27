@@ -37,7 +37,6 @@ import {
     findAlbumRecordByPath,
     getAlbumRecord,
     insertAlbumRecord,
-    listAlbumRecords,
     renameAlbumRecord,
     updateAlbumPath,
 } from '../data/album/registry'
@@ -48,14 +47,14 @@ import {
     renameAlbumData,
 } from '../data/album/manifest'
 import { writeAlbumMeta } from '../data/album/album-meta'
-import { isLooseAlbum, linkLooseFile, looseRootPath, unbindLooseAssets } from '../data/album/loose'
+import { isLooseAlbum, linkLooseFile, unbindLooseAssets } from '../data/album/loose'
 import { deleteAlbumDataAsync, type AppDatabase } from '../data/database'
 import { deleteAlbumTag, renameAlbumTag } from '../data/tags/asset-tags'
-import { queryTags } from '../data/tags/query'
 import { type Router } from '../../renderer/contracts'
 import { readAlbumInfoStats } from './album-info'
 import { withAlbumRecordWriteLock } from '../data/locks'
 import { invalidateMediaUrlCache } from '../asset-rows'
+import type { QueryPool } from '../query/query-pool'
 
 /** 相册列表排序键。 */
 type AlbumSortKey = 'updated' | 'name' | 'created' | 'assets'
@@ -63,6 +62,8 @@ type AlbumSortKey = 'updated' | 'name' | 'created' | 'assets'
 /** 相册路由依赖。 */
 export interface AlbumRouteDeps {
     database: AppDatabase
+    /** 同进程只读查询 worker 池 */
+    queryPool: QueryPool
     taskCenter: TaskCenter
     launchAnalysis: (task: TaskSummary) => void
     mediaSecret: string
@@ -113,6 +114,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
         backfillLooseThumbs,
         unreadableLinkedAlbums,
         decodeAlbumCursor,
+        queryPool,
     } = deps
 
     /**
@@ -200,65 +202,8 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             throw new AppError('BAD_REQUEST', '游标格式非法')
         }
         const search = (ctx.query.search ?? '').trim().toLowerCase()
-        const pinnedLoose =
-            search.length === 0 ? findAlbumRecordByPath(database, looseRootPath) : undefined
-        // 先按名称过滤登记再计算摘要：搜索时只重算命中的相册，不为其它的相册白跑聚合查询。
-        let summaries = listAlbumRecords(database)
-            .filter((record) => record.album_id !== pinnedLoose?.album_id)
-            .filter((record) => search.length === 0 || record.name.toLowerCase().includes(search))
-            .map((record) => readAlbumSummary(record.album_id))
-        const sortValueOf = (summary: AlbumSummaryView): number | string => {
-            if (sort === 'name') {
-                return summary.name.toLowerCase()
-            }
-            if (sort === 'assets') {
-                return summary.assetCount
-            }
-            if (sort === 'created') {
-                return summary.id
-            }
-            return summary.updatedAt
-        }
-        summaries.sort((left, right) => {
-            const leftValue = sortValueOf(left)
-            const rightValue = sortValueOf(right)
-            const compared =
-                typeof leftValue === 'string' || typeof rightValue === 'string'
-                    ? String(leftValue).localeCompare(String(rightValue))
-                    : leftValue - rightValue
-            if (compared !== 0) {
-                return ascending ? compared : -compared
-            }
-            return ascending ? left.id - right.id : right.id - left.id
-        })
-        const total = summaries.length + (pinnedLoose ? 1 : 0)
-        if (cursor) {
-            summaries = summaries.filter((summary) => {
-                const value = sortValueOf(summary)
-                const compared =
-                    typeof value === 'string' || typeof cursor.value === 'string'
-                        ? String(value).localeCompare(String(cursor.value))
-                        : value - Number(cursor.value)
-                return ascending
-                    ? compared > 0 || (compared === 0 && summary.id > cursor.id)
-                    : compared < 0 || (compared === 0 && summary.id < cursor.id)
-            })
-        }
-        const page = summaries.slice(0, limit)
-        const last = page[page.length - 1]
-        const items = page
-        if (!cursor && pinnedLoose) {
-            const loose = readAlbumSummary(pinnedLoose.album_id)
-            items.unshift(loose)
-        }
-        return {
-            items,
-            total,
-            nextCursor:
-                summaries.length > limit && last
-                    ? `${encodeURIComponent(String(sortValueOf(last)))}:${String(last.id)}`
-                    : null,
-        }
+        // 相册摘要聚合与排序属于粗粒度只读查询：交给同进程查询 worker。
+        return queryPool.run('listAlbums', { limit, sort, ascending, cursor, search })
     })
 
     router.on(probeAlbumFolderRoute, (ctx) => {
@@ -585,7 +530,10 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
 
     router.on(
         listAlbumTagsRoute,
-        async (ctx) => await queryTags(database, { ...ctx.query, albumId: ctx.params.albumId }),
+        async (ctx) =>
+            await queryPool.run('queryTags', {
+                query: { ...ctx.query, albumId: ctx.params.albumId },
+            }),
     )
 
     router.on(updateAlbumTagRoute, (ctx) => {

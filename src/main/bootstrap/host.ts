@@ -1,9 +1,9 @@
 /**
- * 主进程内嵌业务内核宿主。
+ * 主进程业务内核宿主（同进程）。
  *
- * 不再派生 utilityProcess，也不再建立 MessagePort 握手：
- * 主进程直接创建内核实例，通过类型化 IPC 通道处理渲染层请求，
- * 并把领域事件广播到所有窗口。
+ * 内核直接运行在主进程内：避免独立引擎进程带来的跨进程序列化、生命周期与事件延迟
+ * （用户反馈的“头手分离”）。会阻塞事件循环的粗粒度只读查询由同进程 QueryPool
+ * 交给 worker_threads；宿主只负责 IPC 转发、取消与事件广播。
  */
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import type { KernelRequest, KernelResponse } from '../../renderer/contracts'
@@ -45,7 +45,7 @@ export interface KernelHostController {
 }
 
 /**
- * 创建主进程内嵌内核宿主。
+ * 创建主进程业务内核宿主。
  *
  * @param options 宿主依赖
  * @returns 控制器
@@ -131,6 +131,8 @@ export function createKernelHost(options: KernelHostOptions): KernelHostControll
                     appVersion: app.getVersion(),
                     // 打包版跳过响应 Zod 校验，不依赖运行时 NODE_ENV。
                     contractCheck: !app.isPackaged || process.env['PX_CONTRACT_CHECK'] === '1',
+                    // 同进程 worker_threads 只读查询层：热路径仍在主线程，重查询不阻塞窗口/托盘。
+                    queryWorkers: true,
                     logger: {
                         debug: (message, meta) => mainLogger.debug(message, meta, 'kernel'),
                         info: (message, meta) => mainLogger.info(message, meta, 'kernel'),
@@ -266,7 +268,7 @@ export function createKernelHost(options: KernelHostOptions): KernelHostControll
 }
 
 /**
- * 注册内嵌内核 IPC。
+ * 注册主进程内核 IPC。
  *
  * 校验发送方后直接调用内核；取消请求只影响对应 requestId。
  *

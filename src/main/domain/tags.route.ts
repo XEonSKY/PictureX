@@ -13,8 +13,8 @@ import { importTagsFromFile, writeTagExport } from '../data/tags/export'
 import { createOrGetTag, deleteTag, parseTagId, mergeTags, renameTag } from '../data/tags'
 import { listAlbumRecords, looseAlbumPath } from '../data/album/registry'
 import { openAlbumStore } from '../data/album/album-store'
-import { queryTags } from '../data/tags/query'
 import { type Router } from '../../renderer/contracts'
+import type { QueryPool } from '../query/query-pool'
 
 /**
  * 全局标签增删改查、合并与导入导出路由。
@@ -23,6 +23,8 @@ import { type Router } from '../../renderer/contracts'
  */
 export interface TagRouteDeps {
     database: AppDatabase
+    /** 同进程只读查询 worker 池 */
+    queryPool: QueryPool
 }
 
 /**
@@ -33,9 +35,12 @@ export interface TagRouteDeps {
  * @returns 无
  */
 export function registerTagRoutes(router: Router, deps: TagRouteDeps): void {
-    const { database } = deps
+    const { database, queryPool } = deps
 
-    router.on(listGlobalTagsRoute, async (ctx) => await queryTags(database, ctx.query))
+    router.on(
+        listGlobalTagsRoute,
+        async (ctx) => await queryPool.run('queryTags', { query: { ...ctx.query } }),
+    )
 
     router.on(createGlobalTagRoute, (ctx) => {
         const albums = listAlbumRecords(database)

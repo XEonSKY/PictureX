@@ -91,7 +91,6 @@ const emit = defineEmits<{
     'selection-change': [ids: string[]]
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
-    'thumbs-warmed': []
     seek: [index: number]
 }>()
 
@@ -121,7 +120,6 @@ const {
     onScroll,
     scrolling,
     beyondLoaded,
-    resizing,
     visibleTiles,
     loadedTiles,
     tierWidth,
@@ -165,20 +163,13 @@ function headerLabel(column: AssetListColumn): string {
 const { strictThumbnails } = usePreferences()
 const devicePixelRatio = useDevicePixelRatio()
 
-const { srcFor, upgradeTick } = useThumbLod({
+const { srcFor } = useThumbLod({
     layout: () => props.layout,
-    albumId: () => props.albumId,
     tileWidth: () => (tierWidth.value > 0 ? tierWidth.value : displayWidth.value),
     forceTiny: () => props.layout === 'grid' && zoom.value <= 0.5 && !strictThumbnails.value,
     strict: () => strictThumbnails.value,
     revision: () => props.thumbRevision,
-    visible: () => visibleTiles.value,
-    scrollTop,
-    viewportHeight,
-    scrolling,
-    resizing,
     devicePixelRatio,
-    onWarmed: () => emit('thumbs-warmed'),
 })
 
 /** 缩略图签名过期后的原地重签。 */
@@ -542,7 +533,6 @@ onBeforeUnmount(() => {
                         tile.item.filename,
                         props.thumbRevision,
                         resignTick,
-                        upgradeTick,
                         tierWidth,
                         devicePixelRatio,
                         props.trash,

@@ -550,11 +550,75 @@ function checkAgentDocs(): void {
     scanScattered(repoRoot)
 }
 
+/**
+ * 性能分层防回归约束：
+ *
+ * 这些规则对应已经出现过的真实退化——缩略图假预热导致整屏重载、列表/搜索路由整册读入内存
+ * 并逐文件查标签、只读查询未走 worker_threads、worker 入口混入 Electron API 等。
+ * 允许通过重构替代实现，但必须同步更新这里的断言与对应回归测试，避免悄悄退回旧路径。
+ */
+function checkPerformanceInvariants(): void {
+    // 1. 只读查询层必须保持纯 Node：worker 线程不能引入 Electron API。
+    for (const file of collectFiles(join(repoRoot, 'src', 'main', 'query'), new Set(['.ts']))) {
+        const rel = relativePosix(file)
+        if (/from ['"]electron['"]/.test(readText(rel))) {
+            problems.push(`${rel}：查询 worker 层不得导入 electron（必须在 worker_threads 中运行）`)
+        }
+    }
+
+    // 2. 粗粒度只读查询必须经由 QueryPool 下放，且列表/搜索实现不得回退到整册内存扫描。
+    const routedQueries: readonly [string, string][] = [
+        ['src/main/domain/assets.route.ts', "queryPool.run('listLibraryAssets'"],
+        ['src/main/domain/albums.route.ts', "queryPool.run('listAlbums'"],
+        ['src/main/domain/groups.route.ts', "queryPool.run('duplicateGroups'"],
+        ['src/main/domain/tags.route.ts', "queryPool.run('queryTags'"],
+    ]
+    for (const [file, expected] of routedQueries) {
+        if (!readText(file).includes(expected)) {
+            problems.push(`${file}：粗粒度只读查询必须经 queryPool 执行（缺少 ${expected}）`)
+        }
+    }
+    const memoryScanFiles = ['src/main/domain/assets.route.ts', 'src/main/domain/library-query.ts']
+    for (const file of memoryScanFiles) {
+        const content = readText(file)
+        if (content.includes('.listFiles(') || content.includes('.listFileTagIds(')) {
+            problems.push(`${file}：列表/搜索/图库查询不得整册读入内存或逐文件查标签`)
+        }
+    }
+
+    // 3. 缩略图后台预热已彻底移除：图片协议按需生成，前端不得再保留假预热或升级换 URL 的旧路径。
+    for (const file of collectFiles(join(repoRoot, 'src', 'renderer'), new Set(['.ts', '.vue']))) {
+        const rel = relativePosix(file)
+        if (readText(rel).includes('warmThumbnails') || readText(rel).includes('onWarmed')) {
+            problems.push(`${rel}：缩略图预热机制已移除，不得恢复 warmThumbnails/onWarmed 旧路径`)
+        }
+    }
+    const thumbLod = readText('src/renderer/util/asset-grid/use-thumb-lod.ts')
+    if (!thumbLod.includes('pickThumbUrl') || thumbLod.includes('upgrades')) {
+        problems.push('use-thumb-lod.ts：不得恢复按预热结果换 URL 的升级逻辑')
+    }
+    if (readText('src/main/protocols/media.ts').includes('max-age=86400, immutable')) {
+        problems.push('src/main/protocols/media.ts：缩略图内容会变化，不得使用长期 immutable 缓存')
+    }
+
+    // 4. 查询 worker 必须进入构建与打包解包清单，否则生产环境只会静默走内联。
+    if (!readText('electron.vite.config.ts').includes("'query-worker':")) {
+        problems.push('electron.vite.config.ts：缺少 query-worker 构建入口')
+    }
+    if (!readText('electron-builder.yml').includes('dist/out/desktop/main/query-worker.js')) {
+        problems.push('electron-builder.yml：缺少 query-worker.js 的 asarUnpack 条目')
+    }
+    if (!readText('src/main/bootstrap/host.ts').includes('queryWorkers: true')) {
+        problems.push('src/main/bootstrap/host.ts：Electron 宿主必须启用同进程查询 worker')
+    }
+}
+
 checkTsconfigs()
 checkManifest()
 checkSourceBoundaries()
 checkAssetsAndTokens()
 checkReleaseAndGitHygiene()
+checkPerformanceInvariants()
 checkAgentDocs()
 
 if (problems.length > 0) {

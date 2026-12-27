@@ -102,7 +102,7 @@ function archiveUnreadableCredentialKey(path: string): void {
  * 读取或创建 Pixiv 凭据加密密钥。
  *
  * 密钥本身由 Electron `safeStorage` 用当前系统账户保护后落盘，
- * 引擎进程只通过环境变量拿到解密后的 32 字节，用于 AES-256-GCM 加密 `pixiv.json`。
+ * 内核只通过环境变量拿到解密后的 32 字节，用于 AES-256-GCM 加密 `pixiv.json`。
  * 系统不支持安全存储时返回 null，此时引擎会退回明文并保持 0600 权限。
  *
  * 密钥来自其它设备或其它系统账户时无法解密：此时归档旧密钥并重新生成，

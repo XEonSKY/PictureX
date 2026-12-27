@@ -3,8 +3,6 @@
  */
 import { ref, watch, type Ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
-import { warmThumbnails } from '../engine'
-import { viewerMediaTier } from '../visuals'
 import { naturalWidthOf } from './media-size'
 
 /** 显示组合式依赖。 */
@@ -133,23 +131,6 @@ export function useViewerDisplay(options: ViewerDisplayOptions) {
             const asset = options.current()
             void showImage(asset?.previewUrl ?? asset?.originalUrl ?? asset?.thumbUrl ?? null)
             prefetchNeighbors()
-        },
-        { immediate: true },
-    )
-
-    watch(
-        () => options.current(),
-        (asset) => {
-            if (!asset || asset.kind !== 'image') {
-                return
-            }
-            // 只在展示地址落到缩略图档时才预热该档：有签名原图/预览地址时
-            // 解码直接来自它们，再预热大档只会白白占内存（与实际取图去重）。
-            if (asset.previewUrl || asset.originalUrl) {
-                return
-            }
-            const tier = viewerMediaTier(options.devicePixelRatio.value > 1.5 ? 4096 : 2048)
-            void warmThumbnails(asset.albumId, tier, [asset.seq]).catch(() => undefined)
         },
         { immediate: true },
     )

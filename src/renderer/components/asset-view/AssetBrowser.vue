@@ -48,7 +48,6 @@ const emit = defineEmits<{
     'selection-change': [ids: string[]]
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
-    'thumbs-warmed': []
     /** 请求直接跳到完整列表的某个下标 */
     seek: [index: number]
 }>()
@@ -79,7 +78,6 @@ const innerProps = computed(() => ({
         @selection-change="emit('selection-change', $event)"
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
-        @thumbs-warmed="emit('thumbs-warmed')"
         @seek="emit('seek', $event)"
     />
 </template>

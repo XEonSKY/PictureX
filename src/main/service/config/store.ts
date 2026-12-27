@@ -72,7 +72,7 @@ export function readConfigFile(filePath: string): ConfigFileContent {
  * 只写入数据目录指针，保留磁盘上的其余字段。
  *
  * 主进程切换数据目录时走这里：它只关心指针，不应该用自己那份（可能过期的）
- * 设置快照覆盖引擎进程刚保存的配置。
+ * 设置快照覆盖内核刚保存的配置。
  *
  * @param filePath `config.json` 绝对路径
  * @param dataDir 数据目录绝对路径；null 表示回到默认目录

@@ -4,7 +4,7 @@
  * 主进程不再直接 `readFile` + 原生解码（大文件读入与原生段错可能崩主进程）：解码交给一个常驻子进程，
  * 池只负责派工、把结果回传、崩溃后自动重起、并把同文件的并发请求合并成一次解码。
  *
- * 用 `utilityProcess.fork`（Electron 主进程的 Chromium 工具进程），与引擎内的计算池相互独立。
+ * 用 `utilityProcess.fork`（Electron 主进程的 Chromium 工具进程），与内核的计算/查询 worker 池相互独立。
  * 子进程入口 `decode-worker.js` 需随包解出 asar（见 electron-builder 的 asarUnpack）。
  */
 import { utilityProcess, type UtilityProcess } from 'electron'

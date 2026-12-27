@@ -46,7 +46,6 @@ const emit = defineEmits<{
     /** 请求加载更多。 */
     'load-more': []
     /** 视口预热生成了新缩略图。 */
-    'thumbs-warmed': []
     /** 请求直接跳到完整列表的某个下标。 */
     seek: [index: number]
 }>()
@@ -70,7 +69,6 @@ const emit = defineEmits<{
         @selection-change="emit('selection-change', $event)"
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
-        @thumbs-warmed="emit('thumbs-warmed')"
         @seek="emit('seek', $event)"
     />
     <div v-else class="px-empty-fill">

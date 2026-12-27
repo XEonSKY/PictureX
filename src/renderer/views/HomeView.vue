@@ -362,7 +362,6 @@ function onAlbumMoreSelect(key: string): void {
                         @context-menu="openAssetMenu"
                         @load-more="tab === 'favorites' ? loadMoreFavorites() : loadMoreAssets()"
                         @seek="onGridSeek"
-                        @thumbs-warmed="thumbRevision += 1"
                     />
                     <!-- 拖放高亮覆盖层：不拦截指针，投放仍由 asset-page 处理。 -->
                     <div
@@ -405,7 +404,6 @@ function onAlbumMoreSelect(key: string): void {
                     @selection-change="onGridSelection"
                     @context-menu="openAssetMenu"
                     @load-more="loadMoreTrash"
-                    @thumbs-warmed="thumbRevision += 1"
                 />
                 <AlbumSettingsStack
                     v-else

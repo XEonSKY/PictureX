@@ -45,7 +45,6 @@ const emit = defineEmits<{
     /** 请求加载更多。 */
     'load-more': []
     /** 视口预热生成了新缩略图。 */
-    'thumbs-warmed': []
 }>()
 
 /** 待彻底删除的单条资产；为 null 时不显示确认框。 */
@@ -138,7 +137,6 @@ async function confirmPurge(): Promise<void> {
         @selection-change="emit('selection-change', $event)"
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
-        @thumbs-warmed="emit('thumbs-warmed')"
     />
     <div v-else class="px-empty-fill">
         <PxEmpty :description="t('trash.empty')" :hint="t('trash.emptyHint')" />

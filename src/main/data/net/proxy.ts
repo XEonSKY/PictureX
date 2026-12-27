@@ -70,7 +70,7 @@ export function resolveProxy(module: NetworkModule): string | null {
     if (current.proxyMode === 'global') {
         return buildProxyUrl(current) || null
     }
-    // 引擎进程无法直接读取系统代理，沿用环境变量作为系统代理的等价来源。
+    // 内核位于主进程内，同样无法直接读取系统代理设置，沿用环境变量作为等价来源。
     const env =
         process.env['HTTPS_PROXY'] ??
         process.env['https_proxy'] ??

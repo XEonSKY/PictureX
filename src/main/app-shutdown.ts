@@ -11,7 +11,7 @@ import { stopAutoUpdates } from './updates'
 export interface AppShutdownHost {
     /** 释放独立查看器（撤销文件关联、移除 IPC 并关闭窗口）。 */
     readonly releaseViewer: () => void
-    /** 关闭引擎进程。 */
+    /** 关闭同进程内核。 */
     readonly shutdownEngine: () => Promise<void>
     /** 退出清理完成（允许真正退出）。 */
     readonly onFinished: () => void

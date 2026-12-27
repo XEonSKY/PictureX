@@ -35,6 +35,8 @@ export interface OpenSqliteOptions {
     busyTimeoutMs?: number
     /** 是否启用外键约束，默认 true */
     foreignKeys?: boolean
+    /** 是否以只读模式打开；只读连接不会执行写 PRAGMA 与建表语句 */
+    readOnly?: boolean
 }
 
 /**
@@ -48,15 +50,20 @@ export interface OpenSqliteOptions {
  */
 export function openSqliteDatabase(path: string, options: OpenSqliteOptions = {}): SqliteDatabase {
     mkdirSync(dirname(path), { recursive: true })
-    const db = new DatabaseSync(path)
+    const db =
+        options.readOnly === true
+            ? new DatabaseSync(path, { readOnly: true })
+            : new DatabaseSync(path)
     try {
         db.exec(`PRAGMA busy_timeout = ${String(options.busyTimeoutMs ?? 5000)}`)
-        db.exec('PRAGMA journal_mode = DELETE')
-        db.exec('PRAGMA synchronous = NORMAL')
+        if (options.readOnly !== true) {
+            db.exec('PRAGMA journal_mode = DELETE')
+            db.exec('PRAGMA synchronous = NORMAL')
+        }
         if (options.foreignKeys !== false) {
             db.exec('PRAGMA foreign_keys = ON')
         }
-        if (options.schema !== undefined) {
+        if (options.schema !== undefined && options.readOnly !== true) {
             db.exec(options.schema)
         }
     } catch (error) {
