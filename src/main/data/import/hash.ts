@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
 
 /**
  * 流式计算文件 SHA-256。
@@ -33,38 +34,28 @@ export function hashFile(path: string, signal?: AbortSignal): Promise<string> {
     })
 }
 
-/** 可选的哈希计算 worker 执行器：配置后大文件哈希离开主线程。 */
-let hashTaskRunner: ((path: string, signal?: AbortSignal) => Promise<string>) | null = null
-
 /**
- * 注入哈希计算池执行器。
+ * 把源文件流式复制到目标临时文件，并在同一遍读取中计算 SHA-256。
  *
- * @param runner 执行器；传 null 回退本地流式哈希
- * @returns 无
- */
-export function configureHashTaskRunner(
-    runner: ((path: string, signal?: AbortSignal) => Promise<string>) | null,
-): void {
-    hashTaskRunner = runner
-}
-
-/**
- * 优先在计算 worker 计算文件 SHA-256，不可用或异常时回退本地流式哈希。
+ * 目标文件由调用方负责在失败后清理；取消时流会中断并拒绝。
  *
- * @param path 文件路径
+ * @param sourcePath 源文件路径
+ * @param destinationPath 目标临时文件路径
  * @param signal 取消信号
  * @returns 十六进制摘要
+ * @throws {Error} 读取、写入失败或取消时抛出
  */
-export async function hashFilePreferred(path: string, signal?: AbortSignal): Promise<string> {
-    if (!hashTaskRunner) {
-        return hashFile(path, signal)
+export async function copyFileAndHash(
+    sourcePath: string,
+    destinationPath: string,
+    signal?: AbortSignal,
+): Promise<string> {
+    if (signal?.aborted) {
+        throw new Error('哈希计算已取消')
     }
-    try {
-        return await hashTaskRunner(path, signal)
-    } catch (error) {
-        if (signal?.aborted === true) {
-            throw error
-        }
-        return hashFile(path, signal)
-    }
+    const hash = createHash('sha256')
+    const source = createReadStream(sourcePath)
+    source.on('data', (chunk) => hash.update(chunk))
+    await pipeline(source, createWriteStream(destinationPath), { signal })
+    return hash.digest('hex')
 }

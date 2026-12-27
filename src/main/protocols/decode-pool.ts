@@ -62,8 +62,18 @@ class DecodeSlot {
         this.onDead = onDead
         this.worker = utilityProcess.fork(path, [], {
             serviceName: 'picturex-decode-worker',
-            stdio: 'ignore',
+            stdio: 'pipe',
             env: { ...process.env },
+        })
+        this.worker.stdout?.on('data', (chunk: Buffer) => {
+            mainLogger.warn('[heic] decode worker stdout', {
+                output: chunk.toString().slice(-2000),
+            })
+        })
+        this.worker.stderr?.on('data', (chunk: Buffer) => {
+            mainLogger.warn('[heic] decode worker stderr', {
+                output: chunk.toString().slice(-2000),
+            })
         })
         this.worker.on('message', (message: DecodeResponse) => {
             this.handleResponse(message)
@@ -92,6 +102,7 @@ class DecodeSlot {
             this.currentTimer = null
         }
         // 先摘除在途登记，保证 current 指向的这一条不会因异常而卡住。
+        const path = this.requestPath(message.id)
         this.handlers.delete(message.id)
         this.pathById.delete(message.id)
         if (message.ok && message.result !== undefined) {
@@ -99,7 +110,7 @@ class DecodeSlot {
         } else {
             if (!message.ok) {
                 mainLogger.warn('[heic] preview decode failed', {
-                    path: this.requestPath(message.id),
+                    path,
                     error: message.error ?? 'unknown',
                 })
             }

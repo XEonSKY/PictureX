@@ -12,6 +12,7 @@ import { detectMedia, previewImport } from '../data/import'
 import { listDirectory, statPath } from '../data/fs'
 import { type TaskCenter } from '../data/jobs'
 import { type Router } from '../../renderer/contracts'
+import { getAlbumRecord } from '../data/album/registry'
 
 /**
  * 目录浏览、导入预览与导入任务路由。
@@ -23,7 +24,7 @@ export interface ImportRouteDeps {
     taskCenter: TaskCenter
     launchImport: (
         taskId: string,
-        albumId: string,
+        albumId: number,
         sourceRoot: string,
         sources?: readonly string[],
         importOptions?: {
@@ -77,13 +78,11 @@ export function registerImportRoutes(router: Router, deps: ImportRouteDeps): voi
     router.on(statPathRoute, async (ctx) => statPath(ctx.body.path))
 
     router.on(previewImportRoute, async (ctx) => {
-        const album = database
-            .prepare('SELECT id, kind FROM albums WHERE id = ?')
-            .get(ctx.body.albumId) as { id: string; kind: string } | undefined
+        const album = getAlbumRecord(database, ctx.body.albumId)
         if (!album) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }
-        if (album.kind === 'linked') {
+        if (album.type === 'link') {
             throw new AppError('CONFLICT', '关联文件夹不支持导入，文件不会被写入源目录')
         }
         assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [])
@@ -97,16 +96,14 @@ export function registerImportRoutes(router: Router, deps: ImportRouteDeps): voi
     })
 
     router.on(startImportRoute, (ctx) => {
-        const row = database
-            .prepare('SELECT root_path, kind FROM albums WHERE id = ?')
-            .get(ctx.body.albumId) as { root_path: string; kind: string } | undefined
+        const row = getAlbumRecord(database, ctx.body.albumId)
         if (!row) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }
-        if (row.kind === 'linked') {
+        if (row.type === 'link') {
             throw new AppError('CONFLICT', '关联文件夹不支持导入，文件不会被写入源目录')
         }
-        if (!row.root_path) {
+        if (!row.path) {
             throw new AppError('CONFLICT', '相册尚未绑定本地目录')
         }
         assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [])

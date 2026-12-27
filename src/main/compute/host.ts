@@ -9,6 +9,7 @@
 import { utilityProcess } from 'electron'
 import { resolveBuiltWorkerPath } from '../worker-path'
 import type { ComputePoolLike, ComputeTask } from '../data/jobs/compute-pool'
+import { mainLogger } from '../util/logger'
 
 /** 主进程可注入的最小 utilityProcess 子进程接口（便于单测）。 */
 export interface ComputeHostChild {
@@ -22,6 +23,10 @@ export interface ComputeHostChild {
     kill(): boolean
     /** 进程号；退出后为 undefined */
     readonly pid?: number | undefined
+    /** 子进程标准输出（stdio=pipe 时存在） */
+    readonly stdout?: NodeJS.ReadableStream | null
+    /** 子进程错误输出（stdio=pipe 时存在） */
+    readonly stderr?: NodeJS.ReadableStream | null
 }
 
 /** 计算宿主参数。 */
@@ -48,13 +53,7 @@ export interface ComputeHostResult {
 /** 计算任务（与引擎侧协议一致，结构化克隆传输）。 */
 interface HostTask {
     readonly kind:
-        | 'hash'
-        | 'analyze'
-        | 'encode'
-        | 'encode-buffer'
-        | 'encode-profile'
-        | 'image-metadata'
-        | 'sql-query'
+        'hash' | 'analyze' | 'encode' | 'encode-buffer' | 'encode-profile' | 'image-metadata'
     readonly payload: Record<string, unknown>
 }
 
@@ -92,8 +91,28 @@ interface HostSlot {
 function defaultSpawnWorker(path: string, serviceName: string): ComputeHostChild {
     return utilityProcess.fork(path, [], {
         serviceName,
-        stdio: 'ignore',
+        stdio: 'pipe',
         env: { ...process.env },
+    })
+}
+
+/**
+ * 把计算子进程输出转入主日志，避免 worker 内异常只留在被丢弃的 stderr。
+ *
+ * @param child 子进程
+ * @param serviceName 服务名
+ * @returns 无
+ */
+function attachWorkerOutput(child: ComputeHostChild, serviceName: string): void {
+    child.stdout?.on('data', (chunk: Buffer) => {
+        mainLogger.warn(`[compute] ${serviceName} stdout`, {
+            output: chunk.toString().slice(-2000),
+        })
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+        mainLogger.warn(`[compute] ${serviceName} stderr`, {
+            output: chunk.toString().slice(-2000),
+        })
     })
 }
 
@@ -280,6 +299,7 @@ class UtilityComputePool {
             throw new ComputeUnavailableError(`缺少计算 worker：${this.workerFile}`)
         }
         const child = this.spawner(path, `picturex-compute-${this.poolName}`)
+        attachWorkerOutput(child, `picturex-compute-${this.poolName}`)
         const slot: HostSlot = { child, job: null }
         this.slots.push(slot)
         child.on('message', (message) => {

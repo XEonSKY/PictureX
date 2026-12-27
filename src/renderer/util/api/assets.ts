@@ -50,7 +50,7 @@ export const assetPageSize = '200'
  * @returns 资产分页
  */
 export function listAssets(
-    albumId: string,
+    albumId: number,
     options: {
         cursor?: string
         trash?: boolean
@@ -130,7 +130,7 @@ export function listLibraryAssets(
  * @returns 更新后的资产摘要
  */
 export function setAssetFavorite(
-    albumId: string,
+    albumId: number,
     seq: number,
     favorite: boolean,
 ): Promise<AssetSummary> {
@@ -153,10 +153,10 @@ export function setAssetFavorite(
  * @returns 被删除的资产定位
  */
 export function removeAsset(
-    albumId: string,
+    albumId: number,
     seq: number,
-): Promise<{ albumId: string; seq: number }> {
-    return requestData<{ albumId: string; seq: number }>(
+): Promise<{ albumId: number; seq: number }> {
+    return requestData<{ albumId: number; seq: number }>(
         createRequest(deleteAssetRoute, { albumId: albumId, seq: String(seq) }),
     )
 }
@@ -168,7 +168,7 @@ export function removeAsset(
  * @param seq 资产序号
  * @returns 恢复后的资产摘要
  */
-export function restoreAsset(albumId: string, seq: number): Promise<AssetSummary> {
+export function restoreAsset(albumId: number, seq: number): Promise<AssetSummary> {
     return requestData<AssetSummary>(
         createRequest(restoreAssetRoute, { albumId: albumId, seq: String(seq) }),
     )
@@ -181,7 +181,7 @@ export function restoreAsset(albumId: string, seq: number): Promise<AssetSummary
  * @param seq 资产序号
  * @returns 资产详情
  */
-export function getAssetInfo(albumId: string, seq: number): Promise<AssetInfo> {
+export function getAssetInfo(albumId: number, seq: number): Promise<AssetInfo> {
     return requestData<AssetInfo>(
         createRequest(getAssetInfoRoute, { albumId: albumId, seq: String(seq) }),
     )
@@ -197,7 +197,7 @@ export function getAssetInfo(albumId: string, seq: number): Promise<AssetInfo> {
  * @param seq 资产序号
  * @returns 播放方式、地址与转码进度
  */
-export function getAssetVideoPlayback(albumId: string, seq: number): Promise<VideoPlayback> {
+export function getAssetVideoPlayback(albumId: number, seq: number): Promise<VideoPlayback> {
     return requestData<VideoPlayback>(
         createRequest(getAssetVideoRoute, { albumId: albumId, seq: String(seq) }),
     )
@@ -211,7 +211,7 @@ export function getAssetVideoPlayback(albumId: string, seq: number): Promise<Vid
  * @returns 是否成功取消
  */
 export function cancelAssetVideoTranscode(
-    albumId: string,
+    albumId: number,
     seq: number,
 ): Promise<VideoTranscodeCancel> {
     return requestData<VideoTranscodeCancel>(
@@ -228,7 +228,7 @@ export function cancelAssetVideoTranscode(
  * @param seq 资产序号
  * @returns 雪碧图签名地址、单帧尺寸与行列信息
  */
-export function getAssetVideoSprite(albumId: string, seq: number): Promise<VideoSprite> {
+export function getAssetVideoSprite(albumId: number, seq: number): Promise<VideoSprite> {
     return requestData<VideoSprite>(
         createRequest(getAssetSpriteRoute, { albumId: albumId, seq: String(seq) }),
     )
@@ -272,7 +272,7 @@ export interface BatchAssetsOptions {
  * @param filename 新文件名，不含路径分隔符
  * @returns 更新后的资产摘要
  */
-export function renameAsset(albumId: string, seq: number, filename: string): Promise<AssetSummary> {
+export function renameAsset(albumId: number, seq: number, filename: string): Promise<AssetSummary> {
     return requestData<AssetSummary>(
         createRequest(
             renameAssetRoute,
@@ -292,7 +292,7 @@ export function renameAsset(albumId: string, seq: number, filename: string): Pro
  * @returns 更新后的资产摘要
  */
 export async function rewriteAsset(
-    albumId: string,
+    albumId: number,
     seq: number,
     dataUrl: string,
 ): Promise<AssetSummary> {
@@ -316,9 +316,9 @@ export async function rewriteAsset(
  * @returns 目标相册中的新资产摘要
  */
 export async function copyAssetToAlbum(
-    albumId: string,
+    albumId: number,
     seq: number,
-    targetAlbumId: string,
+    targetAlbumId: number,
     dataUrl?: string,
 ): Promise<AssetSummary> {
     return requestData<AssetSummary>(
@@ -342,7 +342,7 @@ export async function copyAssetToAlbum(
  * @returns 影响数量
  */
 export function batchAssets(
-    albumId: string,
+    albumId: number,
     seqs: number[],
     action: 'delete' | 'restore' | 'favorite' | 'unfavorite' | 'tag' | 'rename',
     options: BatchAssetsOptions = {},
@@ -374,7 +374,7 @@ export function batchAssets(
  * @param albumId 相册 ID
  * @returns 分组列表
  */
-export function listDuplicateGroups(albumId: string): Promise<AssetGroupList> {
+export function listDuplicateGroups(albumId: number): Promise<AssetGroupList> {
     return requestData<AssetGroupList>(
         createRequest(listDuplicateGroupsRoute, { albumId: albumId }),
     )
@@ -386,7 +386,7 @@ export function listDuplicateGroups(albumId: string): Promise<AssetGroupList> {
  * @param albumId 相册 ID
  * @returns 分组列表
  */
-export function listSimilarGroups(albumId: string): Promise<AssetGroupList> {
+export function listSimilarGroups(albumId: number): Promise<AssetGroupList> {
     return requestData<AssetGroupList>(createRequest(listSimilarGroupsRoute, { albumId: albumId }))
 }
 
@@ -399,7 +399,7 @@ export function listSimilarGroups(albumId: string): Promise<AssetGroupList> {
  * @returns 被移除数量
  */
 export function cleanupDuplicateGroup(
-    albumId: string,
+    albumId: number,
     seqs: number[],
     keepSeq: number,
 ): Promise<{ removed: number }> {
@@ -423,7 +423,7 @@ export function cleanupDuplicateGroup(
  * @returns 导出结果
  */
 export function exportAlbumAssets(
-    albumId: string,
+    albumId: number,
     targetDir: string,
     options: { seqs?: number[]; format?: ExportFormat } = {},
 ): Promise<ExportAssetsResult> {
@@ -450,7 +450,7 @@ export function exportAlbumAssets(
  * @param seq 资产序号
  * @returns 标签列表
  */
-export function getAssetTags(albumId: string, seq: number): Promise<TagList> {
+export function getAssetTags(albumId: number, seq: number): Promise<TagList> {
     return requestData<TagList>(
         createRequest(getAssetTagsRoute, { albumId: albumId, seq: String(seq) }),
     )
@@ -464,7 +464,7 @@ export function getAssetTags(albumId: string, seq: number): Promise<TagList> {
  * @param names 标签名列表
  * @returns 更新后的标签列表
  */
-export function setAssetTags(albumId: string, seq: number, names: string[]): Promise<TagList> {
+export function setAssetTags(albumId: number, seq: number, names: string[]): Promise<TagList> {
     return requestData<TagList>(
         createRequest(
             setAssetTagsRoute,
@@ -483,7 +483,7 @@ export function setAssetTags(albumId: string, seq: number, names: string[]): Pro
  * @param seqs 可选资产序号
  * @returns 清理数量
  */
-export function purgeTrash(albumId: string, seqs?: number[]): Promise<{ removed: number }> {
+export function purgeTrash(albumId: number, seqs?: number[]): Promise<{ removed: number }> {
     return requestData<{ removed: number }>(
         createRequest(
             purgeTrashRoute,

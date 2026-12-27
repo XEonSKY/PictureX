@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { AppError, type AlbumManifest } from '../../../renderer/contracts'
-import { generateAlbumId } from '../id'
 import {
     albumIndexJsonPath,
     createAlbumIndexJson,
@@ -10,7 +9,6 @@ import {
     writeAlbumIndexJson,
 } from './index-json'
 import { nowSeconds } from '../util/time'
-import { openAlbumDatabase } from './album-db'
 
 /** 相册在用户文件夹里存放自身数据的目录名。 */
 const ALBUM_DATA_DIR_NAME = '.px'
@@ -33,7 +31,7 @@ export function albumDataDirOf(root: string): string {
 export interface AlbumPackage {
     /** 相册媒体根（用户文件夹） */
     readonly root: string
-    /** 相册数据目录：普通相册为 `.px`，关联相册为数据根 `link/<相册ID>` */
+    /** 相册数据目录：普通相册为 `.px` */
     readonly dataDir: string
     /** 清单（设置） */
     readonly manifest: AlbumManifest
@@ -45,36 +43,22 @@ export interface AlbumPackage {
 export interface CreateAlbumOptions {
     /** 显示名称 */
     name: string
-    /** 指定相册 ID，缺省随机生成 */
-    id?: string
+    /** 已登记的本地相册 ID（`app.db.albums.album_id`） */
+    albumId: number
     /** 当前时间，便于测试 */
     now?: number
 }
 
 /**
- * 清单文件路径。
+ * 打开相册数据目录，校验清单并返回相册包信息。
  *
- * @param dataDir 相册数据目录
- * @returns `album.json` 绝对路径
- */
-function manifestPathOf(dataDir: string): string {
-    return albumIndexJsonPath(dataDir)
-}
-
-/**
- * 打开相册数据目录，校验清单并补齐缺失目录。
- *
- * @param dataDir 相册数据目录（`.px` 或数据根 `link/<相册ID>`）
+ * @param dataDir 相册数据目录（`.px`）
  * @param root 相册媒体根；缺省时按数据目录推断
  * @returns 相册数据
  * @throws {AppError} 清单缺失或非法时抛出
  */
 export function openAlbumData(dataDir: string, root: string = dataDir): AlbumPackage {
     const manifest = readAlbumIndexJson(dataDir)
-    // 打开相册时顺手把旧版 index.db 结构迁移到新版，保证用户检查数据目录时已升级。
-    if (existsSync(join(dataDir, 'index.db'))) {
-        openAlbumDatabase(dataDir)
-    }
     return { root, dataDir, manifest, mediaRootPath: root }
 }
 
@@ -90,7 +74,7 @@ export function openAlbumPackage(root: string): AlbumPackage {
 }
 
 /**
- * 在指定数据目录创建相册数据。
+ * 在指定数据目录创建相册数据（只写 index.json，数据库按需创建）。
  *
  * @param dataDir 相册数据目录
  * @param options 创建参数
@@ -103,20 +87,18 @@ export function createAlbumData(
     options: CreateAlbumOptions,
     root: string = dataDir,
 ): AlbumPackage {
-    const manifestPath = manifestPathOf(dataDir)
+    const manifestPath = albumIndexJsonPath(dataDir)
     if (existsSync(manifestPath)) {
         throw new AppError('CONFLICT', '相册已存在')
     }
     mkdirSync(dataDir, { recursive: true })
     const now = options.now ?? nowSeconds()
     const manifest = createAlbumIndexJson({
-        id: options.id ?? generateAlbumId(),
+        albumId: options.albumId,
         name: options.name,
         now,
     })
-
     writeAlbumIndexJson(dataDir, manifest)
-
     return { root, dataDir, manifest, mediaRootPath: root }
 }
 
@@ -134,12 +116,39 @@ export function createAlbumPackage(root: string, options: CreateAlbumOptions): A
 }
 
 /**
+ * 为普通相册原地重建腾出 `.px` 目录：已有目录先改名备份。
+ *
+ * 无论目录内是旧结构、损坏数据还是未登记的当前版本包，都原样改名到同级的
+ * `.px.backup-*`，不覆盖任何旧文件，媒体文件保持原位；随后由调用方创建当前结构。
+ *
+ * @param root 相册媒体根
+ * @param tag 备份路径后缀，默认当前毫秒时间戳
+ * @returns 备份目录绝对路径；原本没有 `.px` 时为 null
+ */
+export function backupAlbumPackageData(
+    root: string,
+    tag: string = String(Date.now()),
+): string | null {
+    const dataDir = albumDataDirOf(root)
+    if (!existsSync(dataDir)) {
+        return null
+    }
+    let backupPath = `${dataDir}.backup-${tag}`
+    let suffix = 2
+    while (existsSync(backupPath)) {
+        backupPath = `${dataDir}.backup-${tag}-${String(suffix)}`
+        suffix += 1
+    }
+    renameSync(dataDir, backupPath)
+    return backupPath
+}
+
+/**
  * 重命名相册并回写指定数据目录的清单。
  *
  * @param dataDir 相册数据目录
  * @param name 新名称
  * @returns 更新后的清单
- * @throws {AppError} 清单缺失或非法时抛出
  */
 export function renameAlbumData(dataDir: string, name: string): AlbumManifest {
     return updateAlbumIndexJson(dataDir, (current) => ({ ...current, name }))
@@ -151,7 +160,10 @@ export function renameAlbumData(dataDir: string, name: string): AlbumManifest {
  * @param root 相册媒体根
  * @param name 新名称
  * @returns 更新后的清单
- * @throws {AppError} 清单缺失或非法时抛出
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function renameAlbumPackage(root: string, name: string): AlbumManifest {
     return renameAlbumData(albumDataDirOf(root), name)
@@ -160,22 +172,26 @@ export function renameAlbumPackage(root: string, name: string): AlbumManifest {
 /**
  * 在候选目录中按相册 ID 重新定位相册，用于搬移后重连。
  *
- * 候选可以是相册根（检查其中的 `.px`），也可以直接是数据目录。
- *
  * @param albumId 目标相册 ID
  * @param candidates 候选目录
  * @returns 命中的数据目录，未找到返回 null
  */
-export function reconnectAlbum(albumId: string, candidates: readonly string[]): string | null {
+/**
+ * 公开接口。
+ * @public
+ */
+export function reconnectAlbum(albumId: number, candidates: readonly string[]): string | null {
     for (const candidate of candidates) {
         for (const dataDir of [candidate, albumDataDirOf(candidate)]) {
-            const manifestPath = manifestPathOf(dataDir)
+            const manifestPath = albumIndexJsonPath(dataDir)
             if (!existsSync(manifestPath)) {
                 continue
             }
             try {
-                const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { id?: unknown }
-                if (manifest.id === albumId) {
+                const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+                    album_id?: unknown
+                }
+                if (manifest.album_id === albumId) {
                     return dataDir
                 }
             } catch {
@@ -191,6 +207,10 @@ export function reconnectAlbum(albumId: string, candidates: readonly string[]): 
  *
  * @param root 父目录
  * @returns 子目录绝对路径
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function listAlbumDirectories(root: string): string[] {
     if (!existsSync(root)) {

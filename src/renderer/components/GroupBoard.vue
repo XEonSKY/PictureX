@@ -37,7 +37,7 @@ interface KeepBestPlan {
 
 const props = defineProps<{
     /** 目标相册 ID。 */
-    albumId: string
+    albumId: number
 }>()
 
 const emit = defineEmits<{

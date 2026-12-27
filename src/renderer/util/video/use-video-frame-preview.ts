@@ -14,7 +14,7 @@ const frameBucketMs = 1000
 /** 时间轴悬停帧预览的依赖。 */
 export interface VideoFramePreviewOptions {
     /** 相册 ID */
-    albumId: Ref<string>
+    albumId: Ref<number>
     /** 资产序号 */
     seq: Ref<number>
     /** 直出地址；有值时没有资产身份，不发起取帧请求 */
@@ -28,9 +28,9 @@ export interface VideoFramePreviewOptions {
     /** 取帧宽度（像素） */
     width?: number
     /** 按时间点取一帧；默认走引擎接口，测试可注入 */
-    requestFrame?: (albumId: string, seq: number, timeMs: number, width: number) => Promise<string>
+    requestFrame?: (albumId: number, seq: number, timeMs: number, width: number) => Promise<string>
     /** 读取时间轴雪碧图；默认走引擎接口，测试可注入 */
-    requestSprite?: (albumId: string, seq: number) => Promise<VideoSprite>
+    requestSprite?: (albumId: number, seq: number) => Promise<VideoSprite>
 }
 
 /** 时间轴悬停帧预览状态。 */
@@ -59,7 +59,7 @@ export interface VideoFramePreview {
  * @returns 画面地址
  */
 async function fetchFrame(
-    albumId: string,
+    albumId: number,
     seq: number,
     timeMs: number,
     width: number,

@@ -7,7 +7,7 @@ import {
     type ResponseOf,
 } from '../../renderer/contracts'
 import { verifyMediaUrl } from '../../renderer/contracts/signing'
-import { resolveInsideRoot } from '../util/path-guard'
+import { resolveInsideRoot } from '../data/util'
 import { mediaCorsHeaders, protocolErrorResponse, streamFileResponse } from './http'
 import { heicPreviewJpeg, needsHeicPreview } from './heic-preview'
 import { decodeThumbPayload } from './thumb-cache'
@@ -156,13 +156,13 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
      * @returns 字节与是否回退；不可用时为 null
      */
     async function loadThumb(
-        albumId: string,
+        albumId: number,
         seq: number,
         size: number,
     ): Promise<{ buffer: Buffer; fallback: boolean } | null> {
         const response = await requestEngine<ResponseOf<typeof getAssetThumbnailRoute>>(
             getAssetThumbnailRoute,
-            { albumId, seq: String(seq), size: String(size) },
+            { albumId: String(albumId), seq: String(seq), size: String(size) },
             thumbTimeoutFor(size),
         )
         if (!response.ok) {
@@ -191,7 +191,7 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
     const originalCacheLimit = 64
 
     async function resolveOriginal(
-        albumId: string,
+        albumId: number,
         seq: number,
     ): Promise<{ path: string; mime: string } | null> {
         const key = `${albumId}:${String(seq)}`
@@ -211,7 +211,7 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
         }
         const response = await requestEngine<ResponseOf<typeof getAssetMediaRoute>>(
             getAssetMediaRoute,
-            { albumId, seq: String(seq) },
+            { albumId: String(albumId), seq: String(seq) },
         )
         if (!response.ok) {
             return null

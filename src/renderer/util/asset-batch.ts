@@ -6,7 +6,7 @@ export type BatchActionKind = 'delete' | 'favorite' | 'unfavorite' | 'restore' |
 /** 单个相册内的批量目标。 */
 export interface AlbumBatchGroup {
     /** 目标相册 id。 */
-    albumId: string
+    albumId: number
     /** 该相册内被选中的资产序号。 */
     seqs: number[]
 }
@@ -37,7 +37,7 @@ export function resolveSelectedAssets(items: AssetSummary[], ids: string[]): Ass
  * @returns 按首次出现顺序排列的相册分组
  */
 export function groupAssetsByAlbum(assets: AssetSummary[]): AlbumBatchGroup[] {
-    const groups = new Map<string, AlbumBatchGroup>()
+    const groups = new Map<number, AlbumBatchGroup>()
     for (const asset of assets) {
         const group = groups.get(asset.albumId)
         if (!group) {
@@ -81,7 +81,7 @@ const BATCH_SEQ_LIMIT = 500
  */
 export async function runAlbumBatchGroups(
     groups: AlbumBatchGroup[],
-    execute: (albumId: string, seqs: number[]) => Promise<{ affected: number }>,
+    execute: (albumId: number, seqs: number[]) => Promise<{ affected: number }>,
 ): Promise<number> {
     let affected = 0
     for (const group of groups) {

@@ -131,7 +131,6 @@ type PixivDownloadSettings = Pick<
     | 'pixivDownloadAskEachTime'
     | 'pixivUgoiraToGif'
     | 'pixivAutoBookmarkAfterDownload'
-    | 'pixivAutoDownloadBookmarked'
     | 'pixivShowR18'
     | 'pixivBlurSensitive'
     | 'pixivHiddenTags'
@@ -169,7 +168,6 @@ function pickDownload(settings: Settings): PixivDownloadSettings {
         pixivDownloadAskEachTime: settings.pixivDownloadAskEachTime,
         pixivUgoiraToGif: settings.pixivUgoiraToGif,
         pixivAutoBookmarkAfterDownload: settings.pixivAutoBookmarkAfterDownload,
-        pixivAutoDownloadBookmarked: settings.pixivAutoDownloadBookmarked,
         pixivShowR18: settings.pixivShowR18,
         pixivBlurSensitive: settings.pixivBlurSensitive,
         pixivHiddenTags: settings.pixivHiddenTags,
@@ -197,7 +195,7 @@ async function loadAlbums(): Promise<void> {
 /** 默认下载相册下拉选项；空值表示不指定相册，改落到默认文件夹。 */
 const albumOptions = computed(() => [
     { label: t('settings.pixivDownloadAlbumNone'), value: '' },
-    ...albums.value.map((album) => ({ label: album.name, value: album.id })),
+    ...albums.value.map((album) => ({ label: album.name, value: String(album.id) })),
 ])
 
 /** 默认位置是否可用：设置了默认相册或默认文件夹任一即可。 */
@@ -208,11 +206,6 @@ const hasDefaultLocation = computed<boolean>(() => {
     }
     return current.pixivDownloadAlbumId !== null || current.pixivDownloadDir !== ''
 })
-
-/** 仅登录后可用字段的禁用原因；未登录时说明为什么置灰。 */
-const autoDownloadDisabledReason = computed<string>(() =>
-    configured.value ? '' : t('settings.pixivDownloadNeedLogin'),
-)
 
 /** 「每次询问下载位置」开关。 */
 const askEachTime = computed<boolean>({
@@ -306,14 +299,6 @@ const hideAiWorks = computed<boolean>({
     },
 })
 
-/** 「同步时自动下载新收藏」开关。 */
-const autoDownloadBookmarked = computed<boolean>({
-    get: () => download.value?.pixivAutoDownloadBookmarked ?? false,
-    set: (value: boolean) => {
-        applyDownloadPatch({ pixivAutoDownloadBookmarked: value })
-    },
-})
-
 /** 自定义图片图床；空值表示只走官方 i.pximg.net。 */
 const imageHost = computed<string>({
     get: () => download.value?.pixivImageHost ?? '',
@@ -369,7 +354,10 @@ async function persistDownload(patch: Partial<PixivDownloadSettings>): Promise<v
  * @returns 无
  */
 function onAlbumChange(value: string): void {
-    applyDownloadPatch({ pixivDownloadAlbumId: value === '' ? null : value })
+    const albumId = value === '' ? 0 : Number(value)
+    applyDownloadPatch({
+        pixivDownloadAlbumId: Number.isInteger(albumId) && albumId > 0 ? albumId : null,
+    })
 }
 
 /**
@@ -755,7 +743,11 @@ watch(
             control="grow"
         >
             <PxSelect
-                :model-value="download.pixivDownloadAlbumId ?? ''"
+                :model-value="
+                    download.pixivDownloadAlbumId === null
+                        ? ''
+                        : String(download.pixivDownloadAlbumId)
+                "
                 :options="albumOptions"
                 :max-width="260"
                 :disabled="downloadSaving"
@@ -878,17 +870,6 @@ watch(
             />
         </SettingsRow>
 
-        <SettingsRow
-            :label="t('settings.pixivAutoDownloadBookmarked')"
-            :hint="t('settings.pixivAutoDownloadBookmarkedHint')"
-            :disabled-reason="autoDownloadDisabledReason"
-        >
-            <PxSwitch
-                v-model="autoDownloadBookmarked"
-                :disabled="!configured || downloadSaving"
-                :aria-label="t('settings.pixivAutoDownloadBookmarked')"
-            />
-        </SettingsRow>
         <p v-if="!hasDefaultLocation" class="pixiv__message pixiv__link">
             {{ t('settings.pixivDownloadNeedTarget') }}
         </p>

@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve, sep } from 'node:path'
 
@@ -68,7 +67,6 @@ export function resolveAlbumAssetPath(
     mediaRoot: string,
     storageKey: string,
     loose: boolean,
-    seqHex?: string,
 ): string {
     if (loose) {
         if (!isAbsolute(storageKey)) {
@@ -76,37 +74,7 @@ export function resolveAlbumAssetPath(
         }
         return resolve(storageKey)
     }
-    const filePath = resolveMediaPath(mediaRoot, storageKey)
-    if (seqHex === undefined) {
-        return filePath
-    }
-    const flatKey = legacyFlatStorageKey(seqHex, storageKey)
-    if (flatKey === null || existsSync(filePath)) {
-        return filePath
-    }
-    const flatPath = resolveMediaPath(mediaRoot, flatKey)
-    return existsSync(flatPath) ? flatPath : filePath
-}
-
-/**
- * 把历史分片存储键还原为相册根下的扁平键。
- *
- * 仅当 `storage_key` 形如 `media/<两位十六进制>/<文件>` 且分片目录与资产
- * `seq_hex` 末两位一致时返回扁平键；否则返回 null，避免误判用户自己的 media 目录。
- * 用于兼容「内置相册转关联相册」后遗留的分片键与异步扁平化尚未完成的时刻。
- *
- * @param seqHex 资产序号十六进制
- * @param storageKey 当前存储键
- * @returns 扁平存储键；不是历史分片键时为 null
- */
-export function legacyFlatStorageKey(seqHex: string, storageKey: string): string | null {
-    const normalized = storageKey.replace(/\\/g, '/')
-    const match = /^media\/([0-9a-f]{2})\/(.+)$/.exec(normalized)
-    if (match === null) {
-        return null
-    }
-    const shard = seqHex.toLowerCase().padStart(8, '0').slice(-2)
-    return match[1] === shard ? (match[2] ?? null) : null
+    return resolveMediaPath(mediaRoot, storageKey)
 }
 
 /**

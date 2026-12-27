@@ -1,15 +1,15 @@
-import type { AlbumPage, AlbumSummary, ProbeAlbumFolder, StartAlbumAnalyze } from '../../contracts'
+import type { AlbumInfoStats, AlbumPage, AlbumSummary, ProbeAlbumFolder } from '../../contracts'
 import {
     buildQueryObject,
     createAlbumRoute,
     deleteAlbumRoute,
+    getAlbumInfoStatsRoute,
     linkExternalFileRoute,
     listAlbumsRoute,
     probeAlbumFolderRoute,
     rescanLinkedAlbumRoute,
     setAlbumCoverRoute,
     setAlbumKindRoute,
-    startAlbumAnalyzeRoute,
     updateAlbumRoute,
     verifyLinkedAlbumRoute,
 } from '../../contracts'
@@ -100,7 +100,7 @@ export function probeAlbumFolder(rootPath: string): Promise<ProbeAlbumFolder> {
  * @returns 承接该文件的关联相册与序号
  */
 export function linkExternalFile(path: string): Promise<{
-    albumId: string
+    albumId: number
     seq: number
     filename: string
     created: boolean
@@ -114,7 +114,7 @@ export function linkExternalFile(path: string): Promise<{
  * @param albumId 相册 ID
  * @returns 解除关联的资产数
  */
-export function verifyLinkedAlbum(albumId: string): Promise<{ removed: number }> {
+export function verifyLinkedAlbum(albumId: number): Promise<{ removed: number }> {
     return requestData(
         createRequest(
             verifyLinkedAlbumRoute,
@@ -133,7 +133,7 @@ export function verifyLinkedAlbum(albumId: string): Promise<{ removed: number }>
  * @param kind 目标形态
  * @returns 转换后的相册摘要
  */
-export function setAlbumKind(albumId: string, kind: 'owned' | 'linked'): Promise<AlbumSummary> {
+export function setAlbumKind(albumId: number, kind: 'owned' | 'linked'): Promise<AlbumSummary> {
     return requestData<AlbumSummary>(
         createRequest(setAlbumKindRoute, { albumId }, { body: { kind } }),
     )
@@ -146,7 +146,7 @@ export function setAlbumKind(albumId: string, kind: 'owned' | 'linked'): Promise
  * @returns 新增、解除与修改数量
  */
 export function rescanLinkedAlbum(
-    albumId: string,
+    albumId: number,
 ): Promise<{ added: number; removed: number; modified: number }> {
     return requestData(
         createRequest(
@@ -166,7 +166,7 @@ export function rescanLinkedAlbum(
  * @param name 新名称
  * @returns 更新后的相册摘要
  */
-export function renameAlbum(albumId: string, name: string): Promise<AlbumSummary> {
+export function renameAlbum(albumId: number, name: string): Promise<AlbumSummary> {
     return requestData<AlbumSummary>(
         createRequest(
             updateAlbumRoute,
@@ -179,16 +179,13 @@ export function renameAlbum(albumId: string, name: string): Promise<AlbumSummary
 }
 
 /**
- * 启动相册分析任务：按相册当前待分析状态补齐缩略图与 pHash。
- *
- * 引擎侧会复用同一相册已排队或运行中的分析任务，重复调用不会叠加新任务；
- * 没有待分析资产时返回 `taskId: null`。
+ * 读取相册信息卡片统计：分析进度与本地 Pixiv 数据覆盖。
  *
  * @param albumId 相册 ID
- * @returns 任务 ID 与待分析数量
+ * @returns 已完成数与总数
  */
-export function startAlbumAnalyze(albumId: string): Promise<StartAlbumAnalyze> {
-    return requestData<StartAlbumAnalyze>(createRequest(startAlbumAnalyzeRoute, { albumId }))
+export function getAlbumInfoStats(albumId: number): Promise<AlbumInfoStats> {
+    return requestData<AlbumInfoStats>(createRequest(getAlbumInfoStatsRoute, { albumId }))
 }
 
 /**
@@ -197,7 +194,7 @@ export function startAlbumAnalyze(albumId: string): Promise<StartAlbumAnalyze> {
  * @param albumId 相册 ID
  * @returns 被移除的相册 ID
  */
-export function removeAlbum(albumId: string): Promise<{ id: string }> {
+export function removeAlbum(albumId: number): Promise<{ id: string }> {
     return requestData<{ id: string }>(createRequest(deleteAlbumRoute, { albumId }))
 }
 
@@ -208,7 +205,7 @@ export function removeAlbum(albumId: string): Promise<{ id: string }> {
  * @param seq 封面资产序号，null 表示恢复自动
  * @returns 更新后的相册摘要
  */
-export function setAlbumCover(albumId: string, seq: number | null): Promise<AlbumSummary> {
+export function setAlbumCover(albumId: number, seq: number | null): Promise<AlbumSummary> {
     return requestData<AlbumSummary>(
         createRequest(
             setAlbumCoverRoute,

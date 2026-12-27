@@ -1,12 +1,10 @@
 import { z } from 'zod'
 
-/** 相册 ID：12 位小写十六进制。 */
-export const albumIdSchema = z.string().regex(/^[0-9a-f]{12}$/, '相册 ID 必须是 12 位十六进制')
+/** 相册 ID：本地自增正整数。 */
+export const albumIdSchema = z.coerce.number().int().positive()
 
-/** 全局资产 ID：本机 8 位 + 相册 12 位 + 序号 8 位。 */
-const assetIdSchema = z
-    .string()
-    .regex(/^[0-9a-f]{8}-[0-9a-f]{12}-[0-9a-f]{8}$/, '资产 ID 格式不正确')
+/** 资产标识：`<album_id>:<file_id>` 组合字符串。 */
+const assetIdSchema = z.string().regex(/^[1-9][0-9]*:[1-9][0-9]*$/, '资产 ID 格式不正确')
 
 /** keyset 分页查询参数。 */
 export const pageQuerySchema = z.object({
@@ -76,12 +74,6 @@ export const albumSummarySchema = z.object({
     updatedAt: z.number().int(),
     /** 相册当前可达状态 */
     status: albumStatusSchema.default('online'),
-    /**
-     * 离线原因：仅 `status='offline'` 时有值。
-     *
-     * - `legacy-layout`：0.1.0 旧布局，需要先用 0.2.0 升级；只读探测、不改磁盘。
-     */
-    statusReason: z.enum(['legacy-layout']).optional(),
     /** 是否启用 Pixiv 模式；启用后识别本地 Pixiv 文件名并提供作品操作 */
     pixivMode: z.boolean().default(false),
     /**
@@ -93,6 +85,20 @@ export const albumSummarySchema = z.object({
     kind: z.enum(['owned', 'linked']).default('owned'),
     /** 关联相册的源目录；相册包为空 */
     rootPath: z.string().nullable().optional(),
+})
+
+/** 相册信息指标：已完成数与总数。 */
+const albumInfoMetricSchema = z.object({
+    done: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+})
+
+/** 相册信息统计：分析进度与本地 Pixiv 数据覆盖。 */
+export const albumInfoStatsSchema = z.object({
+    /** 已完成分析（256 缩略图 + 图片 pHash / 视频尺寸）的资产数 */
+    analyzed: albumInfoMetricSchema,
+    /** 文件名可识别为 Pixiv 且资料库已有对应作品数据的资产数 */
+    localPixiv: albumInfoMetricSchema,
 })
 
 /** 相册分页。 */
@@ -377,6 +383,8 @@ export const settingsSchema = z.object({
     theme: z.enum(['light', 'dark', 'system']).default('system'),
     language: z.enum(['zh-CN', 'en-US']).default('zh-CN'),
     thumbnailQuality: z.number().int().min(1).max(100).default(80),
+    /** 缩略图缓存上限（GB）：超过水位后自动清理，默认 20GB。 */
+    thumbnailCacheLimitGb: z.number().int().min(1).max(500).default(20),
     /**
      * 严格清晰度：缩略图档位不得小于实际显示像素。
      *
@@ -411,7 +419,6 @@ export const settingsSchema = z.object({
     /** 下载完成后自动收藏到 Pixiv */
     pixivAutoBookmarkAfterDownload: z.boolean().default(false),
     /** 同步收藏时自动把新作品下载到默认位置 */
-    pixivAutoDownloadBookmarked: z.boolean().default(false),
     /** 收藏可见性：非公开（默认）或公开 */
     pixivBookmarkRestrict: z.enum(['public', 'private']).default('private'),
     /**
@@ -798,32 +805,6 @@ export const fsStatSchema = z.object({
     size: z.number().int().nonnegative(),
 })
 
-/** 缩略图预热请求。 */
-export const warmThumbnailsBodySchema = z.object({
-    size: thumbnailSizeSchema.default(64),
-    /** 仅预热指定资产序号，省略时处理整册 */
-    seqs: z.array(z.number().int().positive()).max(500).optional(),
-})
-
-/** 缩略图预热结果。 */
-export const warmThumbnailsResultSchema = z.object({
-    /** 本次同步生成的缩略图数量 */
-    queued: z.number().int().nonnegative(),
-    /** 本次生成失败的缩略图数量 */
-    failed: z.number().int().nonnegative().default(0),
-    /** 整册预热转后台任务时的任务 ID */
-    taskId: z.string().min(1).optional(),
-    /** 本次实际写入索引的资产序号（小批量预热同步返回） */
-    generatedSeqs: z.array(z.number().int().positive()).optional(),
-})
-
-/** 缩略图清理结果。 */
-export const purgeThumbnailsResultSchema = z.object({
-    removed: z.number().int().nonnegative(),
-    /** 重写 pack 后回收的字节数 */
-    reclaimedBytes: z.number().int().nonnegative().default(0),
-})
-
 /** 本地调试 API 状态。 */
 const debugApiStatusSchema = z.object({
     enabled: z.boolean(),
@@ -865,16 +846,6 @@ export const clearCacheBodySchema = z.object({
 export const clearCacheResultSchema = z.object({
     removedBytes: z.number().int().nonnegative(),
     removedEntries: z.number().int().nonnegative(),
-})
-
-/** Pixiv 插画摘要。 */
-const pixivIllustSchema = z.object({
-    id: z.string().min(1),
-    title: z.string(),
-    userName: z.string(),
-    pageCount: z.number().int().nonnegative(),
-    thumbUrl: z.string().nullable(),
-    tags: z.array(z.string()),
 })
 
 /** 本地缓存的 Pixiv 作品信息（资产视角）。 */
@@ -937,26 +908,6 @@ export const frameQuerySchema = z.object({
     t: z.coerce.number().int().min(0),
     /** 输出宽度，默认 320，限制 160–640 */
     w: z.coerce.number().int().min(160).max(640).default(320),
-})
-
-/** Pixiv 资料库分页。 */
-export const pixivIllustPageSchema = z.object({
-    items: z.array(pixivIllustSchema),
-    nextCursor: z.string().nullable(),
-})
-
-/** Pixiv 资料库同步结果。 */
-export const pixivLibrarySyncSchema = z.object({
-    /** 本次写入或更新的作品数 */
-    synced: z.number().int().nonnegative(),
-    /** 是否已覆盖全部收藏；false 表示还有未拉取的页，再同步一次会继续往后翻 */
-    complete: z.boolean().default(true),
-    /** 顺带按昵称唯一匹配自动补出的作者 ID 数量 */
-    authorsLinked: z.number().int().nonnegative().default(0),
-    /** 因本地已同步且新鲜而跳过的作品数 */
-    skipped: z.number().int().nonnegative().default(0),
-    /** 因为整页都已同步而提前结束翻页 */
-    stoppedEarly: z.boolean().default(false),
 })
 
 /** Pixiv 图片用途：决定缓存分区、体积上限与是否允许落「原图」分区。 */
@@ -1240,12 +1191,6 @@ export const pixivAuthCodeBodySchema = z.object({
     connection: pixivConnectionModeSchema.optional(),
 })
 
-/** 单作品 Pixiv 同步请求。 */
-export const pixivAssetSyncBodySchema = z.object({
-    /** 本地已有完整作品信息时是否强制重新拉取上游详情，默认 false */
-    refresh: z.boolean().optional(),
-})
-
 /** 修改 Pixiv 连接方式。 */
 export const pixivConnectionBodySchema = z.object({
     connection: pixivConnectionModeSchema,
@@ -1257,72 +1202,6 @@ export const pixivConnectionTestSchema = z.object({
     connection: pixivConnectionModeSchema,
     latencyMs: z.number().int().nonnegative(),
     error: z.string().nullable(),
-})
-
-/** Pixiv 同步请求。 */
-export const pixivSyncBodySchema = z.object({
-    /** 只处理这些资产序号（最多 5000）；省略时处理相册内全部待同步资产 */
-    seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
-    /**
-     * 单批大小：每处理多少个资产后重新查询一次待同步集合，默认 100，最大 500。
-     *
-     * 同步会循环拉取直到没有待同步资产；0 或不传表示一直同步到全部完成，
-     * 此时内部仍按默认的 100 一批推进。
-     */
-    limit: z.number().int().min(0).max(500).optional(),
-    /**
-     * 是否在同步过程中顺带下载相册缺失的分P 原图；**默认 false**。
-     *
-     * 同步只负责元数据；缺页原图改由相册内手动触发（`POST /albums/:albumId/pixiv/fill`）。
-     */
-    downloadMissingPages: z.boolean().default(false),
-})
-
-/** 相册内手动补全缺页原图的请求。 */
-export const pixivFillBodySchema = z.object({
-    /** 只补全这些资产序号对应的作品；省略时补全整个相册里缺页的作品 */
-    seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
-})
-
-/** 相册内手动补全缺页原图的结果。 */
-export const pixivFillResultSchema = z.object({
-    /** 实际处理的（去重后的）作品数 */
-    works: z.number().int().nonnegative(),
-    /** 新下载并登记的页数 */
-    downloaded: z.number().int().nonnegative(),
-    /** 下载失败的页数 */
-    failed: z.number().int().nonnegative(),
-    /** 因本地已完整而跳过的页数 */
-    skipped: z.number().int().nonnegative().default(0),
-})
-
-/** 本地图缺失时的在线补全目标：只补缩略图，或追加下载源文件。 */
-const pixivRestoreTargetSchema = z.enum(['thumb', 'original'])
-
-/**
- * 本地图缺失时的在线补全请求。
- *
- * 补全只由用户显式动作触发，不随打开相册或查看器自动联网。
- */
-export const pixivRestoreBodySchema = z.object({
-    /** 只补这些资产序号；省略时补全整个相册里被标记为文件缺失的资产 */
-    seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
-    /** 补全目标：thumb 只落缩略图分区；original 追加下载源文件并原地回填同一条资产 */
-    target: pixivRestoreTargetSchema.default('thumb'),
-    /** 上游限速：每次请求的最小间隔（毫秒）；省略时沿用 Pixiv 客户端的默认间隔 */
-    minIntervalMs: z.number().int().min(500).max(5000).optional(),
-})
-
-/**
- * 本地图缺失补全的任务结果。
- *
- * 计数字段与缺页补全同口径，另区分缩略图与源文件两类产出。
- */
-export const pixivRestoreResultSchema = pixivFillResultSchema.extend({
-    /** 成功落盘缩略图并原地回填的资产数 */
-    thumbs: z.number().int().nonnegative().default(0),
-    /** 成功下载源文件并回填同一资产序号的资产数 */
-    originals: z.number().int().nonnegative().default(0),
 })
 
 /** Pixiv 作品自定义标签的来源：上游详情带来，或用户手工添加。 */
@@ -2167,64 +2046,6 @@ export const pixivFollowResultSchema = z.object({
     following: z.boolean(),
 })
 
-/** Pixiv 下载目标。 */
-const pixivDownloadTargetSchema = z.discriminatedUnion('kind', [
-    z.object({
-        /** 写入本地相册（走导入流水线，生成缩略图并登记关联） */
-        kind: z.literal('album'),
-        /** 目标相册 ID */
-        albumId: albumIdSchema,
-    }),
-    z.object({
-        /** 直接写入磁盘文件夹（不经相册库，不建索引） */
-        kind: z.literal('folder'),
-        /** 目标文件夹绝对路径 */
-        dir: z.string().trim().min(1),
-    }),
-])
-
-/** Pixiv 批量下载请求。 */
-export const pixivDownloadBodySchema = z.object({
-    /** 要下载的作品 ID 列表 */
-    illustIds: z
-        .array(z.string().regex(/^\d{1,12}$/))
-        .min(1)
-        .max(200),
-    /** 下载目标 */
-    target: pixivDownloadTargetSchema,
-    /** 动图作品是否转换为 GIF 后落盘；关闭时按上游 zip 内的帧逐张保存 */
-    ugoiraToGif: z.boolean().default(true),
-    /** 下载完成后是否顺手在 Pixiv 上收藏该作品 */
-    bookmarkAfter: z.boolean().default(false),
-})
-
-/** Pixiv 批量下载结果。 */
-const pixivDownloadResultSchema = z.object({
-    /** 成功入库的作品数 */
-    works: z.number().int().nonnegative(),
-    /** 成功落盘的文件数（含分页与动图 GIF） */
-    pages: z.number().int().nonnegative(),
-    /** 失败的作品数 */
-    failed: z.number().int().nonnegative(),
-    /** 失败的作品 ID 列表，便于用户重试 */
-    failedIllustIds: z.array(z.string()).default([]),
-    /** 成功收藏的作品数 */
-    bookmarked: z.number().int().nonnegative().default(0),
-    /** 实际写入的相册 ID；目标为文件夹时为 null */
-    albumId: albumIdSchema.nullable().default(null),
-    /** 实际写入的文件夹；目标为相册时为 null */
-    dir: z.string().nullable().default(null),
-    /** 是否至少有一件作品未取全页（页数或字节校验未通过）；旧调用方不传时为 false */
-    partial: z.boolean().default(false),
-    /** 未取全页的作品 ID 列表，便于界面提示「缺 N 页」 */
-    partialIllustIds: z.array(z.string()).default([]),
-    /** 未取全页的页数合计；完整时为 0 */
-    missingPages: z.number().int().nonnegative().default(0),
-})
-
-/** Pixiv 页级断点状态：ok 表示该页已成功落盘，failed 表示尝试过但失败。 */
-const pixivDownloadPageStatusSchema = z.enum(['ok', 'failed'])
-
 /** 回收站清理请求。 */
 export const purgeTrashBodySchema = z.object({
     seqs: z.array(z.number().int().nonnegative()).max(5000).optional(),
@@ -2572,23 +2393,6 @@ export const startImportSchema = z.object({
     taskId: z.string().min(1),
 })
 
-/** 后台长任务响应，统一返回任务 ID 供渲染层轮询。 */
-export const startLongTaskSchema = z.object({
-    taskId: z.string().min(1),
-})
-
-/**
- * 相册分析任务响应。
- *
- * 没有待分析资产时 `taskId` 为 null，由渲染层直接提示，不创建空任务。
- */
-export const startAlbumAnalyzeSchema = z.object({
-    /** 新建或复用的分析任务 ID；无待分析资产时为 null */
-    taskId: z.string().nullable(),
-    /** 当前待分析资产数量 */
-    pending: z.number().int().nonnegative(),
-})
-
 /** 创建相册请求。 */
 export const createAlbumBodySchema = z.object({
     name: z.string().trim().min(1).max(200),
@@ -2700,6 +2504,9 @@ export type AlbumSummary = z.infer<typeof albumSummarySchema>
 /** 相册分页类型。 */
 export type AlbumPage = z.infer<typeof albumPageSchema>
 
+/** 相册信息统计类型。 */
+export type AlbumInfoStats = z.infer<typeof albumInfoStatsSchema>
+
 /** 资产摘要类型。 */
 export type AssetSummary = z.infer<typeof assetSummarySchema>
 
@@ -2796,12 +2603,6 @@ export type TagQuery = z.infer<typeof tagQuerySchema>
 /** 标签分页结果。 */
 export type TagPage = z.infer<typeof tagPageSchema>
 
-/** 缩略图预热结果类型。 */
-export type WarmThumbnailsResult = z.infer<typeof warmThumbnailsResultSchema>
-
-/** 缩略图清理结果类型。 */
-export type PurgeThumbnailsResult = z.infer<typeof purgeThumbnailsResultSchema>
-
 /** 系统信息类型。 */
 export type SystemInfo = z.infer<typeof systemInfoSchema>
 
@@ -2819,9 +2620,6 @@ export type ClearCacheScope = z.infer<typeof clearCacheScopeSchema>
 
 /** 本地 Pixiv 作品信息类型。 */
 export type PixivWork = z.infer<typeof pixivWorkSchema>
-
-/** Pixiv 资料库同步结果类型。 */
-export type PixivLibrarySyncResult = z.infer<typeof pixivLibrarySyncSchema>
 
 /** Pixiv 图片代理请求类型。 */
 export type PixivImageBody = z.infer<typeof pixivImageBodySchema>
@@ -2937,29 +2735,11 @@ export type PixivUserPage = z.infer<typeof pixivUserPageSchema>
 /** Pixiv 关注状态写入结果类型。 */
 export type PixivFollowResult = z.infer<typeof pixivFollowResultSchema>
 
-/** Pixiv 下载目标类型。 */
-export type PixivDownloadTarget = z.infer<typeof pixivDownloadTargetSchema>
-
-/** Pixiv 批量下载请求类型。 */
-export type PixivDownloadBody = z.infer<typeof pixivDownloadBodySchema>
-
-/** Pixiv 批量下载结果类型。 */
-export type PixivDownloadResult = z.infer<typeof pixivDownloadResultSchema>
-
-/** Pixiv 页级断点状态类型。 */
-export type PixivDownloadPageStatus = z.infer<typeof pixivDownloadPageStatusSchema>
-
 /** Pixiv 批量收藏结果类型。 */
 export type PixivBookmarksResult = z.infer<typeof pixivBookmarksResultSchema>
 
 /** 当前登录账号资料类型。 */
 export type PixivMe = z.infer<typeof pixivMeSchema>
-
-/** 手动补全缺页原图结果类型。 */
-export type PixivFillResult = z.infer<typeof pixivFillResultSchema>
-
-/** 本地图缺失补全目标类型。 */
-export type PixivRestoreTarget = z.infer<typeof pixivRestoreTargetSchema>
 
 /** Pixiv 作品标签。 */
 export type PixivWorkTag = z.infer<typeof pixivWorkTagSchema>
@@ -3005,9 +2785,6 @@ export type VideoTranscodeCancel = z.infer<typeof videoTranscodeCancelSchema>
 
 /** 时间轴雪碧图元数据类型。 */
 export type VideoSprite = z.infer<typeof videoSpriteSchema>
-
-/** 相册分析任务响应类型。 */
-export type StartAlbumAnalyze = z.infer<typeof startAlbumAnalyzeSchema>
 
 /** 运行诊断快照类型。 */
 export type SystemDiagnostics = z.infer<typeof systemDiagnosticsSchema>

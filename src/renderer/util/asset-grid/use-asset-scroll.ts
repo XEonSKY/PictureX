@@ -1,6 +1,18 @@
-import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
 import type { AssetLayout } from '../asset-layout'
+
+/** 视口尺寸变化时的滚动锚点：视口顶部对应的资产与像素偏移。 */
+export interface AssetResizeAnchor {
+    /** 锚点资产在完整列表中的下标 */
+    readonly index: number
+    /** 视口顶部相对锚点资产顶部的偏移（像素，可为负） */
+    readonly offset: number
+    /** 捕获时的布局 */
+    readonly layout: AssetLayout
+    /** 捕获时的窗口起始下标；窗口被替换后锚点不再有效 */
+    readonly startIndex: number
+}
 
 /** 无限滚动与视口观测的输入。 */
 export interface AssetScrollOptions {
@@ -41,6 +53,10 @@ export interface AssetScrollOptions {
     seekTarget?: (scrollTop: number) => number | null
     /** 请求直接跳到某个下标 */
     onSeek?: (index: number) => void
+    /** 视口尺寸变化前捕获滚动锚点；返回 null 表示当前布局无需锚定 */
+    captureResizeAnchor?: () => AssetResizeAnchor | null
+    /** 视口尺寸与几何更新后恢复锚点，避免同一次滚动位置被新列数换算成另一批资产 */
+    restoreResizeAnchor?: (anchor: AssetResizeAnchor) => void
 }
 
 /** 无限滚动状态。 */
@@ -53,6 +69,8 @@ export interface AssetScrollState {
     beyondLoaded: Ref<boolean>
     /** 是否正在连续调整窗口尺寸；期间渲染层应收窄 overscan 降低重排量 */
     resizing: Ref<boolean>
+    /** 最近一次真实滚动事件的毫秒时间戳，用于区分用户滚动与程序化定位 */
+    lastScrollEventAt: () => number
 }
 
 /** 视口宽度量化步长，拖动窗口时避免每 1px 重排一次。 */
@@ -90,12 +108,14 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
     let resizeFrame: number | null = null
     let scrollFrame: number | null = null
     let retryTimer: number | null = null
+    let seekRetryTimer: number | null = null
     let idleTimer: number | null = null
     let pendingWidth = 0
     let pendingHeight = 0
     let lastLoadRequest = 0
     /** 上次跨区跳转的时间戳。 */
     let lastSeekAt = 0
+    let lastScrollEventAt = 0
     /** 上次同步页边距时的宽度分档，避免每帧读取计算样式。 */
     let gutterBucket = -1
 
@@ -162,9 +182,19 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
             beyondLoaded.value = false
             if (!options.loadingMore()) {
                 const now = Date.now()
-                if (now - lastSeekAt >= seekThrottleMs) {
+                const wait = seekThrottleMs - (now - lastSeekAt)
+                if (wait <= 0) {
                     lastSeekAt = now
                     options.onSeek(target)
+                } else if (seekRetryTimer === null) {
+                    // 拖动期间可能连续触发跨区跳转：节流后必须补一次最终位置，否则会停在空白区。
+                    seekRetryTimer = window.setTimeout(() => {
+                        seekRetryTimer = null
+                        const current = options.scroller.value
+                        if (current) {
+                            checkLoad(current)
+                        }
+                    }, wait)
                 }
             }
             return
@@ -199,6 +229,7 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
      * @returns 无
      */
     function onScroll(): void {
+        lastScrollEventAt = Date.now()
         markScrolling()
         if (scrollFrame !== null) {
             return
@@ -256,8 +287,15 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
         ) {
             return
         }
+        // 先按旧几何捕获视口顶部的锚点，等新几何与 DOM 都更新后再把同一资产放回视口顶部。
+        const anchor = options.captureResizeAnchor?.() ?? null
         options.viewportWidth.value = nextWidth
         options.viewportHeight.value = nextHeight
+        if (anchor !== null) {
+            void nextTick(() => {
+                options.restoreResizeAnchor?.(anchor)
+            })
+        }
         if (element) {
             requestAnimationFrame(() => checkLoad(element))
         }
@@ -334,11 +372,21 @@ export function useAssetScroll(options: AssetScrollOptions): AssetScrollState {
             window.clearTimeout(retryTimer)
             retryTimer = null
         }
+        if (seekRetryTimer !== null) {
+            window.clearTimeout(seekRetryTimer)
+            seekRetryTimer = null
+        }
         if (idleTimer !== null) {
             window.clearTimeout(idleTimer)
             idleTimer = null
         }
     })
 
-    return { onScroll, scrolling, beyondLoaded, resizing }
+    return {
+        onScroll,
+        scrolling,
+        beyondLoaded,
+        resizing,
+        lastScrollEventAt: () => lastScrollEventAt,
+    }
 }

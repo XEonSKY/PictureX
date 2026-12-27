@@ -170,7 +170,7 @@ function hasCriticalSkippedPaths(skippedPaths: readonly string[]): boolean {
  * 把引擎数据目录迁移到新位置并重启应用。
  *
  * 只搬 `resolveEngineDataDir()` 指向的数据目录（正式版默认 `<文档>/XEonSKY/PictureX`，
- * 旧版 `Picture X`、`Picture` 会被原地接管并成为当前目录；开发版为 `.dev/data`），
+ * 开发版为 `.dev/data`），
  * Chromium 会话数据固定在 Electron userData 根目录，永远不参与迁移。
  * 同卷优先直接改名，跨卷退化为递归复制；只有数据落位后才写指针，
  * 指针写入失败时回滚已迁移的数据，旧目录保持原样。
@@ -178,15 +178,15 @@ function hasCriticalSkippedPaths(skippedPaths: readonly string[]): boolean {
  * @param context 主进程实时依赖
  * @param targetDir 目标目录绝对路径
  * @returns 无
- * @throws {Error} 目标目录不合法、仍处旧版布局或迁移失败时抛出
+ * @throws {Error} 目标目录不合法、目录包含浏览器会话文件或迁移失败时抛出
  */
 async function migrateDataDirectory(context: MainIpcContext, targetDir: string): Promise<void> {
     const userDataDir = app.getPath('userData')
     const currentDir = context.resolveEngineDataDir()
-    // 防御性检查：数据目录仍是 userData 根（旧布局归位失败）或混入浏览器会话标记时拒绝迁移，
+    // 防御性检查：数据目录与 userData 根重合或混入浏览器会话标记时拒绝迁移，
     // 否则会把 Cache、Cookies 一起搬走并触发 EBUSY。
     if (isSameDataDir(currentDir, userDataDir) || looksLikeChromiumProfile(currentDir)) {
-        throw new Error('数据目录仍是旧版布局，请重启应用完成数据归位后再迁移')
+        throw new Error('数据目录包含浏览器会话文件，不能作为相册数据目录迁移')
     }
     const target = normalizeDataDir(targetDir)
     if (!target) {

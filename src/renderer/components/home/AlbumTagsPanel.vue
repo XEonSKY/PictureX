@@ -17,7 +17,7 @@ import { describeIpcError } from '../../util/ipc-error'
 /** 组件属性。 */
 const props = defineProps<{
     /** 所属相册 ID；标签编辑只作用于这个相册的图片。 */
-    albumId: string
+    albumId: number
     /** 相册的标签列表。 */
     tags: TagSummary[]
     /** 是否正在加载标签。 */

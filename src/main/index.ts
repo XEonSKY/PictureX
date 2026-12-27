@@ -29,12 +29,7 @@ import { createKernelHost, registerKernelIpc } from './bootstrap/host'
 import { runBackgroundSetups } from './app-background'
 import { createDeveloperRuntime } from './developer-runtime'
 import { performAppShutdown } from './app-shutdown'
-import {
-    migrateLegacySettingsConfig,
-    readStartupSettings,
-    resolveConfigDir,
-    resolveEngineDataDir,
-} from './app-paths'
+import { readStartupSettings, resolveConfigDir, resolveEngineDataDir } from './app-paths'
 import {
     hardenWebContents,
     isTrustedSender,
@@ -77,8 +72,8 @@ const mediaSecret = randomBytes(32).toString('hex')
 // 配置单一真源：引擎的设置存储与主进程启动/更新/代理读取共用 userData/config.json。
 const configDir = resolveConfigDir()
 process.env['PX_CONFIG_DIR'] = configDir
+process.env['PX_PICTURES_DIR'] = app.getPath('pictures')
 const engineDataDir = resolveEngineDataDir(isDevMode)
-migrateLegacySettingsConfig(engineDataDir)
 const startupSettings = readStartupSettings()
 setMenuLanguage(startupSettings.language)
 // 日志目录随数据目录确定：之后的控制台输出同时落盘，早于此时的行会补写。

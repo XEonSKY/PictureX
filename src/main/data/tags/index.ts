@@ -3,12 +3,9 @@ export {
     createOrGetTag,
     detachTag,
     getGlobalTag,
-    listGlobalTags,
-    listTags,
     mergeTags,
     normalizeTagKey,
-    normalizeTagStore,
-    setTagDisplayName,
+    parseTagId,
 } from './tags'
 
 export {
@@ -16,11 +13,8 @@ export {
     applyAssetTags,
     deleteTag,
     getAssetTags,
-    listAssetTagIds,
     mergeAssetTagIds,
-    mergeAssetTags,
     removeAssetTagIds,
     renameTag,
     resolveTagIds,
-    searchTags,
 } from './asset-tags'

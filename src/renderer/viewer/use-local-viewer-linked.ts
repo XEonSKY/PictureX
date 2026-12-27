@@ -32,7 +32,7 @@ export function useLocalViewerLinked(options: LocalViewerLinkedOptions) {
     /** 已请求过关联的文件路径，避免同一文件反复提交。 */
     const linkedPaths = new Set<string>()
     /** 路径到关联资产身份的映射。 */
-    const linkedByPath = ref<Record<string, { albumId: string; seq: number }>>({})
+    const linkedByPath = ref<Record<string, { albumId: number; seq: number }>>({})
     /** 当前关联资产是否已收藏。 */
     const favorite = ref(false)
     /** 等待关联的文件路径。 */
@@ -58,7 +58,7 @@ export function useLocalViewerLinked(options: LocalViewerLinkedOptions) {
             if (currentPath !== '' && !keep.includes(currentPath)) {
                 keep.push(currentPath)
             }
-            const next: Record<string, { albumId: string; seq: number }> = {}
+            const next: Record<string, { albumId: number; seq: number }> = {}
             for (const key of keep) {
                 const value = linkedByPath.value[key]
                 if (value) {

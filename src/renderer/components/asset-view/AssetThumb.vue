@@ -18,7 +18,7 @@ const props = withDefaults(
         /** 是否按 contain 显示（列表缩略图） */
         contain?: boolean
         /** 资产所属相册 ID；提供后才支持加载失败时重签重试 */
-        albumId?: string | null
+        albumId?: number | null
         /** 资产序号；与 albumId 配合使用 */
         seq?: number | null
     }>(),
@@ -27,7 +27,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
     /** 主图加载失败：携带资产定位，宿主可重取摘要拿到新签名地址 */
-    resign: [albumId: string, seq: number, src: string]
+    resign: [albumId: number, seq: number, src: string]
 }>()
 
 /** 换档交叉淡入时长，与 CSS 中的过渡一致。 */

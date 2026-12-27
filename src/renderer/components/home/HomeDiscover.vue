@@ -11,7 +11,7 @@ const STRIP_LIMIT = 16
 
 const emit = defineEmits<{
     /** 打开一张照片所属的相册并定位到它。 */
-    'open-asset': [payload: { albumId: string; seq: number }]
+    'open-asset': [payload: { albumId: number; seq: number }]
     /** 打开全部媒体。 */
     'open-library': []
 }>()

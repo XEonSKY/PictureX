@@ -7,7 +7,7 @@
 import { computed, ref, watch } from 'vue'
 import type { AssetSummary } from '../../contracts'
 import type { AssetLayout } from '../asset-layout'
-import { useAssetScroll } from './use-asset-scroll'
+import { useAssetScroll, type AssetResizeAnchor } from './use-asset-scroll'
 import { useGridZoom } from './use-grid-zoom'
 import { resolveCustomListColumns, resolveListColumns, type AssetListColumn } from './list-columns'
 import { listContentHeight, listRowHeight, listRowY, listVisibleRange } from './list-geometry'
@@ -181,7 +181,106 @@ export function useAssetCollectionLayout(options: AssetCollectionLayoutOptions) 
         return listContentHeight(totalCount.value, gutter.value)
     })
 
-    const { onScroll, scrolling, beyondLoaded, resizing } = useAssetScroll({
+    /**
+     * 在视口宽度变化前，按当前几何记录视口顶部的锚点资产。
+     *
+     * 尺寸变化会改变列数、瓦片宽度与行距，同一个 scrollTop 在新几何下对应的是
+     * 列表中的另一批资产；先记下「哪一件资产在视口顶部、被裁掉多少」，新几何
+     * 算出它的新位置后再把滚动位置对回去，就能保持正在看的内容不动。
+     *
+     * @returns 锚点；列表布局或没有内容时返回 null
+     */
+    function captureResizeAnchor(): AssetResizeAnchor | null {
+        const start = startIndex.value
+        const itemCount = items().length
+        const top = scrollTop.value
+        if (itemCount === 0) {
+            return null
+        }
+        // 视口已远离已加载窗口（正在跨区 seek）：尺寸变化不抢锚点，交给常规 seek 逻辑落位。
+        const viewport = viewportHeight.value
+        if (top + viewport < windowTop.value - viewport || top > windowBottom.value + viewport) {
+            return null
+        }
+        if (layout() === 'grid') {
+            const { columns, stride } = matrixMetrics.value
+            const gutterValue = gutter.value
+            const row = Math.max(0, Math.floor((top - gutterValue) / Math.max(1, stride)))
+            const wanted = row * columns
+            // scrollTop 落在窗口上方时把锚点收进已加载窗口，避免引用未加载的下标。
+            const relative = Math.min(itemCount - 1, Math.max(0, wanted - start))
+            const absolute = start + relative
+            const tileTop = gutterValue + Math.floor(absolute / columns) * stride
+            return { layout: 'grid', index: absolute, offset: top - tileTop, startIndex: start }
+        }
+        if (layout() === 'masonry') {
+            const ordered = masonryGeometry.value.orderedTiles
+            if (ordered.length === 0) {
+                return null
+            }
+            // 二分找第一张底边越过视口顶部的瓦片，即当前视口顶部所在的那一张。
+            let low = 0
+            let high = ordered.length
+            while (low < high) {
+                const middle = (low + high) >> 1
+                const tile = ordered[middle]
+                if (tile && tile.y + tile.height <= top) {
+                    low = middle + 1
+                } else {
+                    high = middle
+                }
+            }
+            const anchor = ordered[Math.min(low, ordered.length - 1)]
+            if (!anchor) {
+                return null
+            }
+            return {
+                layout: 'masonry',
+                index: start + anchor.index,
+                offset: top - anchor.y,
+                startIndex: start,
+            }
+        }
+        return null
+    }
+
+    /**
+     * 按新几何把锚点资产放回视口顶部，并同步 scrollTop 状态。
+     *
+     * @param anchor 视口宽度变化前捕获的锚点
+     * @returns 无
+     */
+    function restoreResizeAnchor(anchor: AssetResizeAnchor): void {
+        // 尺寸变化途中窗口被 seek 替换或切换了布局：旧锚点已无意义，交给常规滚动逻辑处理。
+        if (layout() !== anchor.layout || startIndex.value !== anchor.startIndex) {
+            return
+        }
+        const relative = anchor.index - anchor.startIndex
+        if (relative < 0 || relative >= items().length) {
+            return
+        }
+        let tileTop: number
+        if (layout() === 'grid') {
+            tileTop =
+                gutter.value +
+                Math.floor(anchor.index / matrixMetrics.value.columns) * matrixMetrics.value.stride
+        } else {
+            const tile = masonryGeometry.value.tiles[relative]
+            if (!tile || tile.index !== relative) {
+                return
+            }
+            tileTop = tile.y
+        }
+        const maxScroll = Math.max(0, contentHeight.value - viewportHeight.value)
+        const next = Math.max(0, Math.min(maxScroll, Math.round(tileTop + anchor.offset)))
+        const element = scroller.value
+        if (element && Math.abs(element.scrollTop - next) >= 1) {
+            element.scrollTop = next
+        }
+        scrollTop.value = next
+    }
+
+    const { onScroll, scrolling, beyondLoaded, resizing, lastScrollEventAt } = useAssetScroll({
         scroller,
         viewportWidth,
         viewportHeight,
@@ -200,32 +299,45 @@ export function useAssetCollectionLayout(options: AssetCollectionLayoutOptions) 
             if (totalCount.value <= 0) {
                 return null
             }
+            let index: number
             if (layout() === 'masonry') {
                 const average = masonryBase.value.averageHeight
                 if (average <= 0) {
                     return null
                 }
-                const index = Math.round((offsetTop * masonryMetrics.value.columns) / average)
-                return Math.min(totalCount.value - 1, Math.max(0, index))
-            }
-            if (layout() === 'grid') {
+                index = Math.round((offsetTop * masonryMetrics.value.columns) / average)
+            } else if (layout() === 'grid') {
                 const row = Math.max(
                     0,
                     Math.floor((offsetTop - gutter.value) / matrixMetrics.value.stride),
                 )
-                return Math.min(totalCount.value - 1, row * columns.value)
+                index = row * columns.value
+            } else {
+                index = Math.floor(offsetTop / listRowHeight)
             }
-            return Math.min(
-                totalCount.value - 1,
-                Math.max(0, Math.floor(offsetTop / listRowHeight)),
-            )
+            index = Math.min(totalCount.value - 1, Math.max(0, index))
+            // 高度估算可能让目标落回当前窗口内部，导致 seek 被忽略并在空白区打转；
+            // 滚动在窗口上方/下方时强制把目标挪出当前窗口，确保切到相邻页。
+            const loadedStart = startIndex.value
+            const loadedEnd = loadedStart + Math.max(0, items().length - 1)
+            if (offsetTop < windowTop.value && index >= loadedStart) {
+                index = Math.max(0, loadedStart - 1)
+            } else if (offsetTop > windowBottom.value && index <= loadedEnd) {
+                index = Math.min(totalCount.value - 1, loadedEnd + 1)
+            }
+            return index
         },
         onSeek: (index) => options.onSeek(index),
+        captureResizeAnchor,
+        restoreResizeAnchor,
     })
 
     /** 提前一屏预取下一页，避免缩放/快速滚动到列表尾部时空白等待。 */
     let lastPrefetchAt = 0
-    watch([scrollTop, () => items().length], () => {
+    let lastObservedScrollTop = scrollTop.value
+    watch([scrollTop, () => items().length], ([top]) => {
+        const movedUp = top < lastObservedScrollTop
+        lastObservedScrollTop = top
         if (!options.hasMore() || options.loadingMore() || viewportHeight.value <= 0) {
             return
         }
@@ -238,8 +350,27 @@ export function useAssetCollectionLayout(options: AssetCollectionLayoutOptions) 
         ) {
             return
         }
+        const now = Date.now()
+        if (now - lastPrefetchAt < 180) {
+            return
+        }
+        // 视口接近已加载窗口顶部且前面还有内容：提前一屏多加载上一页，避免向上滚动出现空白。
+        const topDistance = scrollTop.value - windowTop.value
+        // 只认真实的用户向上滚动：seek、尺寸锚定会直接改写 scrollTop，不能误判为向上滚动
+        // 而在窗口顶部反复换页，否则同一批资产会在相邻两页之间来回跳动。
+        if (
+            movedUp &&
+            Date.now() - lastScrollEventAt() < 200 &&
+            topDistance < viewport * 1.5 &&
+            startIndex.value > 0 &&
+            !options.loadingMore()
+        ) {
+            lastPrefetchAt = now
+            options.onSeek(Math.max(0, startIndex.value - 1))
+            return
+        }
         const remaining = windowBottom.value - (scrollTop.value + viewportHeight.value)
-        if (remaining > viewportHeight.value * 1.5 || Date.now() - lastPrefetchAt < 400) {
+        if (remaining > viewportHeight.value * 2.5) {
             return
         }
         lastPrefetchAt = Date.now()

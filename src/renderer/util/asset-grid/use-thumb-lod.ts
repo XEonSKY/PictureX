@@ -11,7 +11,7 @@ export interface ThumbLodOptions {
     /** 当前布局 */
     layout: () => AssetLayout
     /** 宿主相册 id；为空表示跨相册（图库页），按每个瓦片自己的相册分组 */
-    albumId: () => string
+    albumId: () => number
     /** 瓦片显示宽度（CSS 像素） */
     tileWidth: () => number
     /** 是否强制最小档：矩阵缩放 ≤50% 且未开启严格清晰度时为真 */
@@ -68,7 +68,7 @@ const refineBatchLimit = 40
 /** 一条待预热任务：同一相册、同一档位的一批序号。 */
 interface WarmTask {
     /** 目标相册 */
-    readonly albumId: string
+    readonly albumId: number
     /** 缩略图档位 */
     readonly size: ThumbLodSize
     /** 资产序号 */
@@ -193,7 +193,7 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
      * @param seq 资产序号
      * @returns 去重键
      */
-    function warmKey(albumId: string, size: ThumbLodSize, seq: number): string {
+    function warmKey(albumId: number, size: ThumbLodSize, seq: number): string {
         return `${albumId}:${String(size)}:${String(seq)}`
     }
 
@@ -251,8 +251,8 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
             if (planned >= warmRoundLimit) {
                 break
             }
-            const albumId = options.albumId() !== '' ? options.albumId() : entry.item.albumId
-            if (albumId === '') {
+            const albumId = options.albumId() > 0 ? options.albumId() : entry.item.albumId
+            if (albumId <= 0) {
                 continue
             }
             const key = warmKey(albumId, size, entry.item.seq)
@@ -362,8 +362,8 @@ export function useThumbLod(options: ThumbLodOptions): ThumbLodState {
             if (existingUpgrade && existingUpgrade.tier >= target) {
                 continue
             }
-            const albumId = options.albumId() !== '' ? options.albumId() : entry.item.albumId
-            if (albumId === '') {
+            const albumId = options.albumId() > 0 ? options.albumId() : entry.item.albumId
+            if (albumId <= 0) {
                 continue
             }
             const groupKey = `${albumId}:${String(target)}`

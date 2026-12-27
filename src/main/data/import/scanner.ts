@@ -57,6 +57,9 @@ const temporarySuffixes = ['.tmp', '.part', '.crdownload', '.download', '~']
  * @returns 是否跳过
  */
 function shouldSkip(name: string, includeHidden: boolean): boolean {
+    if (name.startsWith('.px-import-')) {
+        return true
+    }
     if (!includeHidden && name.startsWith('.')) {
         return true
     }

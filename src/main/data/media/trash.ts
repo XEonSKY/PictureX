@@ -3,14 +3,13 @@ import { copyFile, mkdir, rename, rm, unlink } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { AppError } from '../../../renderer/contracts'
 import type { AppDatabase } from '../database'
-import { thumbsPrepare } from '../database/thumbs'
-import { syncAlbumAssets } from '../album/album-db'
-import { unbindAsset } from '../album/linked'
+import { openAlbumStore } from '../album/album-store'
+import { getAlbumRecord } from '../album/registry'
+import { addIgnoredLinkedKeys, unbindAsset } from '../album/linked'
 import { isPathInside } from '../util'
 import { coreLogger } from '../util/logger'
-import { queryInChunks } from '../util/in-chunks'
 import { toUnixSeconds } from '../util/time'
-import { withAlbumWriteLock } from '../locks'
+import { withAlbumRecordWriteLock } from '../locks'
 import { compactThumbPacks } from './thumbs/gc'
 
 /**
@@ -77,7 +76,7 @@ export interface PurgeAlbumTrashOptions {
     /** 应用数据库 */
     readonly database: AppDatabase
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 仅清理这些序号；未传时清理该相册全部已删除资产 */
     readonly seqs?: readonly number[]
     /** 数据目录，用于回收缩略图 pack 中的死字节；省略时跳过回收 */
@@ -111,7 +110,7 @@ export interface TrashOperationOptions {
     /** 应用数据库 */
     readonly database: AppDatabase
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 目标资产序号 */
     readonly seqs: readonly number[]
     /** 当前时间，便于测试 */
@@ -149,25 +148,16 @@ export function albumTrashFileName(seq: number, storageKey: string): string {
  * @param albumId 相册 ID
  * @returns 布局；相册不存在时返回 null
  */
-function albumLayoutOf(database: AppDatabase, albumId: string): AlbumLayout | null {
-    const row = database
-        .prepare('SELECT kind, root_path, data_dir FROM albums WHERE id = ?')
-        .get(albumId) as { kind: string; root_path: string; data_dir: string } | undefined
+function albumLayoutOf(database: AppDatabase, albumId: number): AlbumLayout | null {
+    const row = getAlbumRecord(database, albumId)
     if (!row) {
         return null
     }
-    // 示例相册等演示记录可能没有真实目录：此时只改数据库，不移动文件、也不加锁，
-    // 避免把 `.px` 写进进程工作目录。
-    const dataDir =
-        row.data_dir.length > 0
-            ? row.data_dir
-            : row.root_path.length > 0
-              ? join(row.root_path, '.px')
-              : ''
+    const isLoose = row.path.startsWith('px-loose://')
     return {
-        kind: row.kind,
-        mediaRoot: row.root_path.length > 0 ? resolve(row.root_path) : '',
-        dataDir,
+        kind: row.type === 'link' ? 'linked' : 'owned',
+        mediaRoot: row.type === 'link' ? (isLoose ? '' : resolve(row.path)) : resolve(row.path),
+        dataDir: row.type === 'normal' ? join(row.path, '.px') : '',
     }
 }
 
@@ -179,10 +169,6 @@ function albumLayoutOf(database: AppDatabase, albumId: string): AlbumLayout | nu
  * @param task 写操作
  * @returns 任务返回值
  */
-function runLocked<T>(layout: AlbumLayout, task: () => Promise<T>): Promise<T> {
-    return layout.dataDir.length > 0 ? withAlbumWriteLock(layout.dataDir, task) : task()
-}
-
 /**
  * 移动文件；跨盘（EXDEV）时退化为复制后删除。
  *
@@ -271,7 +257,9 @@ export async function deleteAssets(options: TrashOperationOptions): Promise<Dele
     if (!layout) {
         throw new AppError('NOT_FOUND', '相册不存在')
     }
-    return runLocked(layout, () => deleteAssetsLocked(layout, options))
+    return withAlbumRecordWriteLock(options.database, options.albumId, () =>
+        deleteAssetsLocked(layout, options),
+    )
 }
 
 /**
@@ -294,90 +282,88 @@ async function deleteAssetsLocked(
     }
     const now = options.now ?? Date.now()
     {
-        const rows = queryInChunks(seqs, (placeholders, batch) =>
-            options.database
-                .prepare(
-                    `SELECT seq, storage_key FROM assets
-                     WHERE album_id = ? AND deleted_at IS NULL AND seq IN (${placeholders})
-                     ORDER BY seq ASC`,
-                )
-                .all(options.albumId, ...batch),
-        ).flat() as unknown as TrashAssetRow[]
-        rows.sort((left, right) => left.seq - right.seq)
+        const seqSet = new Set(seqs)
+        const store = openAlbumStore(options.database, options.albumId)
+        const rows: TrashAssetRow[] = store
+            .listFiles({ includeDeleted: false })
+            .filter((row) => seqSet.has(row.file_id))
+            .sort((left, right) => left.file_id - right.file_id)
+            .map((row) => ({ seq: row.file_id, storage_key: row.storage_key }))
         if (rows.length === 0) {
             return { deleted: 0, moved: 0, seqs: [] }
         }
         if (layout.kind === 'linked') {
             // 关联/散装相册的媒体根是用户源目录：删除只解绑登记，绝不移动或改写源文件。
-            const deleted = options.database.transaction(() => {
+            const deleted = store.transaction(() => {
                 for (const row of rows) {
                     unbindAsset(options.database, options.albumId, row.seq)
                 }
                 return rows.length
             })
-            syncAlbumAssets(
-                options.database,
-                options.albumId,
-                rows.map((row) => row.seq),
-            )
+            if (layout.mediaRoot !== '') {
+                addIgnoredLinkedKeys(
+                    options.database,
+                    options.albumId,
+                    rows.map((row) => row.storage_key),
+                )
+            }
             return { deleted, moved: 0, seqs: rows.map((row) => row.seq) }
         }
-        // 先提交数据库、再移动文件：事务失败时文件仍留在原位，界面报失败也不会
-        // 出现「记录还在、文件却已经进了回收站」的半删除状态。
-        const deleted = options.database.transaction(() => {
-            const update = options.database.prepare(
-                `UPDATE assets SET deleted_at = ?
-                 WHERE album_id = ? AND seq = ? AND deleted_at IS NULL`,
-            )
-            let count = 0
-            for (const row of rows) {
-                const result = update.run(toUnixSeconds(now), options.albumId, row.seq) as {
-                    changes: number | bigint
-                }
-                count += Number(result.changes)
+        const trashDir = albumTrashDir(layout.dataDir)
+        const movedRows: { row: TrashAssetRow; source: string; target: string }[] = []
+        const deletedRows: TrashAssetRow[] = []
+        const readyDirs = new Set<string>()
+        for (const row of rows) {
+            const source = resolve(layout.mediaRoot, row.storage_key)
+            if (!isPathInside(layout.mediaRoot, source) || !existsSync(source)) {
+                deletedRows.push(row)
+                continue
             }
-            return count
-        })
-        syncAlbumAssets(
-            options.database,
-            options.albumId,
-            rows.map((row) => row.seq),
-        )
-        let moved = 0
-        if (layout.kind === 'owned') {
-            const trashDir = albumTrashDir(layout.dataDir)
-            // 文件移动按有限并发执行，大批量删除不再逐文件串行等待；
-            // 目录由 moveFile 按需创建一次（没有可移动文件时不创建空 trash 目录）。
-            const readyDirs = new Set<string>()
-            const moveConcurrency = Math.min(8, rows.length)
-            let cursor = 0
-            const workers = Array.from({ length: moveConcurrency }, async () => {
-                for (;;) {
-                    const row = rows[cursor]
-                    cursor += 1
-                    if (row === undefined) {
-                        return
-                    }
-                    const source = resolve(layout.mediaRoot, row.storage_key)
-                    if (!isPathInside(layout.mediaRoot, source) || !existsSync(source)) {
-                        continue
-                    }
-                    try {
-                        await moveFile(
-                            source,
-                            join(trashDir, albumTrashFileName(row.seq, row.storage_key)),
-                            readyDirs,
-                        )
-                        moved += 1
-                    } catch {
-                        // 移动失败时记录已经是删除状态：恢复流程先看回收站、再看原位，
-                        // 文件留在原位的行会被原位找回并重新绑定同一存储键。
-                    }
+            const target = join(trashDir, albumTrashFileName(row.seq, row.storage_key))
+            try {
+                await moveFile(source, target, readyDirs)
+                movedRows.push({ row, source, target })
+                deletedRows.push(row)
+            } catch (error) {
+                coreLogger.warn('Failed to move asset into trash; keeping asset active', {
+                    albumId: options.albumId,
+                    seq: row.seq,
+                    error: error instanceof Error ? error.message : String(error),
+                })
+            }
+        }
+        if (deletedRows.length === 0) {
+            return { deleted: 0, moved: 0, seqs: [] }
+        }
+        try {
+            store.transaction(() => {
+                for (const row of deletedRows) {
+                    store.updateFile(row.seq, { deleted_at: toUnixSeconds(now) })
                 }
             })
-            await Promise.all(workers)
+        } catch (error) {
+            // 数据库未提交时把已移动文件搬回原位，避免行仍活动但文件已不在根目录。
+            for (const movedRow of movedRows.reverse()) {
+                try {
+                    await moveFile(movedRow.target, movedRow.source)
+                } catch (rollbackError) {
+                    coreLogger.warn('Failed to restore file after trash transaction rollback', {
+                        albumId: options.albumId,
+                        seq: movedRow.row.seq,
+                        error:
+                            rollbackError instanceof Error
+                                ? rollbackError.message
+                                : String(rollbackError),
+                    })
+                }
+            }
+            throw error
         }
-        return { deleted, moved, seqs: rows.map((row) => row.seq) }
+        return {
+            deleted: deletedRows.length,
+            moved: movedRows.length,
+            seqs: deletedRows.map((row) => row.seq),
+        }
     }
 }
 
@@ -417,21 +403,19 @@ export async function restoreAssets(options: TrashOperationOptions): Promise<Res
     if (seqs.length === 0) {
         return { restored: 0, moved: 0, seqs: [], failed: [] }
     }
-    return runLocked(layout, async () => {
-        const rows = queryInChunks(seqs, (placeholders, batch) =>
-            options.database
-                .prepare(
-                    `SELECT seq, storage_key FROM assets
-                     WHERE album_id = ? AND deleted_at IS NOT NULL AND seq IN (${placeholders})
-                     ORDER BY seq ASC`,
-                )
-                .all(options.albumId, ...batch),
-        ).flat() as unknown as TrashAssetRow[]
-        rows.sort((left, right) => left.seq - right.seq)
+    return withAlbumRecordWriteLock(options.database, options.albumId, async () => {
+        const seqSet = new Set(seqs)
+        const store = openAlbumStore(options.database, options.albumId)
+        const rows: TrashAssetRow[] = store
+            .listFiles({ includeDeleted: true })
+            .filter((row) => row.deleted_at !== null && seqSet.has(row.file_id))
+            .sort((left, right) => left.file_id - right.file_id)
+            .map((row) => ({ seq: row.file_id, storage_key: row.storage_key }))
         if (rows.length === 0) {
             return { restored: 0, moved: 0, seqs: [], failed: [] }
         }
         let moved = 0
+        const movedFiles: { source: string; destination: string }[] = []
         /** 已确保存在的目标目录，避免每个文件都重复 mkdir。 */
         const readyDirs = new Set<string>()
         /** 目标位置被占用而改了名的资产：文件新路径必须回写库中，否则记录与磁盘不一致。 */
@@ -465,6 +449,7 @@ export async function restoreAssets(options: TrashOperationOptions): Promise<Res
                     const destination = availablePath(target)
                     await moveFile(source, destination, readyDirs)
                     moved += 1
+                    movedFiles.push({ source, destination })
                     if (destination !== target) {
                         renamed.set(row.seq, {
                             storageKey: relative(layout.mediaRoot, destination)
@@ -484,29 +469,39 @@ export async function restoreAssets(options: TrashOperationOptions): Promise<Res
             }
         }
         const restoredSeqs = restorable.map((row) => row.seq)
-        const restored = options.database.transaction(() => {
-            const update = options.database.prepare(
-                `UPDATE assets SET deleted_at = NULL
-                 WHERE album_id = ? AND seq = ? AND deleted_at IS NOT NULL`,
-            )
-            const updatePath = options.database.prepare(
-                `UPDATE assets SET storage_key = ?, filename = ?
-                 WHERE album_id = ? AND seq = ?`,
-            )
-            let count = 0
-            for (const row of restorable) {
-                const result = update.run(options.albumId, row.seq) as {
-                    changes: number | bigint
+        let restored: number
+        try {
+            restored = store.transaction(() => {
+                let count = 0
+                for (const row of restorable) {
+                    store.updateFile(row.seq, { deleted_at: null })
+                    count += 1
+                    const next = renamed.get(row.seq)
+                    if (next) {
+                        store.updateFile(row.seq, { storage_key: next.storageKey })
+                    }
                 }
-                count += Number(result.changes)
-                const next = renamed.get(row.seq)
-                if (next) {
-                    updatePath.run(next.storageKey, next.filename, options.albumId, row.seq)
+                return count
+            })
+        } catch (error) {
+            for (const movedFile of movedFiles.reverse()) {
+                try {
+                    await moveFile(movedFile.destination, movedFile.source)
+                } catch (rollbackError) {
+                    coreLogger.warn(
+                        'Failed to move restored file back after transaction rollback',
+                        {
+                            albumId: options.albumId,
+                            error:
+                                rollbackError instanceof Error
+                                    ? rollbackError.message
+                                    : String(rollbackError),
+                        },
+                    )
                 }
             }
-            return count
-        })
-        syncAlbumAssets(options.database, options.albumId, restoredSeqs)
+            throw error
+        }
         return { restored, moved, seqs: restoredSeqs, failed }
     })
 }
@@ -533,65 +528,25 @@ export async function purgeAlbumTrash(
         return { removed: 0, reclaimedBytes: 0, seqs: [] }
     }
 
-    const outcome = await runLocked(layout, async () => {
-        const rows =
-            seqs === undefined
-                ? (options.database
-                      .prepare(
-                          `SELECT seq, storage_key FROM assets
-                           WHERE album_id = ? AND deleted_at IS NOT NULL
-                           ORDER BY seq ASC`,
-                      )
-                      .all(options.albumId) as unknown as TrashAssetRow[])
-                : (queryInChunks(seqs, (placeholders, batch) =>
-                      options.database
-                          .prepare(
-                              `SELECT seq, storage_key FROM assets
-                               WHERE album_id = ? AND deleted_at IS NOT NULL AND seq IN (${placeholders})
-                               ORDER BY seq ASC`,
-                          )
-                          .all(options.albumId, ...batch),
-                  ).flat() as unknown as TrashAssetRow[])
-        rows.sort((left, right) => left.seq - right.seq)
+    const outcome = await withAlbumRecordWriteLock(options.database, options.albumId, async () => {
+        const store = openAlbumStore(options.database, options.albumId)
+        const wanted = seqs === undefined ? null : new Set(seqs)
+        const rows: TrashAssetRow[] = store
+            .listFiles({ includeDeleted: true })
+            .filter(
+                (row) => row.deleted_at !== null && (wanted === null || wanted.has(row.file_id)),
+            )
+            .sort((left, right) => left.file_id - right.file_id)
+            .map((row) => ({ seq: row.file_id, storage_key: row.storage_key }))
         if (rows.length === 0) {
             return { removed: 0, rows, failed: [] as PurgeTrashFailure[] }
         }
 
-        // 注意：thumbs.thumb_index 通过 ATTACH 挂在同一连接上，但 app.db 是 WAL 且跨库提交无原子性保证；
-        // 崩溃时可能残留索引死条目，依赖缩略图完整性扫描（ensureThumbPackIndex）在下次预热时自愈（ENG-23）。
-        const removed = options.database.transaction(() => {
-            const deleteAsset = options.database.prepare(
-                'DELETE FROM assets WHERE album_id = ? AND seq = ?',
-            )
-            const deleteTags = options.database.prepare(
-                'DELETE FROM asset_tags WHERE album_id = ? AND asset_seq = ?',
-            )
-            const deleteThumbs = thumbsPrepare(
-                options.database,
-                'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
-            )
-            let count = 0
-            for (const row of rows) {
-                const result = deleteAsset.run(options.albumId, row.seq) as {
-                    changes: number | bigint
-                }
-                count += Number(result.changes)
-                deleteTags.run(options.albumId, row.seq)
-                deleteThumbs.run(options.albumId, row.seq)
-            }
-            return count
-        })
-
-        syncAlbumAssets(
-            options.database,
-            options.albumId,
-            rows.map((row) => row.seq),
-        )
-
-        // 先提交数据库再删除文件：删除失败只会留下孤儿文件，
-        // 不会出现「文件已消失但记录仍在」的坏状态。
+        // 先删除文件再删除索引：文件被占用时保留数据库行，用户可重试；
+        // 文件已删而数据库删除失败时，下一次 force rm 也会成功并补删行。
         const trashDir = albumTrashDir(layout.dataDir)
         const failed: PurgeTrashFailure[] = []
+        const removedRows: TrashAssetRow[] = []
         for (const row of rows) {
             const candidates = [join(trashDir, albumTrashFileName(row.seq, row.storage_key))]
             // 关联相册的媒体根就是用户源目录：物理清理绝不能碰源文件，只清理回收站副本。
@@ -601,6 +556,7 @@ export async function purgeAlbumTrash(
                     candidates.push(original)
                 }
             }
+            let allRemoved = true
             for (const path of candidates) {
                 try {
                     await rm(path, { force: true })
@@ -608,6 +564,7 @@ export async function purgeAlbumTrash(
                     // 删除失败不能静默吞掉：返回给前端并保留日志，用户可据此重试或排查占用。
                     const reason = error instanceof Error ? error.message : String(error)
                     failed.push({ seq: row.seq, path, reason })
+                    allRemoved = false
                     coreLogger.warn('Failed to remove purged asset file', {
                         albumId: options.albumId,
                         seq: row.seq,
@@ -616,18 +573,37 @@ export async function purgeAlbumTrash(
                     })
                 }
             }
+            if (allRemoved) {
+                removedRows.push(row)
+            }
         }
-        return { removed, rows, failed }
+        let removed = 0
+        if (removedRows.length > 0) {
+            removed = store.transaction(() => {
+                let count = 0
+                for (const row of removedRows) {
+                    store.deleteFile(row.seq)
+                    count += 1
+                }
+                return count
+            })
+        }
+        return { removed, rows: removedRows, failed }
     })
 
     // 没有实际删除任何行时不必扫描并重写缩略图 pack。
     if (outcome.removed === 0) {
-        return { removed: 0, reclaimedBytes: 0, seqs: [] }
+        return {
+            removed: 0,
+            reclaimedBytes: 0,
+            seqs: [],
+            ...(outcome.failed.length > 0 ? { failed: outcome.failed } : {}),
+        }
     }
     let reclaimedBytes = 0
     if (options.dataDir !== undefined) {
         try {
-            reclaimedBytes = (await compactThumbPacks(options.database, options.dataDir)).bytes
+            reclaimedBytes = (await compactThumbPacks(options.dataDir)).bytes
         } catch (error) {
             // 数据库删除已提交，缩略图回收失败不能把整体清理伪装成失败导致用户重复操作。
             coreLogger.warn('Failed to compact thumb packs after trash purge', {

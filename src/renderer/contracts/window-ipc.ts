@@ -118,6 +118,7 @@ export const saveBytesPayloadSchema = z.object({
  */
 export const windowIpcPayloads = {
     [windowIpcChannels.appRendererLog]: rendererConsolePayloadSchema,
+    [windowIpcChannels.appShowItemInFolder]: stringPayloadSchema,
     [windowIpcChannels.appApplyAppearance]: appearancePayloadSchema,
     [windowIpcChannels.appApplyLanguage]: languagePayloadSchema,
     [windowIpcChannels.appApplyNetwork]: networkPayloadSchema,

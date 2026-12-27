@@ -83,25 +83,37 @@ async function ensureThumbPack(path: string): Promise<void> {
  * @returns 位置信息列表
  */
 export async function appendThumbs(path: string, items: readonly Buffer[]): Promise<ThumbEntry[]> {
+    return withThumbPackLock(path, () => appendThumbsWithinLock(path, items))
+}
+
+/**
+ * 在已持有 pack 锁时追加条目，供需要把追加与索引提交放进同一临界区的调用方使用。
+ *
+ * @param path pack 路径
+ * @param items 缩略图字节列表
+ * @returns 位置信息列表
+ */
+export async function appendThumbsWithinLock(
+    path: string,
+    items: readonly Buffer[],
+): Promise<ThumbEntry[]> {
     if (items.length === 0) {
         return []
     }
-    return withThumbPackLock(path, async () => {
-        await ensureThumbPack(path)
-        const base = (await stat(path)).size
-        const chunks: Buffer[] = []
-        const entries: ThumbEntry[] = []
-        let offset = base
-        for (const data of items) {
-            const header = Buffer.alloc(4)
-            header.writeUInt32LE(data.length, 0)
-            chunks.push(header, data)
-            entries.push({ offset: offset + 4, length: data.length, crc32: crc32(data) })
-            offset += 4 + data.length
-        }
-        await appendFile(path, Buffer.concat(chunks))
-        return entries
-    })
+    await ensureThumbPack(path)
+    const base = (await stat(path)).size
+    const chunks: Buffer[] = []
+    const entries: ThumbEntry[] = []
+    let offset = base
+    for (const data of items) {
+        const header = Buffer.alloc(4)
+        header.writeUInt32LE(data.length, 0)
+        chunks.push(header, data)
+        entries.push({ offset: offset + 4, length: data.length, crc32: crc32(data) })
+        offset += 4 + data.length
+    }
+    await appendFile(path, Buffer.concat(chunks))
+    return entries
 }
 
 /**
@@ -214,6 +226,48 @@ export async function listThumbEntries(path: string): Promise<ThumbEntry[]> {
         return entries
     } finally {
         await handle.close()
+    }
+}
+
+/**
+ * 校验 pack 的完整条目链：从魔数后逐条读取长度，要求恰好消费到文件末尾。
+ *
+ * `listThumbEntries` 对截断文件会降级返回已读部分；健康检查需要区分“部分可读”与完整包，
+ * 否则中段损坏的 pack 会一直保持 ready 状态。
+ *
+ * @param path pack 路径
+ * @returns 结构完整时为 true
+ */
+export async function isThumbPackStructureValid(path: string): Promise<boolean> {
+    const inspection = inspectLocalFile(path, {
+        minBytes: thumbPackMagic.length + 1,
+        magic: thumbPackMagic,
+    })
+    if (inspection.state !== 'ready') {
+        return false
+    }
+    let handle: FileHandle | undefined
+    try {
+        handle = await openFile(path, 'r')
+        const size = inspection.size
+        const header = Buffer.alloc(4)
+        let offset = thumbPackMagic.length
+        while (offset + 4 <= size) {
+            const { bytesRead } = await handle.read(header, 0, 4, offset)
+            if (bytesRead !== 4) {
+                return false
+            }
+            const length = header.readUInt32LE(0)
+            if (length <= 0 || offset + 4 + length > size) {
+                return false
+            }
+            offset += 4 + length
+        }
+        return offset === size
+    } catch {
+        return false
+    } finally {
+        await handle?.close()
     }
 }
 

@@ -57,7 +57,7 @@ export interface UseHomeNavigationOptions {
     /** 打开相册 */
     openAlbum: (album: AlbumSummary) => void
     /** 按相册 ID 打开相册 */
-    openAlbumById: (albumId: string) => Promise<AlbumSummary | null>
+    openAlbumById: (albumId: number) => Promise<AlbumSummary | null>
     /** 定位资产序号并打开查看器 */
     revealAsset: (seq: number) => Promise<void>
     /** 刷新当前相册资产 */
@@ -174,7 +174,7 @@ export function useHomeNavigation(options: UseHomeNavigationOptions): void {
      */
     function onOpenAlbum(event: Event): void {
         const detail = (event as CustomEvent<AlbumSummary | undefined>).detail
-        if (!detail || typeof detail.id !== 'string') {
+        if (!detail || typeof detail.id !== 'number') {
             // 按相册 ID 请求时没有摘要随行，事件路径也要能接住。
             const albumId = consumePendingAssetAlbumId()
             const seq = consumePendingAssetSeq()

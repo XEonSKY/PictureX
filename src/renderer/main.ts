@@ -5,6 +5,7 @@ import './styles/base.css'
 import App from './App.vue'
 import { installConsoleForwarding } from './util/console-forward'
 import { installRuntimeErrorReporting, reportError } from './util/errors'
+import { initialLocaleReady } from './util/i18n'
 
 // 桌面端 picturex 由 preload 注入；无浏览器 HTTP 宿主。
 
@@ -18,4 +19,8 @@ app.directive('px-scrollbar', vPxScrollbar)
 app.config.errorHandler = (error, _instance, info) => {
     reportError(error, { source: 'vue', info })
 }
-app.mount('#app')
+void initialLocaleReady
+    .catch(() => undefined)
+    .finally(() => {
+        app.mount('#app')
+    })

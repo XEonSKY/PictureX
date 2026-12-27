@@ -4,7 +4,6 @@ import {
     pixivCachePartitionSchema,
     pixivImageBodySchema,
     pixivImageUsageSchema,
-    pixivRestoreResultSchema,
     pixivTagCoverSourceSchema,
     pixivTagDetailSchema,
     pixivTagIconSchema,
@@ -97,17 +96,6 @@ describe('Pixiv 0.3 标签与补全契约', () => {
                 coverFetchedAt: 1_700_000_000_000,
             }),
         ).toMatchObject({ coverLocalUrl: null, coverSource: 'remote' })
-    })
-
-    it('补全结果在缺页补全计数上追加缩略图与源文件计数', () => {
-        const parsed = pixivRestoreResultSchema.parse({
-            works: 2,
-            downloaded: 3,
-            failed: 1,
-            skipped: 0,
-        })
-        expect(parsed.thumbs).toBe(0)
-        expect(parsed.originals).toBe(0)
     })
 })
 

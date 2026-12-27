@@ -8,7 +8,7 @@ import { describeIpcError } from '../util/ipc-error'
 /** Component props. */
 const props = defineProps<{
     /** Album id. */
-    albumId: string
+    albumId: number
     /** Asset sequence, null when nothing is selected. */
     seq: number | null
     /** Dialog visibility. */

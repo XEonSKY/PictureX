@@ -17,7 +17,7 @@ const WARM_DELAY_MS = 120
 /** 等待中的预热项。 */
 interface PendingCover {
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 完成回调：是否真的生成了新缩略图 */
@@ -37,7 +37,7 @@ let timer: ReturnType<typeof setTimeout> | null = null
  * @param seq 资产序号
  * @returns 是否新生成 1024 档缩略图
  */
-export function warmPixivCover(albumId: string, seq: number): Promise<boolean> {
+export function warmPixivCover(albumId: number, seq: number): Promise<boolean> {
     const key = `${albumId}:${String(seq)}`
     if (warmedKeys.has(key)) {
         return Promise.resolve(false)
@@ -67,7 +67,7 @@ async function flush(): Promise<void> {
     if (batch.length === 0) {
         return
     }
-    const byAlbum = new Map<string, PendingCover[]>()
+    const byAlbum = new Map<number, PendingCover[]>()
     for (const entry of batch) {
         const list = byAlbum.get(entry.albumId)
         if (list) {

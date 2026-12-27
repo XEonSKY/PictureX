@@ -9,14 +9,12 @@ import type {
     PixivCacheStats,
     PixivConnectionMode,
     PixivConnectionTest,
-    PixivDownloadBody,
     PixivExportResult,
     PixivFeedKind,
     PixivIllustDetail,
     PixivImageBody,
     PixivImageResult,
     PixivImportResult,
-    PixivLibrarySyncResult,
     PixivMe,
     PixivCommentPage,
     PixivOnlineWorkPage,
@@ -38,7 +36,6 @@ import type {
 import {
     clearPixivCacheRoute,
     convertUgoiraRoute,
-    downloadPixivWorksRoute,
     exportPixivRoute,
     importPixivRoute,
     getAssetPixivRoute,
@@ -83,9 +80,6 @@ import {
     setPixivConnectionRoute,
     setPixivFollowRoute,
     setPixivWorkTagsRoute,
-    syncAssetPixivRoute,
-    syncPixivLibraryRoute,
-    syncPixivRoute,
     testPixivConnectionRoute,
 } from '../../contracts'
 import { buildQueryObject } from '../../contracts'
@@ -196,84 +190,15 @@ export function logoutPixiv(): Promise<PixivStatus> {
 }
 
 /**
- * 同步相册中资产的 Pixiv 元数据。
- *
- * 默认只写元数据，不下载任何原图；缺页原图改由相册内「补全缺页原图」手动触发
- * （见 `lib/api/pixiv-fill.ts`）。只有内部工具确实需要顺带补页时才传 true。
- *
- * @param albumId 相册 ID
- * @param options 可选序号、数量上限与是否下载缺失分P
- * @returns 后台同步任务 ID
- */
-export function syncPixiv(
-    albumId: string,
-    options: { seqs?: number[]; limit?: number; downloadMissingPages?: boolean } = {},
-): Promise<{ taskId: string }> {
-    return requestData<{ taskId: string }>(
-        createRequest(
-            syncPixivRoute,
-            { albumId: albumId },
-            {
-                body: {
-                    ...(options.seqs && options.seqs.length > 0 ? { seqs: options.seqs } : {}),
-                    limit: options.limit ?? 100,
-                    downloadMissingPages: options.downloadMissingPages ?? false,
-                },
-            },
-        ),
-    )
-}
-
-/**
- * 同步 Pixiv 收藏资料库到本地库。
- *
- * 只把作品元数据（标题、作者、页数、标签、缩略图）写入本地 `pixiv_illusts`；
- * 页面与作品库一律只读本地数据。按需轻量增量更新（每次最多 5 页），不创建后台任务。
- *
- * @returns 本次同步结果
- */
-export function syncPixivLibrary(): Promise<PixivLibrarySyncResult> {
-    return requestData<PixivLibrarySyncResult>(createRequest(syncPixivLibraryRoute))
-}
-
-/**
  * 读取资产在本地的 Pixiv 作品信息（纯本地，不联网）。
  *
  * @param albumId 相册 ID
  * @param seq 资产序号
  * @returns 本地缓存的作品信息；资产未关联作品时为 null
  */
-export async function getAssetPixiv(albumId: string, seq: number): Promise<PixivWork | null> {
+export async function getAssetPixiv(albumId: number, seq: number): Promise<PixivWork | null> {
     const result = await requestData<{ work: PixivWork | null }>(
         createRequest(getAssetPixivRoute, { albumId: albumId, seq: String(seq) }),
-    )
-    return result.work
-}
-
-/**
- * 同步单个资产的 Pixiv 作品信息。
- *
- * 本地已有完整数据时引擎直接返回本地结果，不请求上游；refresh 为 true 时强制重拉。
- * 上游失败按引擎错误码抛出，调用方负责错误态与重试。
- *
- * @param albumId 相册 ID
- * @param seq 资产序号
- * @param refresh 是否强制重新拉取上游详情
- * @returns 同步后的作品信息；资产没有作品号时引擎返回错误
- */
-export async function syncAssetPixiv(
-    albumId: string,
-    seq: number,
-    refresh = false,
-): Promise<PixivWork | null> {
-    const result = await requestData<{ work: PixivWork | null }>(
-        createRequest(
-            syncAssetPixivRoute,
-            { albumId: albumId, seq: String(seq) },
-            {
-                body: refresh ? { refresh: true } : {},
-            },
-        ),
     )
     return result.work
 }
@@ -936,18 +861,6 @@ export function listPixivRelated(
     })
     return requestData<PixivOnlineWorkPage>(
         createRequest(listPixivRelatedRoute, { illustId }, { query }),
-    )
-}
-
-/**
- * 批量下载作品到相册或文件夹。
- *
- * @param body 作品号列表、目标位置与两个开关
- * @returns 任务 ID
- */
-export function downloadPixivWorks(body: PixivDownloadBody): Promise<{ taskId: string }> {
-    return requestData<{ taskId: string }>(
-        createRequest(downloadPixivWorksRoute, {}, { body: { ...body } }),
     )
 }
 

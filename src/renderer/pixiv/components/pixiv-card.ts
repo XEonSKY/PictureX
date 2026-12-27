@@ -28,7 +28,7 @@ export interface PixivCardItem {
     /** 本地封面（pxasset 签名地址），本机有资产时优先使用 */
     coverUrl: string | null
     /** 本地封面所在的相册；没有本地资产时为 null */
-    localAlbumId: string | null
+    localAlbumId: number | null
     /** 本地封面对应的资产序号；没有本地资产时为 null */
     localSeq: number | null
     /** 上游缩略图原始地址，必须经代理后展示 */
@@ -162,7 +162,7 @@ export function cardAsAsset(card: PixivCardItem, index: number): AssetSummary {
     const width = Math.max(1, Math.round(1000 * aspect))
     return {
         id: card.illustId,
-        albumId: card.localAlbumId ?? '',
+        albumId: card.localAlbumId ?? 0,
         seq: card.localSeq ?? index,
         filename: card.title,
         kind: 'image',

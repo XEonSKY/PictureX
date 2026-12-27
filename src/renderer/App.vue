@@ -839,7 +839,7 @@ onMounted(() => {
         refreshIndicators()
         invalidateResource('dashboard.summary')
         invalidateResource('home.albums.firstPage')
-        dispatchAppEvent(APP_EVENTS.libraryChanged, { kind: 'asset.field', albumId: '' })
+        dispatchAppEvent(APP_EVENTS.libraryChanged, { kind: 'asset.field', albumId: 0 })
     })
     // 指标与消息刷新已在 onKernelReady 内首次调用，这里不再重复请求。
 })
@@ -850,7 +850,7 @@ onMounted(() => {
  * @param albumId 相册 ID
  * @returns 无
  */
-function openAlbumFromNotification(albumId: string): void {
+function openAlbumFromNotification(albumId: number): void {
     requestOpenAlbumById(albumId)
 }
 

@@ -31,6 +31,17 @@ asarUnpack:
     - '**/*.node'
     - node_modules/sharp/**
     - node_modules/@img/**
+    # sharp 的 ESM 入口在运行时 import detect-libc 与 semver；npm 可能把它们提升到根
+    # node_modules，不随 sharp/** 解包，unpacked 里的 worker 加载 sharp 时会解析失败。
+    - node_modules/detect-libc/**
+    - node_modules/semver/**
+    # HEIC/HEIF 预览由 decode-worker 从 unpacked 路径加载 heic-convert；
+    # 其运行时会继续加载这些依赖，npm 提升到根目录的包也必须一起解包。
+    - node_modules/heic-convert/**
+    - node_modules/heic-decode/**
+    - node_modules/jpeg-js/**
+    - node_modules/pngjs/**
+    - node_modules/libheif-js/**
     - node_modules/ffmpeg-static/**
     - node_modules/ffprobe-static/**
     # 计算/解码 worker 由 utilityProcess 启动（可选 PX_WORKER_POOL=child 仍走子进程），需要能在
@@ -38,6 +49,7 @@ asarUnpack:
     - dist/out/desktop/main/hash-worker.js
     - dist/out/desktop/main/analyze-worker.js
     - dist/out/desktop/main/decode-worker.js
+    - dist/out/desktop/main/encode-worker.js
     - dist/out/desktop/main/chunks/**
 fileAssociations:
     - ext:

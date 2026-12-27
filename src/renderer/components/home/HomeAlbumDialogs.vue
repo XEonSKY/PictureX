@@ -27,7 +27,7 @@ const emit = defineEmits<{
     /** 相册重命名完成。 */
     renamed: [album: AlbumSummary]
     /** 相册已移除。 */
-    removed: [albumId: string]
+    removed: [albumId: number]
 }>()
 
 /** 探测路径变化的防抖时长，单位毫秒。 */
@@ -64,17 +64,21 @@ const createTitle = computed<string>(() =>
 
 /** 新建对话框确认文案。 */
 const createOkText = computed<string>(() =>
-    formMode.value === 'linked' ? t('album.linkAction') : t('common.create'),
+    formMode.value === 'linked'
+        ? probeResult.value?.embedded === true && probeResult.value.registered === false
+            ? t('album.rebuildAction')
+            : t('album.linkAction')
+        : t('common.create'),
 )
 
 /** 关联形态的提示：根据探测结果说明数据会落在哪里。 */
 const probeNotice = computed<string | null>(() => {
-    if (formMode.value !== 'linked') {
-        return null
-    }
     const result = probeResult.value
     if (!result) {
         return null
+    }
+    if (formMode.value === 'owned') {
+        return result.exists && result.embedded ? t('album.probeEmbedded') : null
     }
     if (!result.exists) {
         return t('album.probeMissing')

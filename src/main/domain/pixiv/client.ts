@@ -50,16 +50,6 @@ export function isPixivRateLimitError(error: unknown): boolean {
     return error instanceof AppError && error.code === 'RATE_LIMITED'
 }
 
-/**
- * 读取限流错误建议的等待时间。
- *
- * @param error 捕获的错误
- * @returns 等待毫秒；非限流错误或未提供时为 0
- */
-export function pixivRateLimitWaitMs(error: unknown): number {
-    return error instanceof RetryableError ? error.retryAfterMs : 0
-}
-
 /** 自适应间隔上限。 */
 const MAX_ADAPTIVE_INTERVAL_MS = 8_000
 

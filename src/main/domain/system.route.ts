@@ -18,6 +18,8 @@ import {
 } from '../../renderer/contracts'
 import { thumbTiers } from '../asset-rows'
 import { type AppDatabase } from '../data/database'
+import { thumbCacheSizes } from '../data/database/cache-schema'
+import { openThumbsCacheDatabase } from '../data/database/thumbs'
 import { thumbPackSize } from '../data/media/thumbs/cache'
 import { listLogFilesAsync, readLogFileTailAsync } from '../system/log-files'
 import { clearEngineLogs, exportEngineLogs } from '../system/log-export'
@@ -72,14 +74,21 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
                 return 0
             }
         }
-        const thumbRow = database
-            .prepare(
-                `SELECT COUNT(*) AS total,
-                    COALESCE(SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END), 0) AS failed
-                 FROM thumbs.thumb_index`,
-            )
-            .get() as { total: number; failed: number }
         const cacheRoot = join(options.dataDir, 'cache')
+        const thumbsDb = openThumbsCacheDatabase(cacheRoot)
+        let thumbRows = 0
+        let thumbFailed = 0
+        for (const size of thumbCacheSizes) {
+            const row = thumbsDb
+                .prepare(
+                    `SELECT COUNT(*) AS total,
+                        COALESCE(SUM(CASE WHEN state = 'failed' THEN 1 ELSE 0 END), 0) AS failed
+                     FROM thumbs WHERE size = ?`,
+                )
+                .get(size) as { total: number; failed: number } | undefined
+            thumbRows += Number(row?.total ?? 0)
+            thumbFailed += Number(row?.failed ?? 0)
+        }
         let packBytes = 0
         for (const size of thumbTiers) {
             packBytes += await thumbPackSize(cacheRoot, size)
@@ -121,8 +130,8 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
             uptimeMs: Date.now() - startedAt,
             dbBytes: fileBytes(dbPath),
             thumb: {
-                rows: thumbRow.total,
-                failed: thumbRow.failed,
+                rows: thumbRows,
+                failed: thumbFailed,
                 packBytes,
             },
             logs: {

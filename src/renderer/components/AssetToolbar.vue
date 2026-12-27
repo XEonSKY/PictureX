@@ -29,7 +29,7 @@ const DEBOUNCE_MS = 250
 /** 组件属性。 */
 const props = defineProps<{
     /** 目标相册 ID。 */
-    albumId: string
+    albumId: number
 }>()
 
 /** 检索关键词双向绑定。 */

@@ -13,6 +13,8 @@ import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { nowSeconds, toUnixSeconds } from '../util/time'
+import type { AppDatabase } from '../database'
+import { getAlbumRecord } from '../album/registry'
 
 /** 默认判定锁陈旧的毫秒阈值。 */
 export const DEFAULT_STALE_LOCK_MS = 10 * 60_000
@@ -394,4 +396,35 @@ export async function withAlbumWriteLock<T>(
         clearInterval(timer)
         handle.release()
     }
+}
+
+/**
+ * 按应用库中的相册登记获取对应写入锁。
+ *
+ * 普通相册继续使用 `<相册根>/.px/lock`，与导入、回收站、编辑共用同一把锁；
+ * 关联相册没有 `.px` 数据目录，使用数据根下独立的每册锁目录。
+ *
+ * @typeParam T 任务返回值类型
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param task 写操作
+ * @param options 获取参数
+ * @returns 任务返回值
+ * @throws {Error} 相册不存在、获取锁超时或任务抛出时透传
+ */
+export async function withAlbumRecordWriteLock<T>(
+    database: AppDatabase,
+    albumId: number,
+    task: () => Promise<T>,
+    options: FileLockOptions = {},
+): Promise<T> {
+    const record = getAlbumRecord(database, albumId)
+    if (!record) {
+        throw new Error(`相册不存在：${String(albumId)}`)
+    }
+    const lockDir =
+        record.type === 'normal'
+            ? join(record.path, '.px')
+            : join(dirname(database.path), 'album-locks', `album-${String(albumId)}`)
+    return withAlbumWriteLock(lockDir, task, options)
 }

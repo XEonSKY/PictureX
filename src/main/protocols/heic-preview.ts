@@ -2,6 +2,7 @@ import { extname } from 'node:path'
 import { stat } from 'node:fs/promises'
 import { decodeHeicPreviewFile } from './heic-decode-core'
 import { decodeWorkerPool } from './decode-pool'
+import { mainLogger } from '../util/logger'
 
 /** 需要转码的 MIME 集合，大小写不敏感。 */
 const decodeMimeTypes = new Set(['image/heic', 'image/heif', 'image/tiff'])
@@ -66,7 +67,14 @@ export async function heicPreviewJpeg(filePath: string): Promise<Buffer | null> 
     }
     const task = (async (): Promise<Buffer | null> => {
         if (decodeWorkerPool.available) {
-            return decodeWorkerPool.decode(filePath)
+            const decoded = await decodeWorkerPool.decode(filePath)
+            if (decoded !== null) {
+                return decoded
+            }
+            // worker 可能因缺失依赖、原生崩溃或超时返回 null；解码是只读操作，
+            // 主线程兜底避免单个坏 worker 让所有 HEIC/TIFF/RAW 预览永久 404。
+            mainLogger.warn('[heic] worker decode unavailable, falling back inline', { filePath })
+            return decodeHeicPreviewFile(filePath)
         }
         return decodeHeicPreviewFile(filePath)
     })().finally(() => {

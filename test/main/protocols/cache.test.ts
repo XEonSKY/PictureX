@@ -55,8 +55,11 @@ describe('pxcache 资料图片 pack 键', () => {
     })
 
     it('缩略图 pack 键也被识别，普通单文件保持原语义', () => {
-        expect(parseProfileCacheKey('thumb/a.jpg')).toEqual({ kind: 'thumb', cacheKey: 'a.jpg' })
-        expect(parseProfileCacheKey('thumb/')).toBeNull()
+        expect(parseProfileCacheKey('profile/thumb/k1')).toEqual({
+            kind: 'thumb',
+            cacheKey: 'k1',
+        })
+        expect(parseProfileCacheKey('profile/thumb/')).toBeNull()
         expect(parseProfileCacheKey('abc.jpg')).toBeNull()
     })
 })
@@ -74,11 +77,15 @@ describe('pxcache 图片解析（剪贴板复制用）', () => {
 
     it('pack 分区返回解码后的字节', async () => {
         const root = await makeDataDir()
-        const profileDir = join(root, 'pixiv', 'thumbs')
+        const profileDir = root
         const data = Buffer.from('webp-bytes')
         await putProfileImage({ profileDir, kind: 'thumb', key: 'k1', data, width: 8, height: 8 })
 
-        const resolved = await resolveCachedImage(root, secret, signCacheUrl(secret, 'thumb/k1'))
+        const resolved = await resolveCachedImage(
+            root,
+            secret,
+            signCacheUrl(secret, 'profile/thumb/k1'),
+        )
         expect(resolved?.path).toBeUndefined()
         expect(Buffer.from(resolved?.bytes ?? [])).toEqual(data)
     })

@@ -113,7 +113,7 @@ function coverSrc(album: AlbumSummary): string | null {
 }
 
 /** 已解码完成的封面：加载后才播放进入动画，避免解码期间先闪一下。 */
-const loadedCovers = ref<Set<string>>(new Set())
+const loadedCovers = ref<Set<number>>(new Set())
 
 /**
  * 标记封面解码完成。
@@ -121,7 +121,7 @@ const loadedCovers = ref<Set<string>>(new Set())
  * @param albumId 相册 ID
  * @returns 无
  */
-function markCoverLoaded(albumId: string): void {
+function markCoverLoaded(albumId: number): void {
     if (loadedCovers.value.has(albumId)) {
         return
     }
@@ -131,10 +131,10 @@ function markCoverLoaded(albumId: string): void {
 }
 
 /** 每个卡片当前的拖拽进入深度：dragenter/dragleave 会在子元素之间成对触发，只看计数才不会误灭高亮。 */
-const dragDepthByAlbum = new Map<string, number>()
+const dragDepthByAlbum = new Map<number, number>()
 
 /** 当前高亮的相册卡片 ID；拖拽悬停期间最多只有一张卡片处于投放态。 */
-const dragOverAlbumId = ref<string | null>(null)
+const dragOverAlbumId = ref<number | null>(null)
 
 /**
  * 清理单个卡片的拖拽状态。
@@ -142,7 +142,7 @@ const dragOverAlbumId = ref<string | null>(null)
  * @param albumId 相册 ID
  * @returns 无
  */
-function clearDragState(albumId: string): void {
+function clearDragState(albumId: number): void {
     dragDepthByAlbum.delete(albumId)
     if (dragOverAlbumId.value === albumId) {
         dragOverAlbumId.value = null

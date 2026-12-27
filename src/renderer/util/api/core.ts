@@ -144,7 +144,16 @@ export async function requestData<T>(
     if (!bridge) {
         throw new EngineRequestError('UNAVAILABLE', '引擎接口尚未就绪')
     }
-    const signal = options?.signal
+    // 任何请求都不能无限等：网络/代理无响应时在渲染层主动停止等待并通知引擎取消。
+    const timeoutMs = envelope.timeout === 'long' ? 120_000 : 8_000
+    const timeoutController = new AbortController()
+    const timeoutTimer = setTimeout(() => {
+        timeoutController.abort()
+    }, timeoutMs)
+    const signal =
+        options?.signal === undefined
+            ? timeoutController.signal
+            : AbortSignal.any([options.signal, timeoutController.signal])
     if (signal?.aborted === true) {
         throw new EngineRequestError('UNAVAILABLE', '请求已取消')
     }
@@ -152,12 +161,16 @@ export async function requestData<T>(
     try {
         // 只传可结构化克隆的请求信封；signal 留在渲染层，取消通过 cancel(id) 单独通知。
         const pending = bridge.engine.invoke<T>(envelope)
-        response =
-            signal === undefined
-                ? await pending
-                : await awaitWithAbort(pending, signal, () => {
-                      bridge.engine.cancel(envelope.id)
-                  })
+        try {
+            response = await awaitWithAbort(pending, signal, () => {
+                bridge.engine.cancel(envelope.id)
+            })
+        } catch (caught) {
+            if (timeoutController.signal.aborted && options?.signal?.aborted !== true) {
+                throw new EngineRequestError('TIMEOUT', '请求超时，已停止等待')
+            }
+            throw caught
+        }
     } catch (caught) {
         if (caught instanceof EngineRequestError) {
             throw caught
@@ -165,6 +178,8 @@ export async function requestData<T>(
         // 端口丢失、超时等传输层异常统一收敛成 EngineRequestError，调用方只需处理一种错误类型。
         const message = describeIpcError(caught, String(caught))
         throw new EngineRequestError('IPC_FAILED', message)
+    } finally {
+        clearTimeout(timeoutTimer)
     }
     if (!response.ok) {
         throw new EngineRequestError(response.error.code, response.error.message)

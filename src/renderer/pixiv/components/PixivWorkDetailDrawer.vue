@@ -52,7 +52,7 @@ const props = withDefaults(
         /** 本地库命中信息 */
         localSource: { localPages: number; assetCount: number } | null
         /** 本地资产定位 */
-        localTarget: { albumId: string; seq: number } | null
+        localTarget: { albumId: number; seq: number } | null
         /** 当前是否只拿到缩略图 */
         thumbOnly: boolean
         /** 相关作品 */

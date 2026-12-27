@@ -9,6 +9,7 @@ import { deleteAssets } from '../data/media/trash'
 import { findDuplicateGroups, findSimilarGroups } from './groups'
 import { getSettingsStore } from '../data/settings'
 import { type Router } from '../../renderer/contracts'
+import type { GroupSummaryRow } from '../media-resolve'
 
 /**
  * 重复与相似分组查询、清理路由。
@@ -20,21 +21,11 @@ export interface GroupRouteDeps {
     options: { dataDir: string }
     /** 删除事件广播：重复组清理走完整删除路径后需通知渲染层与索引。 */
     libraryEvents: {
-        assetDeleted: (albumId: string, seq: number) => void
+        assetDeleted: (albumId: number, seq: number) => void
     }
-    toGroupSummary: (row: {
-        albumId: string
-        seq: number
-        globalId: string
-        kind: string
-        width: number
-        height: number
-        size: number
-        takenAt: number | null
-        addedAt: number
-    }) => {
+    toGroupSummary: (row: GroupSummaryRow) => {
         id: string
-        albumId: string
+        albumId: number
         seq: number
         filename: string
         kind: 'image' | 'video'

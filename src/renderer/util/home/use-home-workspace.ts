@@ -536,7 +536,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @param albumId 相册 ID
      * @returns 打开的相册；清单里没有该相册时为 null
      */
-    async function openAlbumById(albumId: string): Promise<AlbumSummary | null> {
+    async function openAlbumById(albumId: number): Promise<AlbumSummary | null> {
         let album = albums.value.find((item) => item.id === albumId) ?? null
         if (!album) {
             await loadAlbums(true)
@@ -555,7 +555,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @param payload 相册 ID 与资产序号
      * @returns 无
      */
-    async function openRecentAsset(payload: { albumId: string; seq: number }): Promise<void> {
+    async function openRecentAsset(payload: { albumId: number; seq: number }): Promise<void> {
         const album = await openAlbumById(payload.albumId)
         if (album) {
             await revealAsset(payload.seq)
@@ -730,7 +730,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @param albumId 被移除的相册 ID
      * @returns 无
      */
-    async function onAlbumRemoved(albumId: string): Promise<void> {
+    async function onAlbumRemoved(albumId: number): Promise<void> {
         if (activeAlbum.value?.id === albumId) {
             goHome()
         }

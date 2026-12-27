@@ -10,7 +10,7 @@ const props = defineProps<{
     /** 弹窗是否可见。 */
     open: boolean
     /** 目标相册 ID。 */
-    albumId: string
+    albumId: number
     /** 选中的资产序号。 */
     seqs: number[]
     /** 标签写入方式：add 追加、remove 移除、replace 覆盖。 */

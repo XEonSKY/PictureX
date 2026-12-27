@@ -23,7 +23,7 @@ const LOCAL_PAGE = 'local'
 const props = withDefaults(
     defineProps<{
         /** Album identifier. */
-        albumId: string
+        albumId: number
         /** Asset sequence. */
         seq: number
         /** Optional preview image. */

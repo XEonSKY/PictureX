@@ -11,7 +11,6 @@ import {
 } from '../../design-system'
 import PixivAccountCard from '../components/PixivAccountCard.vue'
 import PixivAuthorPage from '../components/PixivAuthorPage.vue'
-import PixivDownloadDialog from '../components/PixivDownloadDialog.vue'
 import PixivAuthorsPage from '../components/PixivAuthorsPage.vue'
 import PixivFeedPanel from '../components/PixivFeedPanel.vue'
 import PixivHomeDashboard from '../components/PixivHomeDashboard.vue'
@@ -28,12 +27,10 @@ import { queueItemFromOnline, queueItemFromWork } from '../lib/pixiv-viewer'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
 import { usePixivData } from '../lib/pixiv-view/use-pixiv-data'
-import { usePixivDownload } from '../lib/pixiv-view/use-pixiv-download'
 import { usePixivNavigation } from '../lib/pixiv-view/use-pixiv-navigation'
 import { usePixivOnlineFallback } from '../lib/pixiv-view/use-pixiv-online-fallback'
 import { usePixivSearch } from '../lib/pixiv-view/use-pixiv-search'
 import { usePixivSource } from '../lib/pixiv-view/use-pixiv-source'
-import { usePixivSync } from '../lib/pixiv-view/use-pixiv-sync'
 import { usePixivViewer } from '../lib/pixiv-view/use-pixiv-viewer'
 import { setPixivOfflineMode } from '../lib/pixiv-offline'
 
@@ -81,12 +78,6 @@ watch(
     { immediate: true },
 )
 const { onPanelError, onPanelRecovered } = usePixivOnlineFallback({ source, notice })
-const { syncing, syncDone, syncTotal, syncNote, syncError, syncText } = usePixivSync({
-    reloadStatus: loadStatus,
-    bumpData,
-})
-const { downloadOpen, downloadIds, downloadNote, requestDownload, onDownloadDone } =
-    usePixivDownload({ bumpData })
 
 // 搜索与导航互相引用：都只在事件回调里取值，setup 阶段不会互相调用。
 const search = usePixivSearch({
@@ -134,18 +125,8 @@ const {
     pick: pickSuggestion,
 } = search
 
-/** 页头副标题：子视图显示对象名，作品库显示同步状态，首页保持简洁。 */
-const headerSubtitle = computed<string>(() => {
-    if (mode.value !== 'library') {
-        return subtitle.value
-    }
-    if (syncing.value) {
-        return syncTotal.value > 0
-            ? `${syncText.value} · ${t('pixiv.syncCount', { done: syncDone.value, total: syncTotal.value })}`
-            : syncText.value
-    }
-    return syncNote.value
-})
+/** 页头副标题：子视图显示对象名，首页保持简洁。 */
+const headerSubtitle = computed<string>(() => subtitle.value)
 
 /**
  * 打开系统浏览器完成 Pixiv OAuth 授权，成功后重读登录状态并刷新页面数据。
@@ -419,10 +400,6 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
         </PxPageHeader>
 
         <p v-if="authError" class="pixiv__alert" role="alert">{{ authError }}</p>
-        <p v-if="syncError" class="pixiv__alert" role="alert">{{ syncError }}</p>
-        <p v-if="downloadNote" class="pixiv__alert pixiv__alert--ok" role="status">
-            {{ downloadNote }}
-        </p>
         <p v-if="notice" class="pixiv__alert" role="status">
             {{ notice }}
             <PxIconButton :label="t('common.close')" size="small" @click="notice = ''">
@@ -459,27 +436,28 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
                     </div>
                 </div>
 
-                <!-- 统一首页：本地与在线内容混合展示，本地优先、缺失回退在线。 -->
-                <PixivHomeDashboard
-                    v-if="mode === 'library' && section === 'home'"
-                    :ready="props.ready"
-                    :revision="worksRevision + onlineRevision"
-                    :configured="configured"
-                    @navigate="openHomeSection"
-                    @online="openOnlineGallery"
-                    @open-work="openRecentWork"
-                    @open-online="openRelatedWork"
-                    @open-author="openAuthor"
-                    @open-tag="openHomeTag"
-                />
+                <!-- 统一首页：本地与在线内容混合展示，本地优先、缺失回退在线；切走再回来复用已加载内容。 -->
+                <KeepAlive>
+                    <PixivHomeDashboard
+                        v-if="mode === 'library' && section === 'home'"
+                        :ready="props.ready"
+                        :revision="worksRevision + onlineRevision"
+                        :configured="configured"
+                        @navigate="openHomeSection"
+                        @online="openOnlineGallery"
+                        @open-work="openRecentWork"
+                        @open-online="openRelatedWork"
+                        @open-author="openAuthor"
+                        @open-tag="openHomeTag"
+                    />
+                </KeepAlive>
 
                 <!-- 作品库：本地列表与在线推荐流共用同一个一级分区。 -->
-                <div v-else-if="mode === 'library' && section === 'works'" class="pixiv__view">
+                <div v-if="mode === 'library' && section === 'works'" class="pixiv__view">
                     <PixivWorksPanel
                         v-show="source === 'local'"
                         :revision="worksRevision"
                         @select="onSelectWork"
-                        @download="requestDownload"
                         @notice="notice = $event"
                         @total="worksTotal = $event"
                     />
@@ -493,7 +471,6 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
                             :feed-nonce="feedNonce"
                             active
                             @select="onSelectIllust"
-                            @download="requestDownload"
                             @notice="notice = $event"
                             @need-login="authorizePixiv"
                             @error="onPanelError"
@@ -525,7 +502,6 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
                         :configured="configured"
                         :revision="searchRevision"
                         @select="onSelectIllust"
-                        @download="requestDownload"
                         @need-login="authorizePixiv"
                         @error="onPanelError"
                         @recovered="onPanelRecovered"
@@ -542,10 +518,8 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
                         :source="source"
                         :revision="worksRevision"
                         :profile-revision="profileRevision"
-                        :syncing="syncing"
                         @back="goBack"
                         @select="onSelectIllust"
-                        @download="requestDownload"
                         @notice="notice = $event"
                         @error="onPanelError"
                         @recovered="onPanelRecovered"
@@ -560,10 +534,8 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
                         :source="source"
                         :revision="worksRevision"
                         :profile-revision="profileRevision"
-                        :syncing="syncing"
                         @back="goBack"
                         @select="onSelectIllust"
-                        @download="requestDownload"
                         @notice="notice = $event"
                         @error="onPanelError"
                         @recovered="onPanelRecovered"
@@ -581,10 +553,8 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
                         :works="seriesTarget.works"
                         :source="source"
                         :revision="worksRevision"
-                        :syncing="syncing"
                         @back="goBack"
                         @select="onSelectIllust"
-                        @download="requestDownload"
                         @notice="notice = $event"
                         @error="onPanelError"
                         @recovered="onPanelRecovered"
@@ -614,17 +584,9 @@ function openHomeTag(target: { tag: string; online: boolean }): void {
             :queue-has-more="viewerHasMore"
             @close="closeViewer"
             @request-more="onViewerRequestMore"
-            @download="requestDownload"
             @tag="openTagFromViewer"
             @open-series="openSeriesFromViewer"
             @open-related="openRelatedWork"
-        />
-
-        <PixivDownloadDialog
-            :open="downloadOpen"
-            :illust-ids="downloadIds"
-            @update:open="downloadOpen = $event"
-            @done="onDownloadDone"
         />
 
         <!-- 切换 / 退出账号属破坏性操作：先确认，再执行。 -->

@@ -40,7 +40,7 @@ export function useAssetThumbResign(options: AssetThumbResignOptions) {
      * @param oldSrc 失败的旧地址
      * @returns 无
      */
-    async function onTileResign(albumId: string, seq: number, oldSrc: string): Promise<void> {
+    async function onTileResign(albumId: number, seq: number, oldSrc: string): Promise<void> {
         // 只有签名确实过期（或即将过期）才重签。缩略图仍在生成超过协议超时也会让
         // <img> 报错；若此时无条件重签，每次都会拿到新签名并再次请求，形成重试风暴。
         try {

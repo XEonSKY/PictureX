@@ -33,7 +33,7 @@ const ALBUM_TAG_PAGE_LIMIT = 500
  * @param query 关键字、排序、单页条数与游标
  * @returns 标签分页
  */
-export function listAlbumTags(albumId: string, query: TagQuery = {}): Promise<TagPage> {
+export function listAlbumTags(albumId: number, query: TagQuery = {}): Promise<TagPage> {
     return requestData<TagPage>(
         createRequest(
             listAlbumTagsRoute,
@@ -60,7 +60,7 @@ export function listAlbumTags(albumId: string, query: TagQuery = {}): Promise<Ta
  * @throws {EngineRequestError} 标签不存在或名称为空时抛出
  */
 export function renameAlbumTag(
-    albumId: string,
+    albumId: number,
     tagId: string,
     displayName: string,
 ): Promise<TagSummary> {
@@ -84,7 +84,7 @@ export function renameAlbumTag(
  * @throws {EngineRequestError} 标签不存在时抛出
  */
 export function deleteAlbumTag(
-    albumId: string,
+    albumId: number,
     tagId: string,
 ): Promise<{ id: string; removed: number; deleted: boolean }> {
     return requestData<{ id: string; removed: number; deleted: boolean }>(

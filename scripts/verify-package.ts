@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
 import { join, resolve } from 'node:path'
 
 /** 仓库根目录。 */
@@ -91,6 +92,14 @@ function check(ok: boolean, message: string): void {
 
 /** 每项原生依赖必须独立存在。 */
 const requiredModules = ['sharp', 'ffmpeg-static', 'ffprobe-static']
+/** decode-worker 在 unpacked 目录运行时加载的 HEIC 解码依赖。 */
+const requiredUnpackedRuntimeModules = [
+    'heic-convert',
+    'heic-decode',
+    'jpeg-js',
+    'pngjs',
+    'libheif-js',
+]
 
 let inspected = 0
 
@@ -144,6 +153,27 @@ for (const target of targets) {
     )
     check(workers.length > 0, `后台 worker 已打包（${workers.length} 个）`)
 
+    // worker 从 app.asar.unpacked 加载，裸模块只能命中解包目录里的 node_modules；
+    // 主进程桶文件带进来的第三方依赖（如 zod）在 asar 内，worker 启动即退出。
+    const unpackedWorkerDir = join(
+        resourcesDir,
+        'app.asar.unpacked',
+        'dist',
+        'out',
+        'desktop',
+        'main',
+    )
+    const unresolvedWorkerModules = collectUnresolvedWorkerRequires(
+        unpackedWorkerDir,
+        join(resourcesDir, 'app.asar.unpacked', 'node_modules'),
+    )
+    check(
+        unresolvedWorkerModules.length === 0,
+        unresolvedWorkerModules.length === 0
+            ? '后台 worker 的第三方依赖均可从 app.asar.unpacked 解析'
+            : `后台 worker 依赖未解包：${unresolvedWorkerModules.join(', ')}`,
+    )
+
     /**
      * 判断某个依赖是否以「已打包」或「已解包」的形式存在。
      *
@@ -187,6 +217,36 @@ for (const target of targets) {
         check(
             hasBinary,
             `原生依赖 ${name} 的二进制已解包（app.asar.unpacked/node_modules/${name}）`,
+        )
+    }
+
+    const missingHeicDependencies = requiredUnpackedRuntimeModules.filter(
+        (name) => !existsSync(join(unpackedNodeModules, name)),
+    )
+    check(
+        missingHeicDependencies.length === 0,
+        missingHeicDependencies.length === 0
+            ? 'HEIC/HEIF 解码依赖均已解包'
+            : `HEIC/HEIF 解码依赖未解包：${missingHeicDependencies.join(', ')}`,
+    )
+
+    // sharp 在 worker 里从 unpacked 路径动态 import，它自己的运行时依赖也必须在解包目录可解析；
+    // npm 提升到根 node_modules 的依赖（如 detect-libc）不会随 node_modules/sharp/** 一起解包。
+    const sharpManifestPath = join(unpackedNodeModules, 'sharp', 'package.json')
+    if (existsSync(sharpManifestPath)) {
+        const sharpManifest = JSON.parse(readFileSync(sharpManifestPath, 'utf8')) as {
+            dependencies?: Record<string, string>
+        }
+        const missingSharpDependencies = Object.keys(sharpManifest.dependencies ?? {}).filter(
+            (name) =>
+                !existsSync(join(unpackedNodeModules, 'sharp', 'node_modules', name)) &&
+                !existsSync(join(unpackedNodeModules, name)),
+        )
+        check(
+            missingSharpDependencies.length === 0,
+            missingSharpDependencies.length === 0
+                ? 'sharp 的运行时依赖均可从 app.asar.unpacked 解析'
+                : `sharp 运行时依赖未解包：${missingSharpDependencies.join(', ')}`,
         )
     }
 
@@ -252,6 +312,51 @@ function containsNativeOrBinary(dir: string): boolean {
         }
     }
     return false
+}
+
+/**
+ * 找出解包 worker 脚本里无法从解包目录解析的第三方 `require`。
+ *
+ * @param workerDir 解包后的 worker 主目录（含 chunks）
+ * @param unpackedNodeModules 解包后的 node_modules 目录
+ * @returns 缺失的包名列表（去重升序）
+ */
+function collectUnresolvedWorkerRequires(workerDir: string, unpackedNodeModules: string): string[] {
+    const files: string[] = []
+    const collect = (dir: string): void => {
+        let entries
+        try {
+            entries = readdirSync(dir, { withFileTypes: true })
+        } catch {
+            return
+        }
+        for (const entry of entries) {
+            const fullPath = join(dir, entry.name)
+            if (entry.isDirectory()) {
+                collect(fullPath)
+            } else if (entry.name.endsWith('.js')) {
+                files.push(fullPath)
+            }
+        }
+    }
+    collect(workerDir)
+    const missing = new Set<string>()
+    for (const file of files) {
+        const source = readFileSync(file, 'utf8')
+        for (const match of source.matchAll(/require\((["'])([^"']+)\1\)/g)) {
+            const specifier = match[2] ?? ''
+            if (specifier.startsWith('.') || isBuiltin(specifier)) {
+                continue
+            }
+            const packageName = specifier.startsWith('@')
+                ? specifier.split('/').slice(0, 2).join('/')
+                : (specifier.split('/')[0] ?? specifier)
+            if (!existsSync(join(unpackedNodeModules, packageName))) {
+                missing.add(packageName)
+            }
+        }
+    }
+    return [...missing].sort()
 }
 
 if (inspected === 0) {

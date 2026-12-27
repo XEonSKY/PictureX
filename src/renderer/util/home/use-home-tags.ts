@@ -9,7 +9,7 @@ export interface UseHomeTags {
     /** 标签列表是否正在加载 */
     albumTagsLoading: Ref<boolean>
     /** 加载相册标签列表 */
-    loadAlbumTags: (albumId: string) => Promise<void>
+    loadAlbumTags: (albumId: number) => Promise<void>
 }
 
 /**
@@ -27,7 +27,7 @@ export function useHomeTags(): UseHomeTags {
      * @param albumId 相册 ID
      * @returns 无
      */
-    async function loadAlbumTags(albumId: string): Promise<void> {
+    async function loadAlbumTags(albumId: number): Promise<void> {
         albumTagsLoading.value = true
         try {
             const list = await listAlbumTags(albumId)

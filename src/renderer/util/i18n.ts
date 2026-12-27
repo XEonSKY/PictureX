@@ -5,8 +5,13 @@ import { defineStore } from './store'
 export type { AppLocale } from './locale-messages'
 export { loadLocale } from './locale-messages'
 
-// 模块加载只预热当前语言；其它语言在用户首次切换时按需加载（避免双份词条 chunk 总是被请求）。
-void loadLocale('zh-CN')
+/**
+ * 默认语言包的加载 Promise。
+ *
+ * 入口在挂载前等待它完成，避免首帧以原始键名渲染并刷缺失告警；
+ * 其它语言仍在用户首次切换时按需加载。
+ */
+export const initialLocaleReady = loadLocale('zh-CN')
 
 /** 文案状态 store：当前语言、模块语言包与缺失键告警记录。 */
 const i18nStore = defineStore(

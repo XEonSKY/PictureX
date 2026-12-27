@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { appConfigPath } from '../../../src/main/util/app-config'
-import { defaultEngineDataDir, legacyEngineDataDirs } from '../../../src/main/util/data-dirs'
+import { defaultEngineDataDir } from '../../../src/main/util/data-dirs'
 import {
     isSameDataDir,
     normalizeDataDir,
@@ -176,140 +176,49 @@ describe('restoreDataLocation', () => {
 })
 
 describe('resolveEngineDataLocation', () => {
-    /**
-     * 创建一份含 app.db 的引擎数据目录。
-     *
-     * @param dir 目录绝对路径
-     * @returns 无
-     */
     async function createEngineData(dir: string): Promise<void> {
         await mkdir(dir, { recursive: true })
         await writeFile(join(dir, 'app.db'), 'sqlite')
     }
 
-    it('新默认目录存在且非空时优先使用新默认，旧目录保持不变', async () => {
-        const documents = join(root, 'resolve-documents-default-wins')
-        const configDir = join(root, 'resolve-config-default-wins')
+    it('默认目录存在且非空时直接使用，不探测旧目录', async () => {
+        const documents = join(root, 'resolve-documents-default')
+        const configDir = join(root, 'resolve-config-default')
         const defaultDir = defaultEngineDataDir(documents, null)
-        const legacyDir = join(documents, 'XEonSKY', 'Picture')
         await createEngineData(defaultDir)
-        await createEngineData(legacyDir)
 
-        const result = resolveEngineDataLocation(
-            configDir,
-            defaultDir,
-            legacyEngineDataDirs(documents, configDir),
-        )
+        const result = resolveEngineDataLocation(configDir, defaultDir)
 
         expect(result).toEqual({ dir: defaultDir, source: 'default', persisted: false })
         expect(readDataLocation(configDir)).toBeNull()
-        expect(existsSync(join(legacyDir, 'app.db'))).toBe(true)
     })
 
-    it('新默认缺失时原地接管旧 Picture 并写入指针，不搬移或删除旧数据', async () => {
-        const documents = join(root, 'resolve-documents-legacy')
-        const configDir = join(root, 'resolve-config-legacy')
+    it('默认目录缺失时创建默认目录，不接管也不改写旧目录', async () => {
+        const documents = join(root, 'resolve-documents-no-legacy')
+        const configDir = join(root, 'resolve-config-no-legacy')
         const defaultDir = defaultEngineDataDir(documents, null)
-        const legacyDir = join(documents, 'XEonSKY', 'Picture')
-        await createEngineData(legacyDir)
-        await writeFile(join(legacyDir, 'marker.txt'), 'keep-me')
+        const oldDir = join(documents, 'XEonSKY', 'Picture')
+        await createEngineData(oldDir)
 
-        const result = resolveEngineDataLocation(
-            configDir,
-            defaultDir,
-            legacyEngineDataDirs(documents, configDir),
-        )
-
-        expect(result).toEqual({
-            dir: resolve(legacyDir),
-            source: 'legacy',
-            persisted: true,
-        })
-        expect(readDataLocation(configDir)).toBe(resolve(legacyDir))
-        expect(resolveDataDir(configDir, defaultDir)).toBe(resolve(legacyDir))
-        expect(existsSync(join(legacyDir, 'app.db'))).toBe(true)
-        expect(existsSync(join(legacyDir, 'marker.txt'))).toBe(true)
-        expect(existsSync(defaultDir)).toBe(false)
-    })
-
-    it('指针写入失败时本次运行仍使用旧目录', async () => {
-        const documents = join(root, 'resolve-documents-readonly')
-        const configFile = join(root, 'resolve-config-readonly')
-        const defaultDir = defaultEngineDataDir(documents, null)
-        const legacyDir = join(documents, 'XEonSKY', 'Picture')
-        await createEngineData(legacyDir)
-        await mkdir(root, { recursive: true })
-        await writeFile(configFile, 'not a directory')
-
-        const result = resolveEngineDataLocation(
-            configFile,
-            defaultDir,
-            legacyEngineDataDirs(documents, configFile),
-        )
-
-        expect(result).toEqual({
-            dir: resolve(legacyDir),
-            source: 'legacy',
-            persisted: false,
-        })
-        expect(existsSync(join(legacyDir, 'app.db'))).toBe(true)
-    })
-
-    it('新默认目录存在但为空时仍原地接管旧目录', async () => {
-        const documents = join(root, 'resolve-documents-empty-new')
-        const configDir = join(root, 'resolve-config-empty-new')
-        const defaultDir = defaultEngineDataDir(documents, null)
-        const legacyDir = join(documents, 'XEonSKY', 'Picture')
-        await mkdir(defaultDir, { recursive: true })
-        await createEngineData(legacyDir)
-
-        const result = resolveEngineDataLocation(
-            configDir,
-            defaultDir,
-            legacyEngineDataDirs(documents, configDir),
-        )
-
-        expect(result).toEqual({
-            dir: resolve(legacyDir),
-            source: 'legacy',
-            persisted: true,
-        })
-        expect(readDataLocation(configDir)).toBe(resolve(legacyDir))
-        expect(existsSync(join(legacyDir, 'app.db'))).toBe(true)
-    })
-
-    it('新旧目录都不存在时创建新默认目录', async () => {
-        const documents = join(root, 'resolve-documents-empty')
-        const configDir = join(root, 'resolve-config-empty')
-        const defaultDir = defaultEngineDataDir(documents, null)
-
-        const result = resolveEngineDataLocation(
-            configDir,
-            defaultDir,
-            legacyEngineDataDirs(documents, configDir),
-        )
+        const result = resolveEngineDataLocation(configDir, defaultDir)
 
         expect(result).toEqual({ dir: defaultDir, source: 'default', persisted: false })
         expect(existsSync(defaultDir)).toBe(true)
         expect(readDataLocation(configDir)).toBeNull()
+        expect(readDataLocation(configDir)).toBeNull()
+        expect(existsSync(join(oldDir, 'app.db'))).toBe(true)
     })
 
-    it('已有指针优先于新默认与旧目录', async () => {
+    it('已有指针优先于默认目录', async () => {
         const documents = join(root, 'resolve-documents-pointer')
         const configDir = join(root, 'resolve-config-pointer')
         const defaultDir = defaultEngineDataDir(documents, null)
-        const legacyDir = join(documents, 'XEonSKY', 'Picture')
         const movedDir = join(root, 'resolve-moved-pointer')
         await createEngineData(defaultDir)
-        await createEngineData(legacyDir)
         await createEngineData(movedDir)
         writeDataLocation(configDir, movedDir)
 
-        const result = resolveEngineDataLocation(
-            configDir,
-            defaultDir,
-            legacyEngineDataDirs(documents, configDir),
-        )
+        const result = resolveEngineDataLocation(configDir, defaultDir)
 
         expect(result).toEqual({ dir: resolve(movedDir), source: 'pointer', persisted: false })
     })

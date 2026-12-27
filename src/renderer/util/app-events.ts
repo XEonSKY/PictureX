@@ -29,7 +29,7 @@ export const APP_EVENTS = {
 /** 标签筛选载荷。 */
 interface FilterTagDetail {
     /** 限定相册；缺省表示图库全局 */
-    albumId?: string
+    albumId?: number
     /** 标签 ID */
     tagId: string
     /** 标签名，用于筛选条展示 */
@@ -56,7 +56,7 @@ export interface AppEventDetails {
             | 'album.deleted'
             | 'album.updated'
         /** 相册 ID */
-        albumId: string
+        albumId: number
     }
 }
 

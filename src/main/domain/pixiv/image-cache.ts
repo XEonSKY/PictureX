@@ -13,19 +13,18 @@ import {
 import { join } from 'node:path'
 import { pixivCacheDir } from './paths'
 import type { PixivImageEvent, PixivImagePhase } from '../../../renderer/contracts'
-import type { AppDatabase } from '../../data/database'
 import { mimeToExtension } from '../../data/media/mime'
 import { toUnixSeconds } from '../../data/util/time'
+import { openSqliteDatabase } from '../../data/database/sqlite'
+import { pixivCacheSchemaSql } from '../../data/database/cache-schema'
 import { pixivFetch } from './pixiv-connection'
 import { pixivAppHeaders } from './headers'
 import { pixivImageCandidates } from './mirrors'
-import { pixivOriginalPackDir, pixivThumbPackDir } from './paths'
-import { encodeProfileImageOffthread } from '../../data/media/thumbs/warm'
+import { encodeProfileImageOffthread } from '../../data/media/thumbs/render'
 import {
     clearProfilePack,
     enforceProfileQuota,
     probeProfileImage,
-    profileImageDir,
     type ProfileImageKind,
     profilePackPath,
     profilePackStats,
@@ -246,8 +245,6 @@ export interface PixivImageCacheOptions {
     readonly allowedHostSuffixes?: readonly string[]
     /** 读取当前自定义图床配置；空字符串表示只走官方 i.pximg.net */
     readonly imageHost?: () => string
-    /** 应用数据库；提供后把缓存索引写进 `pixiv_image_cache`，供离线地址解析 */
-    readonly database?: AppDatabase
 }
 
 /** 单次取图参数。 */
@@ -641,13 +638,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @returns 目录绝对路径
      */
     function packDirOf(partition: PixivImagePartition): string {
-        if (partition === 'avatar' || partition === 'cover') {
-            return profileImageDir(dataDir)
-        }
-        if (partition === 'original') {
-            return pixivOriginalPackDir(dataDir)
-        }
-        return pixivThumbPackDir(dataDir)
+        void partition
+        return dataDir
     }
 
     /**
@@ -743,7 +735,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             ext: partition === 'original' ? 'bin' : 'webp',
             bytes: item.bytes,
             hit: true,
-            urlKey: partition + '/' + cacheKey,
+            urlKey: `profile/${partition}/${cacheKey}`,
             width: item.width > 0 ? item.width : null,
             height: item.height > 0 ? item.height : null,
         }
@@ -835,7 +827,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             ext: fileName.slice(fileName.lastIndexOf('.') + 1),
             bytes: data.length,
             hit: false,
-            urlKey: partition + '/' + fileName,
+            urlKey: `profile/${partition}/${fileName}`,
             width: null,
             height: null,
         }
@@ -866,51 +858,46 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @returns 无
      */
     function indexEntry(entry: PixivImageCacheEntry, url: string, hit: boolean): boolean {
-        const db = options.database
-        if (!db) {
-            return false
-        }
         const now = toUnixSeconds(options.now ? options.now() : Date.now())
+        const table = entry.partition === 'thumb' ? 'medium' : entry.partition
+        const db = openSqliteDatabase(join(dataDir, 'pixiv.cache.db'), {
+            schema: pixivCacheSchemaSql,
+        })
         if (hit) {
             // 命中写入节流：1 小时内重复命中不再写 WAL，避免滚动列表时产生大量写放大。
-            const existing = db
-                .prepare('SELECT last_access FROM pixiv_image_cache WHERE cache_key = ?')
-                .get(entry.cacheKey) as { last_access: number } | undefined
-            if (existing && now - existing.last_access < 3600) {
-                return false
+            try {
+                const existing = db
+                    .prepare(`SELECT last_access FROM ${table} WHERE cache_key = ?`)
+                    .get(entry.cacheKey) as { last_access: number } | undefined
+                if (existing && now - existing.last_access < 3600) {
+                    return false
+                }
+                db.prepare(
+                    `UPDATE ${table} SET last_access = ?, updated_at = ? WHERE cache_key = ?`,
+                ).run(now, now, entry.cacheKey)
+                return true
+            } finally {
+                db.close()
             }
         }
-        const sourceUpdate = hit ? '' : ',\n                source = excluded.source'
-        db.prepare(
-            `INSERT INTO pixiv_image_cache
-                (cache_key, url, partition, ext, bytes, width, height, fetched_at,
-                 last_access, source)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(cache_key) DO UPDATE SET
-                url = excluded.url,
-                partition = excluded.partition,
-                ext = excluded.ext,
-                bytes = excluded.bytes,
-                width = excluded.width,
-                height = excluded.height,
-                last_access = excluded.last_access${sourceUpdate}`,
-        ).run(
-            entry.cacheKey,
-            url,
-            entry.partition,
-            entry.ext,
-            entry.bytes,
-            entry.width,
-            entry.height,
-            now,
-            now,
-            sourceOfPartition(entry.partition),
-        )
-        if (hit) {
-            db.prepare('UPDATE pixiv_image_cache SET last_access = ? WHERE cache_key = ?').run(
+        try {
+            db.prepare(
+                `UPDATE ${table} SET url = ?, ext = ?, source = ?, width = COALESCE(?, width),
+                    height = COALESCE(?, height), fetched_at = ?, last_access = ?, updated_at = ?
+                 WHERE cache_key = ?`,
+            ).run(
+                url,
+                entry.ext,
+                sourceOfPartition(entry.partition),
+                entry.width,
+                entry.height,
+                now,
+                now,
                 now,
                 entry.cacheKey,
             )
+        } finally {
+            db.close()
         }
         return true
     }
@@ -1138,7 +1125,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
                     ext: encodedExt,
                     bytes: item.bytes,
                     hit: false,
-                    urlKey: partition + '/' + cacheKey,
+                    urlKey: `profile/${partition}/${cacheKey}`,
                     width: encoded.width,
                     height: encoded.height,
                 }
@@ -1312,16 +1299,10 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         for (const partition of PIXIV_IMAGE_PARTITIONS) {
             if (isPackPartition(partition)) {
                 const profileStats = profilePackStats(packDirOf(partition), partition)
-                // 旧版本落成单文件的头像/封面可能还留在这两个目录，统计一并算进去。
-                const legacyFiles = await listFilesAsync(partition)
-                let legacyBytes = 0
-                for (const file of legacyFiles) {
-                    legacyBytes += file.bytes
-                }
                 result.push({
                     partition,
-                    entries: profileStats.entries + legacyFiles.length,
-                    bytes: profileStats.bytes + legacyBytes,
+                    entries: profileStats.entries,
+                    bytes: profileStats.bytes,
                     quotaBytes: quotaOf(partition),
                 })
                 continue
@@ -1361,9 +1342,6 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             } else {
                 await unlinkAsync(entry.path)
             }
-            options.database
-                ?.prepare('DELETE FROM pixiv_image_cache WHERE cache_key = ?')
-                .run(entry.cacheKey)
             return entry.bytes
         } catch {
             return 0
@@ -1382,11 +1360,6 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         let removed = 0
         for (const partition of partitions) {
             if (isPackPartition(partition)) {
-                // 旧版本可能把头像/封面落成单文件，清理时一并删除目录。
-                for (const file of await listFilesAsync(partition)) {
-                    removed += file.bytes
-                }
-                await rmAsync(partitionDir(partition), { recursive: true, force: true })
                 const profileStats = profilePackStats(packDirOf(partition), partition)
                 removed += profileStats.bytes
                 clearProfilePack(packDirOf(partition), partition)
@@ -1396,9 +1369,6 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
                 }
                 await rmAsync(partitionDir(partition), { recursive: true, force: true })
             }
-            options.database
-                ?.prepare('DELETE FROM pixiv_image_cache WHERE partition = ?')
-                .run(partition)
         }
         return removed
     }

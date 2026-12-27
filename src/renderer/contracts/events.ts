@@ -95,7 +95,7 @@ interface PixivRefreshEvent extends EventBase {
     /** 需要失效的数据域 */
     readonly scope: PixivRefreshScope
     /** 触发变化的相册；与相册无关时为 null */
-    readonly albumId: string | null
+    readonly albumId: number | null
     /** 变化原因，便于调试 */
     readonly reason: string
     /** 事件时间戳（毫秒） */
@@ -123,7 +123,7 @@ interface LibraryChangedEvent extends EventBase {
     /** 变更类型 */
     readonly kind: LibraryChangeKind
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 涉及的资产序号；相册级变更为空 */
     readonly seqs: readonly number[]
 }

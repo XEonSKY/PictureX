@@ -1,12 +1,13 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AppError } from '../../../../renderer/contracts'
 import { resolveFfmpegPath } from '../ffmpeg'
+import { probeVideoPackEntry, putVideoPackEntry, videoPackPath } from './cache'
 
-/** 抽帧缓存目录（位于数据目录 cache 下，可被 pxfile 签名协议读取）。 */
-const FRAME_CACHE_DIR = 'video-frame'
+/** 抽帧缓存目录（位于数据目录 cache/video 下）。 */
+const FRAME_CACHE_DIR = 'video'
 
 /** 时间点取整粒度（毫秒）：鼠标移动产生的密集时间点合并到同一档，避免写满磁盘。 */
 const FRAME_BUCKET_MS = 500
@@ -126,7 +127,7 @@ export function bucketFrameTime(timeMs: number): number {
 }
 
 /**
- * 计算抽帧缓存文件路径。
+ * 计算抽帧 pack 路径。
  *
  * @param dataDir 数据目录
  * @param contentHash 内容哈希
@@ -134,18 +135,26 @@ export function bucketFrameTime(timeMs: number): number {
  * @param timeMs 时间点毫秒
  * @returns 缓存文件绝对路径
  */
+/** 公开接口。 @public */
 export function videoFrameCachePath(
     dataDir: string,
-    contentHash: string,
-    width: number,
-    timeMs: number,
+    _contentHash: string,
+    _width: number,
+    _timeMs: number,
 ): string {
-    return join(
-        dataDir,
-        'cache',
-        FRAME_CACHE_DIR,
-        `${contentHash}-${String(width)}-${String(bucketFrameTime(timeMs))}.jpg`,
-    )
+    return videoPackPath(dataDir, 'frame')
+}
+
+/**
+ * 计算抽帧缓存键（同时用于 pxcache 协议的 `video/frame/...` 路径）。
+ *
+ * @param contentHash 内容哈希
+ * @param width 输出宽度
+ * @param timeMs 时间点毫秒
+ * @returns 缓存键
+ */
+export function videoFrameCacheKey(contentHash: string, width: number, timeMs: number): string {
+    return `video/frame/${contentHash}/${String(width)}/${String(bucketFrameTime(timeMs))}`
 }
 
 /**
@@ -394,20 +403,16 @@ async function renderVideoFrameInternal(
             : createHash('sha256')
                   .update(`${request.sourcePath}:${String(info.size)}:${String(info.mtimeMs)}`)
                   .digest('hex')
-    const target = videoFrameCachePath(request.dataDir, contentHash, request.width, bucket)
     const key = `${contentHash}-${String(request.width)}-${String(bucket)}`
     const cached = inFlight.get(key)
     if (cached) {
         return cached
     }
-    const cachedTarget = await stat(target).then(
-        () => true,
-        () => false,
-    )
-    if (cachedTarget) {
-        return target
+    const paramKey = `${String(request.width)}:${String(bucket)}`
+    if (probeVideoPackEntry(request.dataDir, 'frame', contentHash, paramKey)) {
+        return videoFrameCacheKey(contentHash, request.width, bucket)
     }
-    const task = produce(request, bucket, target).finally(() => {
+    const task = produce(request, bucket, contentHash, paramKey).finally(() => {
         inFlight.delete(key)
     })
     inFlight.set(key, task)
@@ -426,10 +431,16 @@ async function renderVideoFrameInternal(
 async function produce(
     request: VideoFrameRequest,
     bucket: number,
-    target: string,
+    contentHash: string,
+    paramKey: string,
 ): Promise<string> {
     await mkdir(join(request.dataDir, 'cache', FRAME_CACHE_DIR), { recursive: true })
-    const temporary = `${target}.${randomBytes(4).toString('hex')}.tmp.jpg`
+    const temporary = join(
+        request.dataDir,
+        'cache',
+        'video',
+        `${contentHash}-${paramKey.replace(':', '-')}.${randomBytes(4).toString('hex')}.tmp.jpg`,
+    )
     const ffmpegPath = request.ffmpegPath ?? resolveFfmpegPath()
     const run: FrameRunner =
         request.runFfmpeg ?? ((args) => runDefault(args, ffmpegPath, request.signal))
@@ -468,8 +479,18 @@ async function produce(
         if (!produced) {
             throw new AppError('UNAVAILABLE', '抽帧失败：ffmpeg 未输出文件')
         }
-        await rename(temporary, target)
-        return target
+        const bytes = await readFile(temporary)
+        await putVideoPackEntry(
+            request.dataDir,
+            'frame',
+            contentHash,
+            paramKey,
+            bytes,
+            request.width,
+            Math.max(2, Math.round((request.width * 9) / 16)),
+        )
+        await rm(temporary, { force: true })
+        return videoFrameCacheKey(contentHash, request.width, bucket)
     } finally {
         releaseSlot()
     }

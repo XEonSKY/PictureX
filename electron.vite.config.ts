@@ -39,10 +39,6 @@ export default defineConfig(({ command }) => {
                             __dirname,
                             'src/main/compute/workers/encode.worker.ts',
                         ),
-                        'query-worker': resolve(
-                            __dirname,
-                            'src/main/compute/workers/query.worker.ts',
-                        ),
                     },
                 },
             },

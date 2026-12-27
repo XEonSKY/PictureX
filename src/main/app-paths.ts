@@ -10,10 +10,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join, resolve } from 'node:path'
 import { app, safeStorage } from 'electron'
 import type { NetworkSettings, WindowBehaviorSettings } from '../renderer/contracts'
-import { createConfigStore, getConfigStore, setRuntimeLogger } from './service'
+import { getConfigStore, setRuntimeLogger } from './service'
 import { appConfigPath } from './util/app-config'
 import { resolveEngineDataLocation } from './util/data-location'
-import { defaultEngineDataDir, legacyEngineDataDirs } from './util/data-dirs'
+import { defaultEngineDataDir } from './util/data-dirs'
 import { mainLogger } from './util/logger'
 
 /**
@@ -108,17 +108,18 @@ function archiveUnreadableCredentialKey(path: string): void {
  * 密钥来自其它设备或其它系统账户时无法解密：此时归档旧密钥并重新生成，
  * 引擎会把解不开的 `pixiv.json` 当作未登录处理，用户重新登录即可恢复。
  *
- * @param dataDir 引擎数据目录
  * @returns base64 编码的 32 字节密钥，或 null（仅系统不支持安全存储时）
  */
-export async function resolveCredentialKey(dataDir: string): Promise<string | null> {
+export async function resolveCredentialKey(): Promise<string | null> {
     if (!(await safeStorage.isAsyncEncryptionAvailable())) {
         mainLogger.warn(
             '[security] OS secure storage unavailable; Pixiv tokens will be stored in plaintext',
         )
         return null
     }
-    const path = join(dataDir, 'credentials.key')
+    const configDir = process.env['PX_CONFIG_DIR'] ?? app.getPath('userData')
+    mkdirSync(configDir, { recursive: true })
+    const path = join(configDir, 'credentials.key')
     try {
         if (existsSync(path)) {
             const decrypted = await safeStorage.decryptStringAsync(readFileSync(path))
@@ -130,7 +131,7 @@ export async function resolveCredentialKey(dataDir: string): Promise<string | nu
             return decrypted.result
         }
         const key = randomBytes(32).toString('base64')
-        mkdirSync(dataDir, { recursive: true })
+        mkdirSync(configDir, { recursive: true })
         writeFileSync(path, await safeStorage.encryptStringAsync(key), { mode: 0o600 })
         return key
     } catch (error) {
@@ -138,7 +139,7 @@ export async function resolveCredentialKey(dataDir: string): Promise<string | nu
         archiveUnreadableCredentialKey(path)
         const key = randomBytes(32).toString('base64')
         try {
-            mkdirSync(dataDir, { recursive: true })
+            mkdirSync(configDir, { recursive: true })
             writeFileSync(path, await safeStorage.encryptStringAsync(key), { mode: 0o600 })
         } catch (writeError) {
             if (!credentialKeyWarningShown) {
@@ -174,10 +175,7 @@ export function resolveConfigDir(): string {
  * 解析引擎数据目录。
  *
  * 用户迁移过数据目录时以 `config.json` 的 `dataDir` 指针为准；
- * 指针缺失时优先使用非空的新默认目录（`<文档>/XEonSKY/PictureX`），
- * 否则原地接管旧版 `<文档>/XEonSKY/Picture X`、`<文档>/XEonSKY/Picture` 等旧目录，
- * 并把指针写过去。
- * 开发版固定使用 `<repo>/.dev/data`，不参与旧目录探测。
+ * 指针缺失时使用默认目录（正式版 `<文档>/XEonSKY/PictureX`，开发版 `<repo>/.dev/data`）。
  *
  * @param isDevMode 是否为开发模式
  * @returns 数据目录绝对路径
@@ -191,19 +189,7 @@ export function resolveEngineDataDir(isDevMode: boolean): string {
     const documentsDir = app.getPath('documents')
     const devRepoRoot = resolveDevRepoRoot(isDevMode)
     const defaultDir = defaultEngineDataDir(documentsDir, devRepoRoot)
-    const legacyDirs = devRepoRoot === null ? legacyEngineDataDirs(documentsDir, userDataDir) : []
-    const resolution = resolveEngineDataLocation(userDataDir, defaultDir, legacyDirs)
-    if (resolution.source === 'legacy') {
-        if (resolution.persisted) {
-            mainLogger.warn(
-                `[data] 检测到旧版数据目录，已原地接管并写入数据目录指针：${resolution.dir}`,
-            )
-        } else {
-            mainLogger.warn(
-                `[data] 检测到旧版数据目录，配置不可写，本次运行直接使用：${resolution.dir}`,
-            )
-        }
-    }
+    const resolution = resolveEngineDataLocation(userDataDir, defaultDir)
     engineDataDirCache.set(isDevMode, resolution.dir)
     return resolution.dir
 }
@@ -261,46 +247,5 @@ export function readStartupSettings(): StartupSettings {
             startMinimized: store.get('window.startMinimized'),
         },
         language: store.get('appearance.language'),
-    }
-}
-
-/**
- * 把旧版留在数据目录内的 `config.json` 一次性迁移到统一的 Electron 数据目录配置。
- *
- * 旧版本设置页写 `<dataDir>/config.json`，而主进程启动读取 `<userData>/config.json`，
- * 两份文件会分叉。现在统一由 `PX_CONFIG_DIR` 指向 userData；这里把活动数据目录里的
- * 旧设置合并进目标并保留旧文件备份（改名），避免下次启动再次覆盖新设置。
- *
- * @param dataDir 当前解析出的引擎数据目录
- * @returns 无
- */
-export function migrateLegacySettingsConfig(dataDir: string): void {
-    const targetPath = appConfigPath(resolveConfigDir())
-    const legacyPath = join(dataDir, 'config.json')
-    if (resolve(legacyPath) === resolve(targetPath) || !existsSync(legacyPath)) {
-        return
-    }
-    try {
-        // 损坏的旧文件不迁移，避免把默认值覆盖到目标配置上。
-        const raw: unknown = JSON.parse(readFileSync(legacyPath, 'utf8'))
-        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-            return
-        }
-        const legacy = createConfigStore({ filePath: legacyPath }).snapshot()
-        const target = getConfigStore(targetPath)
-        target.replace(legacy)
-        target.flushSync()
-        const stamp = new Date().toISOString().replaceAll(':', '-')
-        try {
-            renameSync(legacyPath, `${legacyPath}.migrated-${stamp}`)
-        } catch {
-            // 旧文件无法改名时保留原样；本次已合并，不阻断启动。
-        }
-        mainLogger.info(`[config] migrated legacy dataDir setting to unified config: ${targetPath}`)
-    } catch (error) {
-        mainLogger.warn(
-            '[config] failed to migrate legacy dataDir setting, keeping existing config: ',
-            error,
-        )
     }
 }

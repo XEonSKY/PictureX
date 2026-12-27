@@ -12,7 +12,7 @@ const CANDIDATE_LIMIT = 60
 /** Component props. */
 const props = defineProps<{
     /** Album whose cover is being chosen. */
-    albumId: string
+    albumId: number
     /** Dialog visible state. */
     open: boolean
 }>()

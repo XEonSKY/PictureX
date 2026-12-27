@@ -25,7 +25,7 @@ const emit = defineEmits<{
     /** 已按外部请求打开移除确认框。 */
     'remove-opened': []
     /** 相册已移除。 */
-    removed: [albumId: string]
+    removed: [albumId: number]
 }>()
 
 /** 导出对话框开关。 */
