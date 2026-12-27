@@ -211,6 +211,10 @@ const albumStructureRevisions = new Map<number, number>()
 const albumMatchRevisions = new Map<number, number>()
 /** 每册的扩展元数据代次（宽高、哈希等）：匹配索引按节流刷新其中的尺寸信息。 */
 const albumExtRevisions = new Map<number, number>()
+/** 全局匹配代次信号：任一相册文件名/收录状态变化时递增，供本地匹配索引做 O(1) 快速判空。 */
+let albumMatchSignalRevision = 0
+/** 全局扩展元数据信号：任一相册宽高/哈希变化时递增。 */
+let albumExtSignalRevision = 0
 /** 每册的标签代次：只刷新发生标签变化的相册。 */
 const albumTagRevisions = new Map<number, number>()
 
@@ -245,6 +249,24 @@ export function getAlbumExtRevision(albumId: number): number {
 }
 
 /**
+ * 读取全局本地匹配信号：任一相册的匹配代次变化都会递增。
+ *
+ * @returns 当前信号值
+ */
+export function getAlbumMatchSignalRevision(): number {
+    return albumMatchSignalRevision
+}
+
+/**
+ * 读取全局扩展元数据信号：任一相册的扩展代次变化都会递增。
+ *
+ * @returns 当前信号值
+ */
+export function getAlbumExtSignalRevision(): number {
+    return albumExtSignalRevision
+}
+
+/**
  * 递增相册的本地匹配代次。
  *
  * @param albumId 相册 ID
@@ -252,6 +274,7 @@ export function getAlbumExtRevision(albumId: number): number {
  */
 function bumpAlbumMatchRevision(albumId: number): void {
     albumMatchRevisions.set(albumId, (albumMatchRevisions.get(albumId) ?? 0) + 1)
+    albumMatchSignalRevision += 1
 }
 
 /**
@@ -262,6 +285,7 @@ function bumpAlbumMatchRevision(albumId: number): void {
  */
 function bumpAlbumExtRevision(albumId: number): void {
     albumExtRevisions.set(albumId, (albumExtRevisions.get(albumId) ?? 0) + 1)
+    albumExtSignalRevision += 1
 }
 
 /**

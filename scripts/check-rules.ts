@@ -600,6 +600,15 @@ function checkPerformanceInvariants(): void {
     if (readText('src/main/protocols/media.ts').includes('max-age=86400, immutable')) {
         problems.push('src/main/protocols/media.ts：缩略图内容会变化，不得使用长期 immutable 缓存')
     }
+    const localMatch = readText('src/main/domain/pixiv/local-match.ts')
+    if (
+        !localMatch.includes('getAlbumMatchSignalRevision') ||
+        !localMatch.includes('scannedMatchSignal')
+    ) {
+        problems.push(
+            'src/main/domain/pixiv/local-match.ts：必须保留代次信号的 O(1) 快速返回（否则聚合循环会退化为百万次查库）',
+        )
+    }
 
     // 4. 查询 worker 必须进入构建与打包解包清单，否则生产环境只会静默走内联。
     if (!readText('electron.vite.config.ts').includes("'query-worker':")) {

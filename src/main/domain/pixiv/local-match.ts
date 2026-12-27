@@ -2,7 +2,9 @@ import { basename } from 'node:path'
 import { parsePixivFilename } from '../../../renderer/contracts'
 import type { AppDatabase } from '../../data/database'
 import {
+    getAlbumExtSignalRevision,
     getAlbumExtRevision,
+    getAlbumMatchSignalRevision,
     getAlbumMatchRevision,
     openAlbumStore,
 } from '../../data/album/album-store'
@@ -24,7 +26,6 @@ export interface LocalPageMatch {
 interface AlbumLocalState {
     revision: number
     extRevision: number
-    scannedAt: number
     pages: readonly (LocalPageMatch & { illustId: string; pageIndex: number })[]
 }
 
@@ -35,13 +36,19 @@ interface LocalMatchState {
     allPages: number
     /** 上次刷新时的相册登记代次 */
     scannedRegistryRevision: number
+    /** 上次刷新时的全局匹配信号 */
+    scannedMatchSignal: number
+    /** 上次刷新时的全局扩展元数据信号 */
+    scannedExtSignal: number
+    /** 最近一次扩展元数据扫描开始时间，用于节流 */
+    lastExtSweepAt: number
 }
 
 const states = new WeakMap<AppDatabase, LocalMatchState>()
 /** 本地匹配状态每次重建后的全局代次，供 Pixiv 聚合缓存判断是否需要重算。 */
 let localMatchRevision = 0
 /** 扩展元数据变化后的重扫最小间隔，避免分析期间每个批次都触发整册重扫。 */
-const extRescanIntervalMs = 2_000
+const extRescanIntervalMs = 5_000
 const CORE_DATABASE = Symbol('picturex.pixiv.localMatchCore')
 
 /**
@@ -137,23 +144,37 @@ function localStateOf(database: AppDatabase): LocalMatchState {
             byIllust: new Map(),
             allPages: 0,
             scannedRegistryRevision: -1,
+            scannedMatchSignal: -1,
+            scannedExtSignal: -1,
+            lastExtSweepAt: 0,
         }
         states.set(core, state)
     }
     const registryRevision = getAlbumRegistryRevision()
+    const matchSignal = getAlbumMatchSignalRevision()
+    const extSignal = getAlbumExtSignalRevision()
+    const now = Date.now()
+    // 热路径 O(1) 快速返回：绝大多数 localPagesOf 调用发生在聚合循环里，不能被“查相册列表”拖慢。
+    if (
+        state.scannedRegistryRevision === registryRevision &&
+        state.scannedMatchSignal === matchSignal &&
+        (state.scannedExtSignal === extSignal || now - state.lastExtSweepAt < extRescanIntervalMs)
+    ) {
+        return state
+    }
     const albums = listAlbumRecords(core)
     const currentIds = new Set(albums.map((album) => album.album_id))
-    let changed = false
+    let membershipChanged = false
+    let extChanged = false
     if (state.scannedRegistryRevision !== registryRevision) {
         for (const albumId of state.albums.keys()) {
             if (!currentIds.has(albumId)) {
                 state.albums.delete(albumId)
-                changed = true
+                membershipChanged = true
             }
         }
         state.scannedRegistryRevision = registryRevision
     }
-    const now = Date.now()
     for (const album of albums) {
         const revision = getAlbumMatchRevision(album.album_id)
         const extRevision = getAlbumExtRevision(album.album_id)
@@ -161,19 +182,25 @@ function localStateOf(database: AppDatabase): LocalMatchState {
         if (
             existing !== undefined &&
             existing.revision === revision &&
-            (existing.extRevision === extRevision || now - existing.scannedAt < extRescanIntervalMs)
+            existing.extRevision === extRevision
         ) {
             continue
+        }
+        if (existing === undefined || existing.revision !== revision) {
+            membershipChanged = true
+        } else {
+            extChanged = true
         }
         state.albums.set(album.album_id, {
             revision,
             extRevision,
-            scannedAt: now,
             pages: scanAlbumPages(core, album.album_id),
         })
-        changed = true
     }
-    if (!changed) {
+    state.scannedMatchSignal = matchSignal
+    state.scannedExtSignal = extSignal
+    state.lastExtSweepAt = now
+    if (!membershipChanged && !extChanged) {
         return state
     }
     const byIllust = new Map<string, Map<number, LocalPageMatch>>()
@@ -205,7 +232,10 @@ function localStateOf(database: AppDatabase): LocalMatchState {
     }
     state.byIllust = byIllust
     state.allPages = allPages
-    localMatchRevision += 1
+    // 只有成员/文件名变化才让下游聚合缓存失效；宽高刷新只更新本地页尺寸，不触发整表重算。
+    if (membershipChanged) {
+        localMatchRevision += 1
+    }
     return state
 }
 
