@@ -2,6 +2,8 @@ import type { AppDatabase } from './data/database'
 import { openAlbumStore, type AlbumFileRow } from './data/album/album-store'
 import { signMediaUrl } from '../renderer/contracts/signing'
 import { fromUnixSeconds } from './data/util/time'
+import { peekThumbIndexEntry, thumbIndexRevision } from './data/media/thumbs/thumb-index'
+import type { ThumbSize } from './data/media/thumbs/paths'
 
 /** 相册状态字面量。 */
 export type AlbumStatusValue = 'online' | 'offline' | 'readonly' | 'error'
@@ -21,6 +23,26 @@ export function toAlbumStatus(value: string): AlbumStatusValue {
 
 /** 资产列表行（相册库权威行）。 */
 export type AssetRow = AlbumFileRow
+
+/**
+ * 资产摘要所需的最小字段集。
+ *
+ * 完整资产行与查询层精简列表行（不含 `meta_json` 等详情字段）都可直接传入。
+ */
+export type AssetSummarySourceRow = Pick<
+    AlbumFileRow,
+    | 'album_id'
+    | 'file_id'
+    | 'filename'
+    | 'kind'
+    | 'width'
+    | 'height'
+    | 'taken_at'
+    | 'size'
+    | 'added_at'
+    | 'deleted_at'
+    | 'favorite'
+>
 
 /**
  * 派生对外资产标识：`<album_id>:<file_id>`。
@@ -43,12 +65,26 @@ const mediaUrlCacheLimit = 20_000
 const mediaUrlCache = new Map<string, { url: string; expiresAt: number }>()
 
 /**
- * 清理已签发的媒体 URL 缓存，使资产内容/缩略图变化后重新生成带新有效期的地址。
+ * 精确失效某个资产（或整个相册）的媒体 URL 缓存。
  *
+ * 缓存键统一为 `scope:kind:albumId:seq[:size:revision]`，按固定字段匹配，
+ * 避免修改一处资产时清空全库地址，也避免把版本号误当成资产序号。
+ *
+ * @param albumId 相册 ID
+ * @param seq 资产序号；省略时清理该相册全部资产
  * @returns 无
  */
-export function invalidateMediaUrlCache(): void {
-    mediaUrlCache.clear()
+export function invalidateMediaUrlCacheForAsset(albumId: number, seq?: number): void {
+    for (const key of mediaUrlCache.keys()) {
+        const parts = key.split(':')
+        if (Number(parts[2]) !== albumId) {
+            continue
+        }
+        if (seq !== undefined && Number(parts[3]) !== seq) {
+            continue
+        }
+        mediaUrlCache.delete(key)
+    }
 }
 
 /**
@@ -67,11 +103,12 @@ export function buildMediaUrl(
     seq: number,
     kind: 'thumb' | 'original' | 'preview',
     size: ThumbTier = 256,
+    revision?: string,
 ): string {
     const scope = mediaSecret.slice(0, 8)
     const key =
         kind === 'thumb'
-            ? `${scope}:${kind}:${String(size)}:${String(albumId)}:${String(seq)}`
+            ? `${scope}:${kind}:${String(albumId)}:${String(seq)}:${String(size)}:${revision ?? ''}`
             : `${scope}:${kind}:${String(albumId)}:${String(seq)}`
     const now = Date.now()
     const cached = mediaUrlCache.get(key)
@@ -80,7 +117,9 @@ export function buildMediaUrl(
     }
     const url = signMediaUrl(
         mediaSecret,
-        kind === 'thumb' ? { kind, albumId, seq, size } : { kind, albumId, seq },
+        kind === 'thumb'
+            ? { kind, albumId, seq, size, ...(revision ? { rev: revision } : {}) }
+            : { kind, albumId, seq },
         mediaUrlTtl,
     )
     if (mediaUrlCache.size >= mediaUrlCacheLimit) {
@@ -143,13 +182,24 @@ export function buildThumbUrls(
     albumId: number,
     seq: number,
     maxSide?: number,
+    cacheRoot?: string,
 ): Partial<Record<number, string>> {
     const urls: Partial<Record<number, string>> = {}
     for (const tier of thumbTiers) {
         if (maxSide !== undefined && tier !== 64 && tier > maxSide) {
             continue
         }
-        urls[tier] = buildMediaUrl(mediaSecret, albumId, seq, 'thumb', tier)
+        const entry = cacheRoot
+            ? peekThumbIndexEntry(cacheRoot, albumId, seq, tier as ThumbSize)
+            : null
+        urls[tier] = buildMediaUrl(
+            mediaSecret,
+            albumId,
+            seq,
+            'thumb',
+            tier,
+            entry ? thumbIndexRevision(entry) : undefined,
+        )
     }
     return urls
 }
@@ -158,12 +208,14 @@ export function buildThumbUrls(
  * 把资产行转换为摘要。
  *
  * @param mediaSecret 媒体签名密钥
- * @param row 资产行
+ * @param row 资产行（完整行或精简列表行）
+ * @param cacheRoot 缩略图缓存根（用于取内容版本）
  * @returns 资产摘要
  */
 export function toAssetSummary(
     mediaSecret: string,
-    row: AlbumFileRow,
+    row: AssetSummarySourceRow,
+    cacheRoot?: string,
 ): {
     id: string
     albumId: number
@@ -178,7 +230,6 @@ export function toAssetSummary(
     deletedAt: number | null
     favorite: boolean
     thumbUrl: string
-    thumbUrls: Partial<Record<number, string>>
     originalUrl: string
     previewUrl: string | null
 } {
@@ -195,13 +246,20 @@ export function toAssetSummary(
         addedAt: row.added_at === null ? null : fromUnixSeconds(row.added_at),
         deletedAt: row.deleted_at === null ? null : fromUnixSeconds(row.deleted_at),
         favorite: row.favorite === 1,
-        thumbUrl: buildMediaUrl(mediaSecret, row.album_id, row.file_id, 'thumb'),
-        thumbUrls: buildThumbUrls(
+        thumbUrl: buildMediaUrl(
             mediaSecret,
             row.album_id,
             row.file_id,
-            Math.max(row.width, row.height),
+            'thumb',
+            undefined,
+            cacheRoot
+                ? (() => {
+                      const entry = peekThumbIndexEntry(cacheRoot, row.album_id, row.file_id, 256)
+                      return entry ? thumbIndexRevision(entry) : undefined
+                  })()
+                : undefined,
         ),
+        // 列表只带一个基础缩略图地址；分档 URL 由查看器/缩略图按需重签，避免每行 5 次额外 HMAC。
         originalUrl: buildMediaUrl(mediaSecret, row.album_id, row.file_id, 'original'),
         previewUrl: needsPreviewTranscode(row.filename)
             ? buildMediaUrl(mediaSecret, row.album_id, row.file_id, 'preview')

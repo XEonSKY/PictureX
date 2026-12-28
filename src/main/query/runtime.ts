@@ -101,7 +101,9 @@ export async function executeQueryTask(
         case 'listAlbums':
             return queryAlbumList(runtime.database, runtime.reader, task.payload)
         case 'queryTags':
-            return await queryTags(runtime.database, task.payload.query)
+            return await queryTags(runtime.database, task.payload.query, {
+                revision: task.payload.revision,
+            })
         case 'duplicateGroups':
             return await findDuplicateGroups(runtime.database, task.payload.albumId)
         case 'similarGroups':

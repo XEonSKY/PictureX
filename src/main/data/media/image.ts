@@ -166,7 +166,7 @@ async function renderThumbnailFrom(
     input: string | Buffer,
     size: ThumbnailSize,
     quality: number,
-): Promise<Buffer> {
+): Promise<{ data: Buffer; metadata: ImageMetadata }> {
     const sharp = await loadSharp()
     const pipeline = sharp(input, {
         limitInputPixels: maxThumbnailInputPixels,
@@ -179,11 +179,43 @@ async function renderThumbnailFrom(
         metadata.hasAlpha,
         metadata.depth,
     )
-    return pipeline
+    const data = await pipeline
         .rotate()
         .resize(size, size, { fit: 'inside', withoutEnlargement: true })
         .webp({ quality, effort: 0 })
         .toBuffer()
+    return {
+        data,
+        metadata: {
+            width: metadata.width ?? 0,
+            height: metadata.height ?? 0,
+            orientation: metadata.orientation ?? 1,
+            format: metadata.format ?? 'unknown',
+        },
+    }
+}
+
+/**
+ * 一次打开同时探测元数据并渲染缩略图。
+ *
+ * 分析链路原先先 `probeImageMetadata` 再 `renderThumbnail`，同一个文件被 sharp 打开两次。
+ * 这里在同一条 sharp pipeline 上先取元数据再输出 256 档，避免重复 open/解析头。
+ *
+ * @param source 图像路径或字节
+ * @param size 尺寸档位
+ * @param quality WebP 质量
+ * @returns 缩略图字节与源图元数据
+ * @throws {Error} 超过解码上限或 sharp 处理失败时抛出
+ */
+export async function renderThumbnailWithMetadata(
+    source: string | Buffer,
+    size: ThumbnailSize,
+    quality = 75,
+): Promise<{ data: Buffer; metadata: ImageMetadata }> {
+    if (typeof source === 'string' && statSync(source).size > maxDecodeBytes) {
+        throw new Error('图像文件超过解码上限')
+    }
+    return renderThumbnailFrom(source, size, quality)
 }
 
 /**
@@ -202,10 +234,7 @@ export async function renderThumbnail(
     size: ThumbnailSize,
     quality = 75,
 ): Promise<Buffer> {
-    if (typeof source === 'string' && statSync(source).size > maxDecodeBytes) {
-        throw new Error('图像文件超过解码上限')
-    }
-    return renderThumbnailFrom(source, size, quality)
+    return (await renderThumbnailWithMetadata(source, size, quality)).data
 }
 
 /**

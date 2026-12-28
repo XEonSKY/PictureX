@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { PixivOnlineWork, PixivWorkSummary } from '../../contracts'
-import { PxButton, PxEmpty, PxSelect, PxToolbar } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
 import AssetViewSwitch from '../../components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import { usePixivSelection } from '../lib/pixiv-selection'

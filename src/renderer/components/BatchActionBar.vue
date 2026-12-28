@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PixivBatchAction } from '../pixiv/module'
-import { PxBulkBar, PxDialog, PxIcon, PxIconButton } from '../design-system'
+import PxBulkBar from '../design-system/components/PxBulkBar.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
 import { batchAssets } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'

@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import type { AppDatabase } from '../database'
 import type { AlbumIndexJson } from '../../../renderer/contracts'
-import { openAlbumStore } from './album-store'
+import { bumpAlbumStoreRevision, getAlbumStoreRevision, openAlbumStore } from './album-store'
 import { getAlbumRecord } from './registry'
 import { readAlbumIndexJson, updateAlbumIndexJson } from './index-json'
 import { nowSeconds } from '../util/time'
@@ -21,6 +21,12 @@ export type AlbumMetaPatch = Partial<
         | 'includedSegments'
     >
 >
+
+/** link 相册元数据读缓存：按相册库写入代次失效，避免摘要反复读 album_meta。 */
+const linkMetaCache = new Map<
+    string,
+    { readonly revision: number; readonly value: AlbumIndexJson }
+>()
 
 /**
  * 读取相册级元数据（普通相册来自 `.px/index.json`，link 来自 `link.db.album_meta`）。
@@ -42,6 +48,12 @@ export function readAlbumMeta(database: AppDatabase, albumId: number): AlbumInde
         }
     }
     const store = openAlbumStore(database, albumId)
+    const cacheKey = `${database.path}|${String(albumId)}`
+    const revision = getAlbumStoreRevision(albumId)
+    const cached = linkMetaCache.get(cacheKey)
+    if (cached?.revision === revision) {
+        return cached.value
+    }
     const row = store.db
         .prepare('SELECT * FROM main.album_meta WHERE album_id = ?')
         .get(albumId) as Record<string, unknown> | undefined
@@ -57,7 +69,7 @@ export function readAlbumMeta(database: AppDatabase, albumId: number): AlbumInde
     }
     const now = nowSeconds()
     if (!row) {
-        return {
+        const empty: AlbumIndexJson = {
             album_id: albumId,
             name: record.name,
             formatVersion: 1,
@@ -72,8 +84,10 @@ export function readAlbumMeta(database: AppDatabase, albumId: number): AlbumInde
             snapshot: { revision: 0, file: null, sha256: null, device: null },
             includedSegments: [],
         }
+        linkMetaCache.set(cacheKey, { revision, value: empty })
+        return empty
     }
-    return {
+    const parsed: AlbumIndexJson = {
         album_id: albumId,
         name: record.name,
         formatVersion: 1,
@@ -96,6 +110,8 @@ export function readAlbumMeta(database: AppDatabase, albumId: number): AlbumInde
         }),
         includedSegments: parse(row['included_segments_json'], []),
     }
+    linkMetaCache.set(cacheKey, { revision, value: parsed })
+    return parsed
 }
 
 /**
@@ -117,11 +133,13 @@ export function writeAlbumMeta(
     }
     if (record.type === 'normal') {
         try {
-            return updateAlbumIndexJson(join(record.path, '.px'), (current) => ({
+            const updated = updateAlbumIndexJson(join(record.path, '.px'), (current) => ({
                 ...current,
                 name: record.name,
                 ...patch,
             }))
+            bumpAlbumStoreRevision(albumId)
+            return updated
         } catch {
             return null
         }
@@ -155,5 +173,10 @@ export function writeAlbumMeta(
             JSON.stringify(next.snapshot),
             JSON.stringify(next.includedSegments),
         )
+    bumpAlbumStoreRevision(albumId)
+    linkMetaCache.set(`${database.path}|${String(albumId)}`, {
+        revision: getAlbumStoreRevision(albumId),
+        value: next,
+    })
     return next
 }

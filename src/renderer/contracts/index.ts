@@ -1,4 +1,3 @@
-export { buildQueryObject } from './client'
 export { textValue } from './text-value'
 export {
     saveBytesPayloadSchema,

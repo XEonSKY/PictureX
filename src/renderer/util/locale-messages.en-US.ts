@@ -962,4 +962,53 @@ export const enUS: Record<string, string> = {
     'logs.copied': 'Copied to clipboard',
     'logs.copyFailed': 'Copy failed: {reason}',
     'logs.loadFailed': 'Failed to read the log: {reason}',
+    'settings.group.performance': 'Performance & resources',
+    'settings.lowResourceMode': 'Low resource mode',
+    'settings.lowResourceModeHint':
+        'Reduces concurrency and visual effects for low-end devices, battery saving or remote desktops',
+    'settings.concurrencyLimit': 'Concurrency limit',
+    'settings.concurrencyLimitHint':
+        'Caps analysis, import and read concurrency; Auto follows the device profile',
+    'settings.concurrencyLimitAuto': 'Auto',
+    'settings.deviceProfile': 'Device profile override',
+    'settings.deviceProfileHint':
+        'Overrides the storage profile detected at startup (equivalent to PX_DEVICE_PROFILE, switchable anytime)',
+    'settings.deviceProfile.auto': 'Auto detect',
+    'settings.deviceProfile.ssd': 'SSD (solid-state drive)',
+    'settings.deviceProfile.hdd': 'HDD (hard disk drive)',
+    'settings.deviceProfile.usb': 'USB / removable drive',
+    'settings.deviceProfile.network': 'Network drive',
+    'settings.performancePanel': 'Performance panel',
+    'settings.performancePanelHint':
+        'Show stage timings, I/O counters and input latency samples (no paths or personal data)',
+    'perfPanel.title': 'Performance diagnostics',
+    'perfPanel.hint':
+        'Only timings, counters and device profile are shown; no paths, accounts or input content.',
+    'perfPanel.loading': 'Loading performance data…',
+    'perfPanel.refresh': 'Refresh performance data',
+    'perfPanel.unavailable': 'Engine is not ready; performance data is unavailable.',
+    'perfPanel.rendererBoot': 'Renderer boot stages',
+    'perfPanel.mainStartup': 'Main process startup stages',
+    'perfPanel.deviceProfile': 'Active device profile',
+    'perfPanel.deviceSummary':
+        '{kind} · analysis {analysis} / import {import} / read {read} concurrency',
+    'perfPanel.deviceDetail': 'read-ahead {readAhead} · batch {batchRows} rows · mmap {mmap}',
+    'perfPanel.mmapOn': 'on',
+    'perfPanel.mmapOff': 'off',
+    'perfPanel.ioCounters': 'I/O and write-amplification counters',
+    'perfPanel.ioDisabled':
+        'Write-amplification counters are off (start with PX_PERF_COUNTERS=1); write budgets are still collected.',
+    'perfPanel.ioStatements': 'SQL statements {statements} · writes {writes} · rows changed {rows}',
+    'perfPanel.ioTx': 'Commits {commits} · rollbacks {rollbacks} · opens/closes {opens}/{closes}',
+    'perfPanel.ioModules': 'Per-module counters',
+    'perfPanel.budgets': 'Write budget (last 60s)',
+    'perfPanel.budgetRow': '{module}: {commits}/{limit} commits',
+    'perfPanel.budgetExceeded': 'over limit',
+    'perfPanel.noData': 'No data yet',
+    'perfPanel.inputLatency': 'Input latency samples',
+    'perfPanel.inputDisabled':
+        'Input latency sampling is off (set localStorage px.perf.input=1 and restart)',
+    'perfPanel.inputSummary': 'Samples {samples} · P75 {p75} ms · max {max} ms · slow {slow}',
+    'perfPanel.inputDetail':
+        'First input P75 {firstP75} ms ({firstInputs}) · long tasks {longTasks}',
 }

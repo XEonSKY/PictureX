@@ -9,6 +9,7 @@
  */
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { coreLogger } from '../util/logger'
+import { PathMetaCache } from '../util/path-meta-cache'
 
 /** 本地文件状态。 */
 export type LocalFileState = 'ready' | 'missing' | 'empty' | 'invalid'
@@ -40,6 +41,8 @@ const issueLogLimit = 256
 
 /** 已记录过的问题键。 */
 const loggedIssues = new Set<string>()
+/** 文件探测缓存：同一路径/期望条件在短 TTL 内复用 stat+头段结果，写/删/改名由调用方失效。 */
+const inspectionCache = new PathMetaCache<LocalFileInspection>({ maxEntries: 2048, ttlMs: 250 })
 
 /**
  * 读取文件头若干字节。
@@ -77,6 +80,27 @@ function readHead(path: string, length: number): Buffer | null {
 export function inspectLocalFile(
     path: string,
     expectation: LocalFileExpectation = {},
+): LocalFileInspection {
+    const cacheKey = `${path}\u0000${String(expectation.minBytes ?? 1)}\u0000${expectation.magic?.toString('hex') ?? ''}\u0000${String(expectation.headBytes ?? '')}`
+    const cached = inspectionCache.get(cacheKey)
+    if (cached !== undefined) {
+        return { ...cached, head: cached.head === null ? null : Buffer.from(cached.head) }
+    }
+    const inspection = inspectLocalFileUncached(path, expectation)
+    inspectionCache.set(cacheKey, inspection)
+    return inspection
+}
+
+/**
+ * 实际执行一次文件探测（不做缓存）。
+ *
+ * @param path 文件绝对路径
+ * @param expectation 期望条件
+ * @returns 探测结果
+ */
+function inspectLocalFileUncached(
+    path: string,
+    expectation: LocalFileExpectation,
 ): LocalFileInspection {
     let size: number
     let mtimeMs: number
@@ -177,4 +201,15 @@ export function logLocalFileIssueOnce(key: string, message: string, detail?: unk
  */
 export function resetLocalFileIssueLog(): void {
     loggedIssues.clear()
+    inspectionCache.invalidate()
+}
+
+/**
+ * 主动失效文件探测缓存；写/删/改名路径调用，避免 TTL 窗口内读到旧状态。
+ *
+ * @param pathPrefix 文件或目录前缀；省略时清空全部
+ * @returns 无
+ */
+export function invalidateLocalFileInspectionCache(pathPrefix?: string): void {
+    inspectionCache.invalidate(pathPrefix)
 }

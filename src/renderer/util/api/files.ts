@@ -1,5 +1,5 @@
 import type { FsEntries } from '../../contracts'
-import { listDirectoryRoute } from '../../contracts'
+import { listDirectoryRoute } from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /**

@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 
+/** 大文件复制/哈希的流缓冲：1MB 减少系统调用次数，同时足以喂满 worker 的哈希线程。 */
+const streamHighWaterMark = 1024 * 1024
+
 /**
  * 流式计算文件 SHA-256。
  *
@@ -17,7 +20,7 @@ export function hashFile(path: string, signal?: AbortSignal): Promise<string> {
             return
         }
         const hash = createHash('sha256')
-        const stream = createReadStream(path)
+        const stream = createReadStream(path, { highWaterMark: streamHighWaterMark })
         const onAbort = (): void => {
             stream.destroy(new Error('哈希计算已取消'))
         }
@@ -32,6 +35,33 @@ export function hashFile(path: string, signal?: AbortSignal): Promise<string> {
             resolve(hash.digest('hex'))
         })
     })
+}
+
+/**
+ * 流式复制文件，不计算摘要。
+ *
+ * 调用方已从已知哈希缓存拿到未变更源文件的摘要时使用：只保留复制本身的一次读取，
+ * 不再为同一份字节重复做 SHA-256。失败或取消时由调用方清理目标临时文件。
+ *
+ * @param sourcePath 源文件路径
+ * @param destinationPath 目标临时文件路径
+ * @param signal 取消信号
+ * @returns 无
+ * @throws {Error} 读取、写入失败或取消时抛出
+ */
+export async function copyFileOnly(
+    sourcePath: string,
+    destinationPath: string,
+    signal?: AbortSignal,
+): Promise<void> {
+    if (signal?.aborted) {
+        throw new Error('复制已取消')
+    }
+    await pipeline(
+        createReadStream(sourcePath, { highWaterMark: streamHighWaterMark }),
+        createWriteStream(destinationPath, { highWaterMark: streamHighWaterMark }),
+        { signal },
+    )
 }
 
 /**
@@ -54,8 +84,12 @@ export async function copyFileAndHash(
         throw new Error('哈希计算已取消')
     }
     const hash = createHash('sha256')
-    const source = createReadStream(sourcePath)
+    const source = createReadStream(sourcePath, { highWaterMark: streamHighWaterMark })
     source.on('data', (chunk) => hash.update(chunk))
-    await pipeline(source, createWriteStream(destinationPath), { signal })
+    await pipeline(
+        source,
+        createWriteStream(destinationPath, { highWaterMark: streamHighWaterMark }),
+        { signal },
+    )
     return hash.digest('hex')
 }

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { AlbumSummary } from '../../contracts'
-import { PxIcon, PxIconButton } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
 import { renameAlbum } from '../../util/engine'
 import { t } from '../../util/i18n'
 import CoverPickerDialog from '../CoverPickerDialog.vue'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Slider } from 'antdv-next'
+import Slider from 'antdv-next/dist/slider/index'
 
 /** Slider props. */
 const props = withDefaults(

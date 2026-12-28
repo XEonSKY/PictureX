@@ -1,13 +1,28 @@
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
+import {
+    closeSync,
+    existsSync,
+    openSync,
+    readdirSync,
+    readFileSync,
+    readSync,
+    statSync,
+} from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { join, resolve } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import { readLocaleSummary } from './package-locales.ts'
 
 /** 仓库根目录。 */
 const repoRoot = resolve(import.meta.dirname, '..')
 
 /** 需要检查出包结果的平台目录。 */
 const targets = [
-    { platform: 'win', dir: join(repoRoot, 'dist', 'desktop', 'win-unpacked') },
+    {
+        platform: 'win',
+        dir: process.env['PX_PACKAGE_DIR']
+            ? resolve(repoRoot, process.env['PX_PACKAGE_DIR'])
+            : join(repoRoot, 'dist', 'desktop', 'win-unpacked'),
+    },
     { platform: 'linux', dir: join(repoRoot, 'dist', 'desktop', 'linux-unpacked') },
     {
         platform: 'mac-arm64',
@@ -73,6 +88,7 @@ function listAsarFiles(path: string): AsarEntry[] {
 
 /** 检查失败项。 */
 const problems: string[] = []
+const megabyte = 1024 * 1024
 
 /**
  * 记录一项检查结果。
@@ -88,6 +104,26 @@ function check(ok: boolean, message: string): void {
     }
     console.error(`  ✗ ${message}`)
     problems.push(message)
+}
+
+/**
+ * 统计目录内全部文件字节数。
+ *
+ * @param dir 目录
+ * @returns 字节数；目录不存在时为 0
+ */
+function directoryBytes(dir: string): number {
+    if (!existsSync(dir)) return 0
+    let total = 0
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name)
+        if (entry.isDirectory()) {
+            total += directoryBytes(path)
+        } else if (entry.isFile()) {
+            total += statSync(path).size
+        }
+    }
+    return total
 }
 
 /** 每项原生依赖必须独立存在。 */
@@ -278,6 +314,139 @@ for (const target of targets) {
 
     const renderer = entries.find((entry) => entry.path.includes('dist/out/desktop/renderer/'))
     check(renderer !== undefined, '渲染层产物已打包')
+
+    // PK-01：目标平台 ffprobe 存在，其它平台目录已裁剪。
+    const ffprobeBin = join(unpackedNodeModules, 'ffprobe-static', 'bin')
+    const ffprobeKeep =
+        target.platform === 'win'
+            ? join('win32', 'x64', 'ffprobe.exe')
+            : target.platform === 'linux'
+              ? join('linux', 'x64', 'ffprobe')
+              : join('darwin', 'arm64', 'ffprobe')
+    check(
+        existsSync(join(ffprobeBin, ffprobeKeep)),
+        `ffprobe-static 目标平台二进制存在（${ffprobeKeep.replaceAll('\\', '/')}）`,
+    )
+    const otherPlatforms = ['win32', 'darwin', 'linux']
+        .filter((os) => !ffprobeKeep.startsWith(os))
+        .filter((os) => existsSync(join(ffprobeBin, os)))
+    check(
+        otherPlatforms.length === 0,
+        otherPlatforms.length === 0
+            ? 'ffprobe-static 已裁剪其它平台二进制'
+            : `ffprobe-static 仍包含其它平台目录：${otherPlatforms.join(', ')}`,
+    )
+
+    // PK-10：Electron locale 只保留应用支持的语言。Windows/Linux 位于解包目录的 locales，
+    // macOS 位于 Resources 下的 *.lproj；目录缺失必须失败，不能静默跳过。
+    const isMac = target.platform.startsWith('mac')
+    const localeDir = isMac ? resourcesDir : join(target.dir, 'locales')
+    // macOS 的 Resources 还包含 app.asar/app.asar.unpacked 等，不能整目录计入 locales；
+    // 纯函数只选择 *.lproj，单测覆盖“Resources 根目录”输入。
+    const localeSummary = readLocaleSummary(localeDir, isMac)
+    if (!existsSync(localeDir)) {
+        check(false, `Electron locales 目录缺失（${localeDir}）`)
+    } else if (isMac) {
+        const localeNames = localeSummary.names
+        check(
+            localeNames.length > 0 &&
+                localeNames.every(
+                    (name) =>
+                        name === 'zh_CN.lproj' || name === 'en.lproj' || name === 'en_US.lproj',
+                ),
+            `Electron locales 仅保留中英文（当前 ${String(localeNames.length)} 个 .lproj）`,
+        )
+    } else {
+        const localeNames = localeSummary.names
+        check(
+            localeNames.length > 0 &&
+                localeNames.every((name) => name === 'zh-CN.pak' || name === 'en-US.pak'),
+            `Electron locales 仅保留 zh-CN/en-US（当前 ${String(localeNames.length)} 个文件）`,
+        )
+        check(localeSummary.bytes <= 4 * megabyte, 'Electron locales 体积不超过 4MB')
+    }
+
+    // PK-11/14：首屏 JS/CSS 预算 = index.html 实际声明的入口与 modulepreload 资源之和，
+    // 避免只统计入口空壳而遗漏被它静态导入的大 chunk。
+    let entryJs = 0
+    let entryCss = 0
+    let entryJsGzip = 0
+    let entryCssGzip = 0
+    let rendererAssetsReadable = true
+    const rendererOutDir = join(repoRoot, 'dist', 'out', 'desktop', 'renderer')
+    const rendererHtmlPath = join(rendererOutDir, 'index.html')
+    if (existsSync(rendererHtmlPath)) {
+        const html = readFileSync(rendererHtmlPath, 'utf8')
+        for (const match of html.matchAll(/(?:src|href)="\.\/([^"]+\.(?:js|css))"/g)) {
+            const relativeAsset = (match[1] ?? '').replaceAll('\\', '/')
+            const packed = entries.find((entry) =>
+                entry.path.endsWith(`dist/out/desktop/renderer/${relativeAsset}`),
+            )
+            if (!packed) continue
+            if (relativeAsset.endsWith('.js')) entryJs += packed.size
+            else entryCss += packed.size
+            // gzip 预算与传输体积对应：直接读构建产物计算，避免把 asar 头偏移混进统计。
+            const assetPath = join(rendererOutDir, relativeAsset)
+            if (!existsSync(assetPath)) {
+                rendererAssetsReadable = false
+                continue
+            }
+            const gzipped = gzipSync(readFileSync(assetPath), { level: 9 }).length
+            if (relativeAsset.endsWith('.js')) entryJsGzip += gzipped
+            else entryCssGzip += gzipped
+        }
+    }
+    if (entryJs === 0) {
+        entryJs = entries
+            .filter((entry) =>
+                /dist\/out\/desktop\/renderer\/assets\/index-[^/]+\.js$/.test(entry.path),
+            )
+            .reduce((total, entry) => total + entry.size, 0)
+    }
+    if (entryCss === 0) {
+        entryCss = entries
+            .filter((entry) =>
+                /dist\/out\/desktop\/renderer\/assets\/index-[^/]+\.css$/.test(entry.path),
+            )
+            .reduce((total, entry) => total + entry.size, 0)
+    }
+    check(
+        entryJs > 0 && entryJs <= 1024 * 1024,
+        `首屏入口 JS ${String(entryJs)} 字节（当前回退预算 ≤ 1024KB；目标 < 800KB）`,
+    )
+    check(
+        entryCss > 0 && entryCss <= 100 * 1024,
+        `首屏入口 CSS ${String(entryCss)} 字节（目标/预算 ≤ 100KB）`,
+    )
+    if (existsSync(rendererHtmlPath)) {
+        check(
+            rendererAssetsReadable && entryJsGzip > 0 && entryJsGzip <= 300 * 1024,
+            `首屏入口 JS gzip ${String(entryJsGzip)} 字节（当前回退预算 ≤ 300KB；目标 < 200KB）`,
+        )
+        check(
+            rendererAssetsReadable && entryCssGzip > 0 && entryCssGzip <= 32 * 1024,
+            `首屏入口 CSS gzip ${String(entryCssGzip)} 字节（当前回退预算 ≤ 32KB；目标 ≤ 20KB）`,
+        )
+    }
+
+    // 包体预算：相对 573MB 基线显著收紧，防止回退；更严格目标由平台体积矩阵跟踪。
+    const asarBytes = statSync(asar).size
+    const unpackedBytes = directoryBytes(join(resourcesDir, 'app.asar.unpacked'))
+    const localesBytes = localeSummary.bytes
+    const totalBytes =
+        asarBytes + unpackedBytes + localesBytes + directoryBytes(join(resourcesDir, 'icons'))
+    check(
+        asarBytes <= 80 * megabyte,
+        `app.asar ${(asarBytes / megabyte).toFixed(1)}MB ≤ 80MB（回退护栏）`,
+    )
+    check(
+        unpackedBytes <= 320 * megabyte,
+        `app.asar.unpacked ${(unpackedBytes / megabyte).toFixed(1)}MB ≤ 320MB（目标应用资源 150–170MB）`,
+    )
+    check(
+        totalBytes <= 400 * megabyte,
+        `包体合计 ${(totalBytes / megabyte).toFixed(1)}MB ≤ 400MB（回退护栏；目标 150–170MB）`,
+    )
 }
 
 /**

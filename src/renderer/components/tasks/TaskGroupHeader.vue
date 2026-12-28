@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import type { TaskGroupKey } from './task-format'
 
 /** 分组标题栏属性。 */

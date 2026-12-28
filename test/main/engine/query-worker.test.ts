@@ -8,7 +8,10 @@ import { createEngineReader } from '../../../src/main/kernel-read.ts'
 import { createQueryPool } from '../../../src/main/query/query-pool.ts'
 import { createQueryRuntime, executeQueryTask } from '../../../src/main/query/runtime.ts'
 import { openSqliteDatabase } from '../../../src/main/data/database/sqlite.ts'
-import { pixivDatabaseSchemaSql } from '../../../src/main/data/database/pixiv-schema.ts'
+import {
+    pixivDatabaseSchemaSql,
+    pixivDatabaseSchemaVersion,
+} from '../../../src/main/data/database/pixiv-schema.ts'
 import { currentLocalMatchVersion } from '../../../src/main/domain/pixiv/local-match.ts'
 
 describe('同进程只读查询执行器', () => {
@@ -20,6 +23,7 @@ describe('同进程只读查询执行器', () => {
             const mediaSecret = 'query-worker-test-secret'
             const pixivWriter = openSqliteDatabase(join(dataDir, 'pixiv.db'), {
                 schema: pixivDatabaseSchemaSql,
+                schemaVersion: pixivDatabaseSchemaVersion,
                 foreignKeys: false,
             })
             pixivWriter.handle.exec(`
@@ -69,6 +73,13 @@ describe('同进程只读查询执行器', () => {
                 expect(fromPool.total).toBe(18)
                 expect(fromPool.rows).toHaveLength(5)
                 expect(fromPool.nextCursor).not.toBeNull()
+                // 图库列表行是精简 DTO：不带详情字段，可直接用于摘要生成。
+                for (const row of fromPool.rows) {
+                    expect(row).not.toHaveProperty('meta_json')
+                    expect(row).not.toHaveProperty('sha256')
+                    expect(row).not.toHaveProperty('phash')
+                    expect(row).not.toHaveProperty('mime')
+                }
                 // 结果必须是纯数据：跨线程传递依赖结构化克隆。
                 expect(() => structuredClone(fromPool)).not.toThrow()
 

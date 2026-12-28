@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Tooltip } from 'antdv-next'
+import Tooltip from 'antdv-next/dist/tooltip/index'
 import type { TooltipPlacement } from 'antdv-next'
 
 /** Tooltip props. */

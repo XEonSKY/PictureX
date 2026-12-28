@@ -11,8 +11,12 @@ import {
     watch,
 } from 'vue'
 import type { Settings } from '../contracts'
-import { defaultSettings } from '../contracts'
-import { PxIcon, PxIconButton, PxPageHeader, PxPixivLogo, PxStatePanel } from '../design-system'
+import { defaultSettings } from '../contracts/defaults'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPageHeader from '../design-system/components/PxPageHeader.vue'
+import PxPixivLogo from '../design-system/components/PxPixivLogo.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
 const SettingsAboutPanel = defineAsyncComponent(
     () => import('../components/settings/SettingsAboutPanel.vue'),
 )
@@ -503,8 +507,9 @@ watch(
     { immediate: true },
 )
 
+// 用序列化快照代替 deep watch：只在字段实际变化时触发一次，不为每个嵌套字段注册依赖。
 watch(
-    draft,
+    () => JSON.stringify(draft),
     () => {
         if (!loaded.value) {
             return
@@ -533,9 +538,8 @@ watch(
         }
         saveTimer = setTimeout(() => {
             void autoSave()
-        }, 350)
+        }, 500)
     },
-    { deep: true },
 )
 
 /**

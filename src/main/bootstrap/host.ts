@@ -218,7 +218,12 @@ export function createKernelHost(options: KernelHostOptions): KernelHostControll
         envelope: KernelRequest,
         invokeOptions?: { signal?: AbortSignal },
     ): Promise<KernelResponse<unknown>> {
-        const current = engine
+        let current = engine
+        // 窗口与引擎并行启动：首屏的数据请求在这里等待引擎就绪，而不是阻塞建窗。
+        if (!current && startTask) {
+            await startTask.catch(() => undefined)
+            current = engine
+        }
         if (!current) {
             return { ok: false, error: { code: 'UNAVAILABLE', message: '内核尚未就绪' } }
         }

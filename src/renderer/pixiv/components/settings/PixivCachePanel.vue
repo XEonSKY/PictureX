@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { PixivCachePartition, PixivCacheStats } from '../../../contracts'
-import { PxCheckbox, PxDialog, PxIcon, PxIconButton } from '../../../design-system'
+import PxCheckbox from '../../../design-system/components/PxCheckbox.vue'
+import PxDialog from '../../../design-system/components/PxDialog.vue'
+import PxIcon from '../../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../../design-system/components/PxIconButton.vue'
 import SettingsSection from '../../../components/settings/SettingsSection.vue'
 import { formatBytes } from '../../../util/format'
 import { t } from '../../../util/i18n'

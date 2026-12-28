@@ -1,6 +1,6 @@
 import { basename, dirname, join } from 'node:path'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
-import { thumbsCacheSchemaSql } from './cache-schema'
+import { THUMBS_CACHE_SCHEMA_VERSION, thumbsCacheSchemaSql } from './cache-schema'
 import { openSqliteDatabase, type SqliteDatabase } from './sqlite'
 
 /** 缩略图缓存库文件名（位于引擎数据根）。 */
@@ -35,22 +35,16 @@ export function openThumbsCacheDatabase(cacheRoot: string): SqliteDatabase {
     if (cached) {
         return cached
     }
-    const database = openSqliteDatabase(path, { schema: thumbsCacheSchemaSql })
-    const legacyTables = (
-        database.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'").all() as {
-            name: string
-        }[]
-    ).filter((row) => /^thumbs_\d+px$/.test(row.name))
-    const legacySchema = legacyTables.length > 0
-    if (legacySchema) {
-        for (const table of legacyTables) {
-            database.handle.exec(`DROP TABLE IF EXISTS main.${table.name}`)
-        }
-        database.prepare('DELETE FROM thumbs').run()
-    }
+    const database = openSqliteDatabase(path, {
+        schema: thumbsCacheSchemaSql,
+        schemaVersion: THUMBS_CACHE_SCHEMA_VERSION,
+        journalMode: 'wal',
+    })
+    // 编码格式版本与表结构版本相互独立：即使 schema 未变，只升级 THUMB_FORMAT_VERSION
+    // 也必须清掉旧格式行与 pack。
     const current = database.prepare("SELECT value FROM meta WHERE key = 'thumb_format'").get() as
         { value: string } | undefined
-    if (current?.value !== THUMB_FORMAT_VERSION || legacySchema) {
+    if (current?.value !== THUMB_FORMAT_VERSION) {
         database.prepare('DELETE FROM thumbs').run()
         database
             .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('thumb_format', ?)")

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '../contracts'
-import { PxIcon, PxIconButton, PxPixivLogo } from '../design-system'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPixivLogo from '../design-system/components/PxPixivLogo.vue'
 import { carriesFiles, collectDroppedPaths, resolveDroppedPath } from '../util/drop-import'
 import { startImport } from '../util/engine'
 import { t } from '../util/i18n'
+import { hasActiveTask, refreshTaskIndicator } from '../util/task-indicator'
 import { pickThumbnailSize, pickThumbUrl, useDevicePixelRatio } from '../util/thumbnail-lod'
 
 const props = withDefaults(
@@ -225,9 +228,13 @@ async function onCardDrop(album: AlbumSummary, event: DragEvent): Promise<void> 
         emit('notice', t('album.dropFailed'))
         return
     }
+    if (hasActiveTask('import', album.id)) {
+        return
+    }
     const [first, ...rest] = paths
     try {
         await startImport(album.id, first as string, rest)
+        await refreshTaskIndicator()
     } catch (error) {
         emit('notice', error instanceof Error ? error.message : t('common.error'))
         return

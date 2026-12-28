@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxEmpty, PxIcon, PxIconButton, PxStatePanel } from '../../design-system'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
 import PixivLocalWorkList from './PixivLocalWorkList.vue'
 import PixivOnlineGrid from './PixivOnlineGrid.vue'
 import PixivGridView from './PixivGridView.vue'

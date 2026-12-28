@@ -24,10 +24,12 @@ export function openPixivQueryConnection(
 ): PixivQueryConnection {
     const connection = openSqliteDatabase(join(dataDir, 'pixiv.db'), {
         readOnly: true,
+        queryOnly: false,
         foreignKeys: false,
     })
     try {
         attachPixivAppViews(connection.handle, appDatabasePath)
+        connection.handle.exec('PRAGMA query_only = ON')
     } catch (error) {
         connection.close()
         throw error

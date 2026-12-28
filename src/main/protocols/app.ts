@@ -21,6 +21,8 @@ const immutableAssetCache = new Map<string, Buffer>()
 const maxImmutableAssetCacheBytes = 64 * 1024 * 1024
 const maxSingleCachedAssetBytes = 16 * 1024 * 1024
 let immutableAssetCacheBytes = 0
+/** 静态资源词法路径 → 已校验 realpath；资源集合启动后不变，避免每请求重复 realpath。 */
+const staticRealPathCache = new Map<string, string>()
 
 /**
  * 读取静态资源；不可变资源走进程内缓存。
@@ -90,7 +92,18 @@ export function registerAppProtocol(rendererRoot: string): void {
         }
 
         // 再解析一次真实路径：目录内的符号链接不能把读取引到目录之外。
-        const realPath = await resolveInsideRoot(root, filePath)
+        // 已校验路径缓存 realpath；静态资源集合不变，避免每请求重复系统调用。
+        let realPath = staticRealPathCache.get(filePath) ?? null
+        if (realPath === null) {
+            realPath = await resolveInsideRoot(root, filePath)
+            if (realPath !== null) {
+                if (staticRealPathCache.size >= 2048) {
+                    const oldest = staticRealPathCache.keys().next().value
+                    if (oldest !== undefined) staticRealPathCache.delete(oldest)
+                }
+                staticRealPathCache.set(filePath, realPath)
+            }
+        }
         if (!realPath) {
             return new Response('Forbidden', { status: 403 })
         }

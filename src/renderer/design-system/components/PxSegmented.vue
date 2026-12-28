@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h } from 'vue'
-import { Segmented } from 'antdv-next'
+import Segmented from 'antdv-next/dist/segmented/index'
 import PxIcon from './PxIcon.vue'
 import type { PxSegmentedItem } from './types'
 

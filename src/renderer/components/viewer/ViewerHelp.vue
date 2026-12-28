@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { KeybindingOverrides } from '../../contracts'
-import { PxIcon, PxIconButton } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
 import { hasMessage, t } from '../../util/i18n'
 import { keybindingLabel } from '../../util/keybindings'
 import { trapFocusWithin } from '../../util/viewer/focus-trap'

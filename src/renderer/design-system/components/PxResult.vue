@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Result } from 'antdv-next'
+import Result from 'antdv-next/dist/result/index'
 
 /** Result props. */
 const props = withDefaults(

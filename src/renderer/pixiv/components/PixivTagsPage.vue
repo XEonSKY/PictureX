@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PixivTagSummary } from '../../contracts'
-import { PxButton, PxEmpty, PxIcon, PxInput, PxStatePanel } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { listPixivTags, refreshPixivTagCovers } from '../api/pixiv'
 import { t } from '../../util/i18n'

@@ -27,9 +27,11 @@ describe('媒体扫描', () => {
     it('递归扫描并过滤隐藏、临时与不支持文件', async () => {
         workDir = mkdtempSync(join(tmpdir(), 'picturex-scan-'))
         mkdirSync(join(workDir, 'sub'), { recursive: true })
+        mkdirSync(join(workDir, '.px'), { recursive: true })
         writeFileSync(join(workDir, 'a.jpg'), 'a')
         writeFileSync(join(workDir, 'sub', 'b.png'), 'b')
         writeFileSync(join(workDir, '.hidden.jpg'), 'h')
+        writeFileSync(join(workDir, '.px', 'cache.jpg'), 'cache')
         writeFileSync(join(workDir, 'c.jpg.part'), 'c')
         writeFileSync(join(workDir, 'note.txt'), 't')
 

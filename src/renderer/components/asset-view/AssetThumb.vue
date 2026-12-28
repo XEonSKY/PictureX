@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
-import { PxIcon } from '../../design-system'
-import { useStableImage } from '../../util/image-cache'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { decodeImageElement, useStableImage } from '../../util/image-cache'
+import type { ThumbPriority } from '../../util/thumbnail-lod'
 
 /**
  * 缩略图：底 + 图 + 等待三层，尺寸完全交给宿主瓦片。
@@ -17,12 +17,16 @@ const props = withDefaults(
         animate?: boolean
         /** 是否按 contain 显示（列表缩略图） */
         contain?: boolean
+        /** 加载优先级：可见区 high / 近屏 low / 远屏 lazy */
+        priority?: ThumbPriority
+        /** 快速滚动中暂缓发起新的缩略图请求，停稳后再加载 */
+        deferLoad?: boolean
         /** 资产所属相册 ID；提供后才支持加载失败时重签重试 */
         albumId?: number | null
         /** 资产序号；与 albumId 配合使用 */
         seq?: number | null
     }>(),
-    { animate: true, contain: false, albumId: null, seq: null },
+    { animate: true, contain: false, priority: 'lazy', deferLoad: false, albumId: null, seq: null },
 )
 
 const emit = defineEmits<{
@@ -40,11 +44,45 @@ const pendingSrc = image.pending
 const pending = image.waiting
 const failed = image.failed
 const reveal = image.revealed
+const loaded = image.loaded
+
+/**
+ * 是否允许给图片元素设置 src。
+ *
+ * 已加载的图始终保留；尚未加载的图在远屏、快速滚动过程中先不请求，
+ * 等滚动停稳或进入近屏后再发起，避免整屏瓦片同时挤占缩略图队列。
+ */
+const shouldLoad = computed<boolean>(() => {
+    if (loaded.value) {
+        return true
+    }
+    if (props.priority === 'lazy') {
+        return false
+    }
+    return props.deferLoad !== true
+})
 
 /** 正在淡入的预加载地址；淡入完成后由它顶替当前图。 */
 const fadingSrc = ref<string | null>(null)
 /** 交叉淡入计时器。 */
 let fadeTimer: number | null = null
+/** 瞬时失败（队列繁忙/取消/后台重生成中）的自动重试次数。 */
+const retryCount = ref(0)
+/** 重试定时器。 */
+let retryTimer: number | null = null
+
+/**
+ * 失败重试退避：0.7s 起指数增长，封顶 8s。
+ *
+ * 后台缩略图重生成可能需要数十秒，只重试少数几次会让瓦片永久停在空占位；
+ * 可见瓦片持续静默重试，离开近屏后由 priority 变化停止。
+ *
+ * @param count 已重试次数
+ * @returns 下次重试等待毫秒
+ */
+function retryDelayMs(count: number): number {
+    return Math.min(8_000, 700 * 2 ** Math.min(count, 4))
+}
 
 /**
  * 清理交叉淡入计时器。
@@ -58,14 +96,43 @@ function clearFadeTimer(): void {
     }
 }
 
+/** 清理重试计时器。 */
+function clearRetryTimer(): void {
+    if (retryTimer !== null) {
+        window.clearTimeout(retryTimer)
+        retryTimer = null
+    }
+}
+
+/** 安排下一次静默重试；远屏瓦片不排队。 */
+function scheduleRetry(): void {
+    if (props.priority === 'lazy' || retryTimer !== null) {
+        return
+    }
+    retryTimer = window.setTimeout(() => {
+        retryTimer = null
+        retryCount.value += 1
+        image.retry()
+    }, retryDelayMs(retryCount.value))
+}
+
 /**
  * 图片解码完成：当前图直接上屏，换档图先淡入再顶替。
  *
  * @param src 完成解码的地址
  * @returns 无
  */
-function handleLoad(src: string | null): void {
+async function handleLoad(src: string | null, event?: Event): Promise<void> {
     if (src === null) {
+        return
+    }
+    const target = event?.currentTarget as
+        (HTMLImageElement & { decode?: () => Promise<void> }) | null | undefined
+    if (!(await decodeImageElement(target))) {
+        handleError(src)
+        return
+    }
+    if (image.current.value !== src && image.pending.value !== src) {
         return
     }
     if (src === pendingSrc.value && currentSrc.value !== null) {
@@ -120,7 +187,37 @@ function handleError(src: string | null): void {
     image.onError(src)
 }
 
-onBeforeUnmount(clearFadeTimer)
+watch(failed, (isFailed) => {
+    if (isFailed) {
+        scheduleRetry()
+    }
+})
+
+watch(
+    () => props.priority,
+    (priority) => {
+        if (priority === 'lazy') {
+            clearRetryTimer()
+            return
+        }
+        if (failed.value) {
+            scheduleRetry()
+        }
+    },
+)
+
+watch(
+    () => props.src,
+    () => {
+        clearRetryTimer()
+        retryCount.value = 0
+    },
+)
+
+onBeforeUnmount(() => {
+    clearFadeTimer()
+    clearRetryTimer()
+})
 </script>
 
 <template>
@@ -128,17 +225,20 @@ onBeforeUnmount(clearFadeTimer)
         <span v-if="pending" class="thumb__skeleton" aria-hidden="true" />
         <img
             v-if="currentSrc !== null && !failed"
+            :key="'thumb-main-' + retryCount"
             class="thumb__img"
             :class="{
                 'thumb__img--contain': contain,
                 'thumb__img--reveal': animate && reveal,
+                'thumb__img--ready': loaded,
             }"
-            :src="currentSrc"
+            :src="shouldLoad ? currentSrc : undefined"
             alt=""
             decoding="async"
-            loading="lazy"
+            :loading="priority === 'lazy' ? 'lazy' : 'eager'"
+            :fetchpriority="priority === 'high' ? 'high' : priority === 'low' ? 'low' : 'auto'"
             draggable="false"
-            @load="handleLoad(currentSrc)"
+            @load="handleLoad(currentSrc, $event)"
             @error="handleError(currentSrc)"
             @animationend="image.acknowledgeReveal()"
         />
@@ -146,18 +246,16 @@ onBeforeUnmount(clearFadeTimer)
             v-if="pendingSrc !== null"
             class="thumb__preload"
             :class="{ 'thumb__preload--fading': fadingSrc === pendingSrc }"
-            :src="pendingSrc"
+            :src="shouldLoad ? pendingSrc : undefined"
             alt=""
             decoding="async"
             loading="eager"
+            :fetchpriority="priority === 'high' ? 'high' : 'low'"
             draggable="false"
             aria-hidden="true"
-            @load="handleLoad(pendingSrc)"
+            @load="handleLoad(pendingSrc, $event)"
             @error="handleError(pendingSrc)"
         />
-        <span v-if="failed" class="thumb__broken" aria-hidden="true">
-            <PxIcon name="picture" :size="20" />
-        </span>
     </span>
 </template>
 
@@ -197,7 +295,12 @@ onBeforeUnmount(clearFadeTimer)
     height: 100%;
     inset: 0;
     object-fit: cover;
+    opacity: 0;
     transition: opacity var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.thumb__img--ready {
+    opacity: 1;
 }
 
 .thumb__img--contain {
@@ -220,15 +323,6 @@ onBeforeUnmount(clearFadeTimer)
 /* 换档：新图在预加载层淡入，完成后由 handleLoad 顶替当前图。 */
 .thumb__preload--fading {
     opacity: 1;
-}
-
-.thumb__broken {
-    position: absolute;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    inset: 0;
-    color: var(--px-color-text-4);
 }
 
 @keyframes px-thumb-shimmer {

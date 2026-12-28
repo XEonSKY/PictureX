@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Skeleton } from 'antdv-next'
+import Skeleton from 'antdv-next/dist/skeleton/index'
 
 /** Skeleton props. */
 const props = withDefaults(

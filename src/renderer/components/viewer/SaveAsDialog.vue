@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AlbumSummary } from '../../contracts'
-import { PxDialog, PxSelect } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
 import { listAlbums } from '../../util/api/albums'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'

@@ -7,14 +7,12 @@ import type {
     PixivStatus,
     Settings,
 } from '../../../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxInput,
-    PxSelect,
-    PxStatePanel,
-    PxSwitch,
-} from '../../../design-system'
+import PxButton from '../../../design-system/components/PxButton.vue'
+import PxDialog from '../../../design-system/components/PxDialog.vue'
+import PxInput from '../../../design-system/components/PxInput.vue'
+import PxSelect from '../../../design-system/components/PxSelect.vue'
+import PxStatePanel from '../../../design-system/components/PxStatePanel.vue'
+import PxSwitch from '../../../design-system/components/PxSwitch.vue'
 import { listAlbums } from '../../../util/api/albums'
 import {
     getPixivStatus,

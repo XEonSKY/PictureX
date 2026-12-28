@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Modal } from 'antdv-next'
+import Modal from 'antdv-next/dist/modal/index'
 import { pxZIndex } from '../z-index'
 
 /** Dialog props. */

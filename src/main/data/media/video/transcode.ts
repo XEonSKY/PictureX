@@ -50,8 +50,8 @@ export interface VideoTranscodeLogger {
 
 /** 转码队列参数。 */
 export interface VideoTranscodeQueueOptions {
-    /** ffmpeg 可执行文件路径 */
-    readonly ffmpegPath: string
+    /** ffmpeg 可执行文件路径，或首次转码时才解析的惰性函数（避免启动期 spawnSync） */
+    readonly ffmpegPath: string | (() => string)
     /** 同时运行的转码进程数上限，默认 1：转码吃满 CPU，多路并行会让渲染进程卡顿 */
     readonly maxConcurrent?: number
     /** 默认视频编码器，默认软件编码 */
@@ -164,7 +164,7 @@ const MAX_TRANSCODE_JOBS = 200
  * 队列串行执行，避免多路 x264 抢占全部核心。硬件编码失败时自动用软件编码重跑一次。
  */
 export class VideoTranscodeQueue {
-    private readonly ffmpegPath: string
+    private readonly ffmpegPath: string | (() => string)
     private readonly maxConcurrent: number
     private readonly encoder: VideoEncoderChoice
     private readonly logger: VideoTranscodeLogger | undefined
@@ -512,7 +512,9 @@ export class VideoTranscodeQueue {
         })
         let child: ChildProcess
         try {
-            child = this.spawnProcess(this.ffmpegPath, args, {
+            const ffmpegBinary =
+                typeof this.ffmpegPath === 'function' ? this.ffmpegPath() : this.ffmpegPath
+            child = this.spawnProcess(ffmpegBinary, args, {
                 windowsHide: true,
                 stdio: ['ignore', 'pipe', 'pipe'],
             })

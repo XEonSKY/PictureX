@@ -18,7 +18,7 @@ import {
     mergeGlobalTagRoute,
     updateAlbumTagRoute,
     updateGlobalTagRoute,
-} from '../../contracts'
+} from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /** 相册标签面板一次取满契约上限，面板本身不分页。 */

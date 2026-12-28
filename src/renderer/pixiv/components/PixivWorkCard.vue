@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxIcon, PxSelectMark } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxSelectMark from '../../design-system/components/PxSelectMark.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import type { PixivCardItem } from './pixiv-card'
 import type { AssetLayout } from '../../util/asset-layout'

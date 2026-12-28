@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxTag from '../design-system/components/PxTag.vue'
 import { getAssetTags, setAssetTags } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'

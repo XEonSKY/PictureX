@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { rmSync, statSync } from 'node:fs'
 import { mkdir, rm } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { AppError } from '../../../renderer/contracts'
 import { unbindAdoptedLoose } from '../album/loose'
 import type { AppDatabase } from '../database'
@@ -19,13 +19,15 @@ import { getGlobalTag } from '../tags/tags'
 import { deleteAssetsWithinLock } from '../media/trash'
 import { albumImportTempPath } from '../album/layout'
 import { openAlbumStore } from '../album/album-store'
-import { copyFileAndHash } from './hash'
+import { copyFileAndHash, copyFileOnly } from './hash'
 import { probeIoProfile } from './io-profile'
 import { probeImageSize, probeTakenAt } from './probe'
 import { scanMediaFiles, type MediaFile } from './scanner'
+import { flushKnownSha256Cache, lookupKnownSha256, rememberKnownSha256 } from './sha-cache'
 import { insertPreparedAsset, writeAsset, type PreparedAssetRow } from './writer'
 import { toUnixSeconds } from '../util/time'
 import { coreLogger } from '../util/logger'
+import { isDeviceUnavailableFailure } from '../io/device-errors'
 
 /** 导入依赖。 */
 export interface ImportDependencies {
@@ -408,6 +410,8 @@ export async function runImport(
     options: ImportRunOptions,
 ): Promise<ImportSummary> {
     const { database, dataDir, mediaRoot, albumId } = dependencies
+    // 已知哈希缓存与预览导入共用，落在数据根（app.db 同目录）下的小文件里。
+    const hashCacheRoot = dirname(database.path)
     const nowFn = dependencies.now ?? Date.now
     const taskId = options.taskId ?? randomBytes(8).toString('hex')
     const startedAt = nowFn()
@@ -745,6 +749,8 @@ export async function runImport(
         }
         let cursor = 0
         let stopped = false
+        /** 导入源设备离线（可移动盘拔出/网络盘断开）时中止整个队列，避免逐张超时。 */
+        let deviceAborted = false
         let writeChain: Promise<void> = Promise.resolve()
 
         /**
@@ -820,8 +826,27 @@ export async function runImport(
                         randomBytes(8).toString('hex'),
                         file.ext,
                     )
-                    // 哈希与落盘是同一批字节：源文件只读一遍，临时文件只写一遍且就在相册根内。
-                    sha256 = await copyAndHasher(file.path, preparedPath, options.signal)
+                    const knownSha256 = lookupKnownSha256(
+                        hashCacheRoot,
+                        file.path,
+                        file.size,
+                        file.mtimeMs,
+                    )
+                    if (knownSha256 !== null) {
+                        // 预览或上次导入已算过且源文件未变更（路径+大小+mtime 一致）：只复制，不重复哈希。
+                        await copyFileOnly(file.path, preparedPath, options.signal)
+                        sha256 = knownSha256
+                    } else {
+                        // 哈希与落盘是同一批字节：源文件只读一遍，临时文件只写一遍且就在相册根内。
+                        sha256 = await copyAndHasher(file.path, preparedPath, options.signal)
+                        rememberKnownSha256(
+                            hashCacheRoot,
+                            file.path,
+                            file.size,
+                            file.mtimeMs,
+                            sha256,
+                        )
+                    }
                     if (file.kind === 'image') {
                         const [probedTakenAt, basic] = await Promise.all([
                             probeTakenAt(preparedPath).catch(() => null),
@@ -1009,6 +1034,11 @@ export async function runImport(
                     if (preparedPath !== null) {
                         await rm(preparedPath, { force: true }).catch(() => undefined)
                     }
+                    if (isDeviceUnavailableFailure(error)) {
+                        // 源设备已移除/离线：后续文件不再逐个等超时，直接中止队列。
+                        stopped = true
+                        deviceAborted = true
+                    }
                     const message = error instanceof Error ? error.message : '未知错误'
                     markItem.run(
                         'failed',
@@ -1040,6 +1070,10 @@ export async function runImport(
                 // 正常结束或异常都要把已落盘的文件登记入库，避免磁盘与数据库不一致。
                 flushPendingWrites()
             }
+        }
+        if (deviceAborted && !isCancelled()) {
+            // 在任务收尾前抛出：外层 catch 会把任务标记为失败并保留已入库条目，重试可续传。
+            throw new AppError('UNAVAILABLE', '导入源设备不可用（已移除或离线），导入已中止')
         }
         if (isCancelled()) {
             cancelled = true
@@ -1091,6 +1125,14 @@ export async function runImport(
         }
         writeLock?.release()
         releaseAlbumLock(database, albumId, taskId)
+        // 派生缓存落盘失败只告警：已记下的摘要留在内存，本次导入结果不受影响。
+        await flushKnownSha256Cache(hashCacheRoot).catch((error: unknown) => {
+            coreLogger.warn('Failed to persist import hash cache', {
+                cacheRoot: hashCacheRoot,
+                taskId,
+                error: error instanceof Error ? error.message : String(error),
+            })
+        })
     }
 
     return {

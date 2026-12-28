@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { access, readdir as readdirAsync } from 'node:fs/promises'
+import { access, readdir as readdirAsync, stat as statAsync } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { AppDatabase } from '../database'
 import { openAlbumStore, type AlbumStore } from './album-store'
@@ -24,6 +24,14 @@ export interface LinkedScanResult {
     readonly skipped: number
     /** 文件大小变化、已刷新记录的资产数 */
     readonly modified: number
+}
+
+/** 增量路径同步结果。 */
+export interface LinkedPathSyncResult extends LinkedScanResult {
+    /** 已从相册移除的资产数 */
+    readonly removed: number
+    /** 本次新增或修改的存储键，供自动监听增量登记 Pixiv 缺失作品 */
+    readonly changedStorageKeys: readonly string[]
 }
 
 /** 一次「解除失效关联」的结果。 */
@@ -336,6 +344,177 @@ export async function linkFolder(options: {
     }
     await flush()
     return { added, skipped, modified }
+}
+
+/**
+ * 增量同步监听事件中的少量相对路径。
+ *
+ * 自动监听不再因为一个文件变动就重扫整册；每个路径只做一次 stat，
+ * 变更计划先在内存中收集，随后放入单个事务所写，文件/哈希探测均在事务外。
+ *
+ * @param options 数据库、相册、源根目录、相对路径集合与去重/忽略选项
+ * @returns 增量新增、修改、移除、跳过数量及变更键
+ */
+export async function syncAlbumPaths(options: {
+    /** 应用数据库 */
+    readonly database: AppDatabase
+    /** 相册 ID */
+    readonly albumId: number
+    /** 源目录 */
+    readonly root: string
+    /** 监听到的相对路径（也兼容绝对路径） */
+    readonly relativePaths: Iterable<string>
+    /** 是否计算 SHA-256 */
+    readonly computeSha256?: boolean
+    /** 手动删除后不再自动登记的存储键 */
+    readonly ignoredStorageKeys?: ReadonlySet<string>
+}): Promise<LinkedPathSyncResult> {
+    const store = openAlbumStore(options.database, options.albumId)
+    const root = resolve(options.root)
+    const ignored = options.ignoredStorageKeys ?? new Set<string>()
+    type Planned =
+        | {
+              readonly kind: 'insert'
+              readonly fileId: number
+              readonly storageKey: string
+              readonly mime: string
+              readonly mediaKind: 'image' | 'video'
+              readonly size: number
+              readonly width: number
+              readonly height: number
+              readonly sha256: string | null
+          }
+        | {
+              readonly kind: 'update'
+              readonly fileId: number
+              readonly storageKey: string
+              readonly mime: string
+              readonly mediaKind: 'image' | 'video'
+              readonly size: number
+              readonly width: number
+              readonly height: number
+              readonly sha256: string | null
+          }
+        | { readonly kind: 'remove'; readonly fileId: number }
+    const plans: Planned[] = []
+    const changedStorageKeys: string[] = []
+    let added = 0
+    let modified = 0
+    let removed = 0
+    let skipped = 0
+    let nextId = store.nextFileId()
+    const seen = new Set<string>()
+    for (const rawPath of options.relativePaths) {
+        const cleaned = rawPath.replaceAll('\\', '/')
+        if (cleaned === '' || seen.has(cleaned)) {
+            continue
+        }
+        seen.add(cleaned)
+        const absolute = isAbsolute(rawPath) ? resolve(rawPath) : resolve(root, rawPath)
+        if (absolute !== root && !absolute.startsWith(`${root}${sep}`)) {
+            continue
+        }
+        const storageKey = linkedStorageKey(absolute.slice(root.length).replace(/^[\\/]+/, ''))
+        const current = store.findFileByStorageKey(storageKey)
+        let info: Awaited<ReturnType<typeof statAsync>>
+        try {
+            info = await statAsync(absolute)
+        } catch {
+            if (current && current.deleted_at === null) {
+                plans.push({ kind: 'remove', fileId: current.file_id })
+                removed += 1
+            }
+            continue
+        }
+        if (!info.isFile()) {
+            continue
+        }
+        const media = detectMedia(extname(absolute).slice(1).toLowerCase())
+        if (!media) {
+            continue
+        }
+        const active = current?.deleted_at === null ? current : undefined
+        if (active && active.size === info.size) {
+            skipped += 1
+            continue
+        }
+        if (!active && ignored.has(storageKey)) {
+            skipped += 1
+            continue
+        }
+        let sha256: string | null = null
+        if (options.computeSha256 === true) {
+            try {
+                sha256 = await hashFile(absolute)
+            } catch {
+                sha256 = null
+            }
+        }
+        const size = await probeSize(absolute, media.kind)
+        const base = {
+            storageKey,
+            mime: media.mime,
+            mediaKind: media.kind,
+            size: info.size,
+            width: size.width,
+            height: size.height,
+            sha256,
+        }
+        if (current) {
+            plans.push({ kind: 'update', fileId: current.file_id, ...base })
+            modified += 1
+        } else {
+            const fileId = nextId
+            nextId += 1
+            plans.push({ kind: 'insert', fileId, ...base })
+            added += 1
+        }
+        changedStorageKeys.push(storageKey)
+    }
+    if (plans.length > 0) {
+        store.transaction(() => {
+            for (const plan of plans) {
+                if (plan.kind === 'remove') {
+                    store.deleteFile(plan.fileId)
+                } else if (plan.kind === 'update') {
+                    store.updateFile(plan.fileId, {
+                        size: plan.size,
+                        mime: plan.mime,
+                        kind: plan.mediaKind,
+                        deleted_at: null,
+                    })
+                    store.updateFileExt(plan.fileId, {
+                        width: plan.width,
+                        height: plan.height,
+                        phash: null,
+                        duration_ms: null,
+                        sha256: plan.sha256,
+                        taken_at: null,
+                        meta_json: '{}',
+                    })
+                } else {
+                    store.insertFile({
+                        file_id: plan.fileId,
+                        storage_key: plan.storageKey,
+                        mime: plan.mime,
+                        kind: plan.mediaKind,
+                        size: plan.size,
+                        added_at: nowSeconds(),
+                        width: plan.width,
+                        height: plan.height,
+                        ...(plan.sha256 === null ? {} : { sha256: plan.sha256 }),
+                    })
+                }
+            }
+        })
+    }
+    const cacheRoot = join(dirname(options.database.path), 'cache')
+    for (const plan of plans) {
+        if (plan.kind === 'update') {
+            clearThumbsForAsset(cacheRoot, options.albumId, plan.fileId)
+        }
+    }
+    return { added, skipped, modified, removed, changedStorageKeys }
 }
 
 /**

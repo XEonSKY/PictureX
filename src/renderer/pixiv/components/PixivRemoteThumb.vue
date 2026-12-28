@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import PixivThumbRing from './PixivThumbRing.vue'
 import { usePixivThumb } from './use-pixiv-thumb'
 
@@ -124,7 +124,7 @@ const showPlaceholder = computed<boolean>(
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--px-color-bg-3);
+    background: color-mix(in srgb, currentColor 6%, transparent);
     inset: 0;
 }
 
@@ -168,7 +168,18 @@ const showPlaceholder = computed<boolean>(
 .remote-thumb__skeleton {
     width: 100%;
     height: 100%;
-    background: var(--px-color-bg-2);
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    animation: remote-thumb-pulse 1.5s var(--px-ease-standard) infinite alternate;
+}
+
+@keyframes remote-thumb-pulse {
+    from {
+        opacity: 0.45;
+    }
+
+    to {
+        opacity: 0.9;
+    }
 }
 
 /* 列表布局里缩略图只有 56px，文案收起避免挤压。 */
@@ -185,6 +196,10 @@ const showPlaceholder = computed<boolean>(
     .remote-thumb__image {
         transition: none;
         opacity: 1;
+    }
+
+    .remote-thumb__skeleton {
+        animation: none;
     }
 }
 </style>

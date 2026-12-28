@@ -10,6 +10,7 @@ import {
     writeSync,
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { writeFile as writeFileAsync } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { nowSeconds, toUnixSeconds } from '../util/time'
@@ -63,6 +64,8 @@ export interface FileLockHandle {
     readonly owner: FileLockOwner
     /** 刷新持有时间；长任务定期调用，避免被其它进程判定为陈旧锁 */
     readonly heartbeat: () => void
+    /** 异步刷新持有时间：后台定时器使用，不阻塞主线程事件循环 */
+    readonly heartbeatAsync: () => Promise<void>
     /** 释放锁；锁已被替换时保留新持有者的文件 */
     readonly release: () => void
 }
@@ -186,7 +189,8 @@ function sameLockOwner(left: FileLockOwner | null, right: FileLockOwner | null):
 /**
  * 释放文件锁。
  *
- * 只有锁文件仍由当前持有者写入时才删除，避免误删接管者的锁。
+ * 只有锁文件仍由当前持有者写入时才删除，避免误删接管者的锁；归属按进程、
+ * 主机与单调令牌判定（心跳可能已异步推进 startedAt，不能只看旧时间戳）。
  *
  * @param lockPath 锁文件路径
  * @param owner 持有者信息
@@ -198,7 +202,6 @@ function releaseFileLock(lockPath: string, owner: FileLockOwner): boolean {
         !current ||
         current.pid !== owner.pid ||
         current.hostname !== owner.hostname ||
-        current.startedAt !== owner.startedAt ||
         current.token !== owner.token
     ) {
         return false
@@ -240,6 +243,7 @@ export async function acquireFileLock(
     const startedAt = Date.now()
     let currentStartedAt = toUnixSeconds(baseNow)
     const storedStartedAt = toUnixSeconds(baseNow)
+    let released = false
     const owner: FileLockOwner = {
         pid: options.pid ?? process.pid,
         hostname: options.hostname ?? hostname(),
@@ -247,24 +251,78 @@ export async function acquireFileLock(
         // 单调令牌：同一进程重复获取同一条目时，靠它识别「锁已换庄」。
         token: randomUUID(),
     }
+    // 心跳节流：陈旧阈值内的租约无需每 30 秒重写同一把锁，约 1/3 阈值刷新一次即可。
+    const refreshIntervalSeconds = Math.max(1, Math.floor(staleMs / 3000))
     /**
-     * 刷新锁的持有时间；仅当锁文件仍属于当前进程时写入。
+     * 计算下一次心跳是否需要写盘以及要写入的内容；仅当锁仍属于本次持有时刷新。
+     *
+     * @returns 待写入文本；无需刷新或锁已易主时为 null
+     */
+    const prepareHeartbeat = (): string | null => {
+        const current = readFileLockOwner(lockPath)
+        if (
+            !current ||
+            current.pid !== owner.pid ||
+            current.hostname !== owner.hostname ||
+            current.token !== owner.token
+        ) {
+            return null
+        }
+        const currentNow = nowSeconds()
+        if (currentNow - current.startedAt < refreshIntervalSeconds) {
+            return null
+        }
+        currentStartedAt = currentNow
+        return `${JSON.stringify({ ...owner, startedAt: toUnixSeconds(currentStartedAt) })}\n`
+    }
+    /**
+     * 同步刷新锁的持有时间；仅当锁文件仍属于当前进程时写入。
      *
      * @returns 无
      */
     const heartbeat = (): void => {
-        const current = readFileLockOwner(lockPath)
-        if (!current || current.pid !== owner.pid || current.hostname !== owner.hostname) {
+        const payload = prepareHeartbeat()
+        if (payload === null) {
             return
         }
-        currentStartedAt = nowSeconds()
         try {
-            writeFileSync(
-                lockPath,
-                `${JSON.stringify({ ...owner, startedAt: toUnixSeconds(currentStartedAt) })}\n`,
-            )
+            writeFileSync(lockPath, payload)
         } catch {
             // 心跳失败不抛出：下一轮仍会按原持有时间被判定，最坏情况退回 TTL 兜底。
+        }
+    }
+    let heartbeatInFlight = false
+    /**
+     * 异步刷新锁的持有时间，供后台定时器调用，避免同步写阻塞主线程。
+     *
+     * @returns 写盘完成时 resolve；失败不抛出
+     */
+    const heartbeatAsync = async (): Promise<void> => {
+        if (released || heartbeatInFlight) {
+            return
+        }
+        const payload = prepareHeartbeat()
+        if (payload === null) {
+            return
+        }
+        heartbeatInFlight = true
+        try {
+            await writeFileAsync(lockPath, payload)
+        } catch {
+            // 心跳失败不抛出：下一轮仍会按原持有时间被判定，最坏情况退回 TTL 兜底。
+        } finally {
+            heartbeatInFlight = false
+        }
+        if (released) {
+            // 异步写与释放并发：写完后若锁仍属于本次持有则补删，避免把已释放的锁重新写出来。
+            const latest = readFileLockOwner(lockPath)
+            if (latest && latest.token === owner.token) {
+                try {
+                    unlinkSync(lockPath)
+                } catch {
+                    // 其它进程已清理，无需处理。
+                }
+            }
         }
     }
     if (!isAbsolute(lockPath)) {
@@ -288,8 +346,10 @@ export async function acquireFileLock(
                 path: lockPath,
                 owner,
                 heartbeat,
+                heartbeatAsync,
                 release: () => {
-                    releaseFileLock(lockPath, { ...owner, startedAt: currentStartedAt })
+                    released = true
+                    releaseFileLock(lockPath, owner)
                 },
             }
         } catch (error) {
@@ -388,7 +448,10 @@ export async function withAlbumWriteLock<T>(
     options: FileLockOptions = {},
 ): Promise<T> {
     const handle = await acquireFileLock(albumWriteLockPath(dataDir), options)
-    const timer = setInterval(() => handle.heartbeat(), writeLockHeartbeatMs)
+    // 定时心跳走异步写盘：30s 一次的锁刷新不再同步阻塞主线程事件循环。
+    const timer = setInterval(() => {
+        void handle.heartbeatAsync()
+    }, writeLockHeartbeatMs)
     timer.unref()
     try {
         return await task()

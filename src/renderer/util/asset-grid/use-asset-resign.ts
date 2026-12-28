@@ -19,7 +19,7 @@ export function useAssetThumbResign(options: AssetThumbResignOptions) {
     const resigningThumbs = new Set<string>()
     /** 重签后的新签名地址覆盖表（albumId:seq → thumbUrl）。 */
     const resignOverrides = new Map<string, string>()
-    /** 覆盖表变更计数：仅作 v-memo 依赖，驱动重签后的一次重渲染。 */
+    /** 覆盖表变更计数：在取地址时读取，驱动重签后的一次重渲染。 */
     const resignTick = ref(0)
 
     /**
@@ -29,6 +29,7 @@ export function useAssetThumbResign(options: AssetThumbResignOptions) {
      * @returns 缩略图地址或 null
      */
     function tileSrc(item: AssetSummary): string | null {
+        void resignTick.value
         return resignOverrides.get(item.albumId + ':' + String(item.seq)) ?? options.srcFor(item)
     }
 

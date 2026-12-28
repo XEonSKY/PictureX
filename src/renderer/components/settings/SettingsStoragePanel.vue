@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { ClearCacheScope, Settings, StorageInfo } from '../../contracts'
-import { PxButton, PxCheckbox, PxDialog, PxIcon, PxIconButton, PxSlider } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxCheckbox from '../../design-system/components/PxCheckbox.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxSlider from '../../design-system/components/PxSlider.vue'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
 import { clearStorageCache, getStorageInfo } from '../../util/engine'
 import { formatBytes } from '../../util/format'
 import { describeIpcError } from '../../util/ipc-error'
@@ -66,6 +73,56 @@ const thumbnailCacheLimitGb = computed({
     get: () => props.settings.thumbnailCacheLimitGb,
     set: (value: number) => {
         emit('change', { thumbnailCacheLimitGb: value })
+    },
+})
+
+/** 低资源模式双向绑定。 */
+const lowResourceMode = computed({
+    get: () => props.settings.lowResourceMode,
+    set: (value: boolean) => {
+        emit('change', { lowResourceMode: value })
+    },
+})
+
+/** 并发上限选项：0 表示按设备配置自动。 */
+const concurrencyOptions = [
+    { label: t('settings.concurrencyLimitAuto'), value: '0' },
+    { label: '1', value: '1' },
+    { label: '2', value: '2' },
+    { label: '4', value: '4' },
+    { label: '8', value: '8' },
+]
+
+/** 并发上限下拉框当前值（字符串以匹配下拉组件）。 */
+const concurrencyLimit = computed({
+    get: () => String(props.settings.concurrencyLimit),
+    set: (value: string) => {
+        const parsed = Number(value)
+        if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 16) {
+            emit('change', { concurrencyLimit: parsed })
+        }
+    },
+})
+
+/** 设备类型覆盖候选项。 */
+const deviceProfileOptions = (['auto', 'ssd', 'hdd', 'usb', 'network'] as const).map((value) => ({
+    label: t(`settings.deviceProfile.${value}`),
+    value,
+}))
+
+/** 设备类型覆盖下拉框当前值。 */
+const deviceProfile = computed({
+    get: () => props.settings.deviceProfile,
+    set: (value: string) => {
+        if (
+            value === 'auto' ||
+            value === 'ssd' ||
+            value === 'hdd' ||
+            value === 'usb' ||
+            value === 'network'
+        ) {
+            emit('change', { deviceProfile: value })
+        }
     },
 })
 
@@ -200,6 +257,24 @@ onMounted(() => {
             </div>
         </SettingsRow>
         <p v-if="migrateError" class="storage__error" role="alert">{{ migrateError }}</p>
+    </SettingsSection>
+
+    <SettingsSection :title="t('settings.group.performance')">
+        <SettingsRow
+            :label="t('settings.lowResourceMode')"
+            :hint="t('settings.lowResourceModeHint')"
+        >
+            <PxSwitch v-model="lowResourceMode" :aria-label="t('settings.lowResourceMode')" />
+        </SettingsRow>
+        <SettingsRow
+            :label="t('settings.concurrencyLimit')"
+            :hint="t('settings.concurrencyLimitHint')"
+        >
+            <PxSelect v-model="concurrencyLimit" :options="concurrencyOptions" :max-width="120" />
+        </SettingsRow>
+        <SettingsRow :label="t('settings.deviceProfile')" :hint="t('settings.deviceProfileHint')">
+            <PxSelect v-model="deviceProfile" :options="deviceProfileOptions" :max-width="180" />
+        </SettingsRow>
     </SettingsSection>
 
     <SettingsSection :title="t('settings.cache')" wide>

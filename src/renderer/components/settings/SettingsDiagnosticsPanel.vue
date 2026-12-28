@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Settings, SystemDiagnostics, TaskStatus } from '../../contracts'
-import { PxButton, PxIcon, PxIconButton } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
 import LogViewerDialog from '../LogViewerDialog.vue'
 import { getDiagnostics } from '../../util/engine'
 import { formatBytes } from '../../util/format'

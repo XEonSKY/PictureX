@@ -19,7 +19,7 @@ import {
     readLogFileRoute,
     storageInfoRoute,
     systemInfoRoute,
-} from '../../contracts'
+} from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /**

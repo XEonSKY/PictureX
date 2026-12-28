@@ -1,7 +1,11 @@
 import { basename, dirname, join } from 'node:path'
-import { copyFileSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import type { AppDatabase } from '../database'
-import { linkAlbumSchemaSql, normalAlbumSchemaSql } from '../database/album-schema'
+import {
+    albumSchemaVersion,
+    linkAlbumSchemaSql,
+    normalAlbumSchemaSql,
+} from '../database/album-schema'
 import { openSqliteDatabase, type SqliteDatabase } from '../database/sqlite'
 import { getAlbumRecord, type AlbumType } from './registry'
 
@@ -125,7 +129,16 @@ export interface AlbumStore {
      */
     transaction: SqliteDatabase['transaction']
     /** 列出资产 */
-    listFiles: (options?: { includeDeleted?: boolean; favoriteOnly?: boolean }) => AlbumFileRow[]
+    listFiles: (options?: {
+        includeDeleted?: boolean
+        deletedOnly?: boolean
+        favoriteOnly?: boolean
+    }) => AlbumFileRow[]
+    /** 按主键批量读取资产，避免调用方先读整册再过滤 */
+    listFilesByIds: (
+        fileIds: readonly number[],
+        options?: { activeOnly?: boolean; deletedOnly?: boolean },
+    ) => AlbumFileRow[]
     /** 读取单个资产 */
     getFile: (fileId: number, includeDeleted?: boolean) => AlbumFileRow | undefined
     /** 按存储键查找资产 */
@@ -194,14 +207,32 @@ export interface AlbumStore {
     listFileTagIds: (fileId: number) => number[]
     /** 读取标签关联的活动资产 ID */
     listTagFileIds: (tagId: number) => number[]
+    /** 统计标签关联的活动资产数（COUNT，不读取全部行） */
+    countTagFiles: (tagId: number) => number
+    /** 单条语句批量设置收藏状态，返回受影响的行数 */
+    setFavoriteBatch: (fileIds: readonly number[], favorite: number) => number
     /** 关闭底层连接引用（由连接缓存统一管理） */
     release: () => void
 }
 
 const stores = new Map<string, AlbumStore>()
 const connections = new Map<string, SqliteDatabase>()
+
+/** 只读扫描连接上限：跨相册/跨目录扫描时按 LRU 淘汰，避免长会话累积文件句柄。 */
+const maxAlbumReadConnections = 16
+/** 只读扫描连接空闲关闭阈值：超过后关闭句柄，下次扫描按需重开。 */
+const albumReadConnectionIdleMs = 60_000
+/** 只读扫描连接的空闲巡检间隔。 */
+const albumReadConnectionSweepMs = 30_000
+
+interface AlbumReadConnection {
+    readonly db: SqliteDatabase
+    lastUsedAt: number
+}
+
 /** 只读扫描连接：Pixiv 文件名匹配只读相册索引，不能给离线相册建目录或加写锁。 */
-const readConnections = new Map<string, SqliteDatabase>()
+const readConnections = new Map<string, AlbumReadConnection>()
+let readConnectionSweepTimer: ReturnType<typeof setInterval> | null = null
 
 /** 相册库写入代次；Pixiv 等派生视图据此判断是否需要重建跨册镜像。 */
 let storeWriteRevision = 0
@@ -347,8 +378,8 @@ DROP VIEW IF EXISTS temp.album_file_tags;
 CREATE TEMP VIEW album_files AS ${columns(
         'files',
         type === 'link'
-            ? 'file_id, storage_key, mime, kind, size, added_at, favorite, NULL AS deleted_at'
-            : 'file_id, storage_key, mime, kind, size, added_at, favorite, deleted_at',
+            ? 'rowid AS file_rowid, file_id, storage_key, mime, kind, size, added_at, sort_at, favorite, NULL AS deleted_at'
+            : 'rowid AS file_rowid, file_id, storage_key, mime, kind, size, added_at, sort_at, favorite, deleted_at',
     )};
 CREATE TEMP VIEW album_file_exts AS ${columns('file_exts', 'file_id, width, height, duration_ms, sha256, phash, taken_at, meta_json')};
 CREATE TEMP VIEW album_tags AS ${columns('tags', 'tag_id, name, name_key, display_name, display_names, color, created_at, updated_at')};
@@ -368,7 +399,7 @@ const fileSelectSql = `SELECT f.album_id, f.file_id, f.storage_key, f.mime, f.ki
  * @param row 原始行
  * @returns 资产行
  */
-function toFileRow(row: Record<string, unknown>): AlbumFileRow {
+export function toAlbumFileRow(row: Record<string, unknown>): AlbumFileRow {
     const storageKey = String(row['storage_key'])
     return {
         album_id: Number(row['album_id']),
@@ -433,8 +464,8 @@ function insertFileStatement(
 ): { sql: string; args: (string | number | null)[] } {
     if (store.type === 'link') {
         return {
-            sql: `INSERT INTO main.files (album_id, file_id, storage_key, mime, kind, size, added_at, favorite)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            sql: `INSERT INTO main.files (album_id, file_id, storage_key, mime, kind, size, added_at, sort_at, favorite)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
                 store.albumId,
                 input.file_id,
@@ -443,13 +474,14 @@ function insertFileStatement(
                 input.kind,
                 input.size,
                 input.added_at,
+                input.taken_at ?? input.added_at,
                 input.favorite ?? 0,
             ],
         }
     }
     return {
-        sql: `INSERT INTO main.files (file_id, storage_key, mime, kind, size, added_at, favorite, deleted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT INTO main.files (file_id, storage_key, mime, kind, size, added_at, sort_at, favorite, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
             input.file_id,
             input.storage_key,
@@ -457,6 +489,7 @@ function insertFileStatement(
             input.kind,
             input.size,
             input.added_at,
+            input.taken_at ?? input.added_at,
             input.favorite ?? 0,
             input.deleted_at ?? null,
         ],
@@ -550,43 +583,97 @@ function closeByPath(databasePath: string): void {
         connection.close()
         connections.delete(databasePath)
     }
+    // 只读扫描连接同样持有该库句柄：不关闭会让 Windows 上的换盘/删库被占用。
+    const readConnection = readConnections.get(databasePath)
+    if (readConnection) {
+        readConnection.db.close()
+        readConnections.delete(databasePath)
+    }
 }
 
-/** 0.4.0 已移除的相册级 Pixiv 关联表；旧索引库检测到后先备份库文件再原地删除。 */
-const LEGACY_PIXIV_TABLES = [
-    'pixiv_links',
-    'pixiv_marks',
-    'pixiv_download_pages',
-    'pixiv_sync_checkpoints',
-    'pixiv_ignored_assets',
-    'pixiv_fill_retries',
-] as const
+/**
+ * 关闭空闲超过阈值的只读相册扫描连接；调用方保证此期间没有正在执行的扫描语句。
+ *
+ * @param now 当前时间（毫秒）；省略时取 Date.now()
+ * @param idleMs 空闲关闭阈值（毫秒）
+ * @returns 关闭的连接数
+ */
+export function closeIdleAlbumReadViews(
+    now: number = Date.now(),
+    idleMs: number = albumReadConnectionIdleMs,
+): number {
+    let closed = 0
+    for (const [key, entry] of readConnections) {
+        if (now - entry.lastUsedAt < idleMs) {
+            continue
+        }
+        readConnections.delete(key)
+        entry.db.close()
+        closed += 1
+    }
+    if (readConnections.size === 0 && readConnectionSweepTimer !== null) {
+        clearInterval(readConnectionSweepTimer)
+        readConnectionSweepTimer = null
+    }
+    return closed
+}
 
 /**
- * 清理旧索引库里的相册级 Pixiv 表：先复制整库备份，再删除旧表；当前资产索引保持不变。
+ * 读取只读相册扫描连接的占用统计，供句柄审计与测试。
  *
- * @param databasePath 相册索引库路径
- * @param db 已打开并应用当前 schema 的连接
+ * @returns 当前打开数量与上限/空闲阈值
+ */
+export function albumReadConnectionStats(): {
+    readonly open: number
+    readonly maxOpen: number
+    readonly idleCloseMs: number
+} {
+    return {
+        open: readConnections.size,
+        maxOpen: maxAlbumReadConnections,
+        idleCloseMs: albumReadConnectionIdleMs,
+    }
+}
+
+/**
+ * 确保只读连接的定期空闲关闭已启动。
+ *
  * @returns 无
  */
-function purgeLegacyPixivTables(databasePath: string, db: SqliteDatabase): void {
-    const placeholders = LEGACY_PIXIV_TABLES.map(() => '?').join(', ')
-    const rows = db
-        .prepare(
-            `SELECT name FROM main.sqlite_master WHERE type = 'table' AND name IN (${placeholders})`,
-        )
-        .all(...LEGACY_PIXIV_TABLES) as { name: string }[]
-    if (rows.length === 0) {
+function ensureReadConnectionSweep(): void {
+    if (readConnectionSweepTimer !== null) {
         return
     }
-    copyFileSync(databasePath, `${databasePath}.legacy-pixiv-${String(Date.now())}.bak`)
-    db.transaction(() => {
-        for (const row of rows) {
-            if ((LEGACY_PIXIV_TABLES as readonly string[]).includes(row.name)) {
-                db.handle.exec(`DROP TABLE IF EXISTS main.${row.name}`)
-            }
+    readConnectionSweepTimer = setInterval(
+        () => closeIdleAlbumReadViews(),
+        albumReadConnectionSweepMs,
+    )
+    readConnectionSweepTimer.unref?.()
+}
+
+/**
+ * 淘汰最久未使用的只读连接，把打开数量控制在句柄上限内。
+ *
+ * @returns 被淘汰的连接键；没有可淘汰项时为 null
+ */
+function evictOldestReadConnection(): string | null {
+    if (readConnections.size < maxAlbumReadConnections) {
+        return null
+    }
+    let oldestKey: string | null = null
+    let oldestAt = Number.POSITIVE_INFINITY
+    for (const [key, entry] of readConnections) {
+        if (entry.lastUsedAt < oldestAt) {
+            oldestAt = entry.lastUsedAt
+            oldestKey = key
         }
-    })
+    }
+    if (oldestKey !== null) {
+        const oldest = readConnections.get(oldestKey)
+        readConnections.delete(oldestKey)
+        oldest?.db.close()
+    }
+    return oldestKey
 }
 
 /**
@@ -602,6 +689,15 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
     if (!record) {
         throw new Error(`相册不存在：${String(albumId)}`)
     }
+    const databasePath =
+        record.type === 'normal'
+            ? join(record.path, '.px', 'index.db')
+            : join(dirname(database.path), 'link.db')
+    const storeKey = `${databasePath}#${String(albumId)}`
+    const cached = stores.get(storeKey)
+    if (cached) {
+        return cached
+    }
     if (record.type === 'normal') {
         try {
             if (!statSync(record.path).isDirectory()) {
@@ -614,21 +710,12 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
             throw new Error(`相册目录不可用：${record.path}`)
         }
     }
-    const databasePath =
-        record.type === 'normal'
-            ? join(record.path, '.px', 'index.db')
-            : join(dirname(database.path), 'link.db')
-    const storeKey = `${databasePath}#${String(albumId)}`
-    const cached = stores.get(storeKey)
-    if (cached) {
-        return cached
-    }
     let db = connections.get(databasePath)
     if (!db) {
         db = openSqliteDatabase(databasePath, {
             schema: record.type === 'normal' ? normalAlbumSchemaSql : linkAlbumSchemaSql,
+            schemaVersion: albumSchemaVersion,
         })
-        purgeLegacyPixivTables(databasePath, db)
         connections.set(databasePath, db)
         db.handle.exec(albumViewSql(albumId, record.type))
     }
@@ -645,7 +732,11 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
         listFiles: (options = {}) => {
             const conditions: string[] = []
             if (!options.includeDeleted) {
-                conditions.push('f.deleted_at IS NULL')
+                conditions.push(
+                    options.deletedOnly ? 'f.deleted_at IS NOT NULL' : 'f.deleted_at IS NULL',
+                )
+            } else if (options.deletedOnly) {
+                conditions.push('f.deleted_at IS NOT NULL')
             }
             if (options.favoriteOnly) {
                 conditions.push('f.favorite = 1')
@@ -657,7 +748,32 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
             const rows = db
                 .prepare(`${fileSelectSql} ${where} ORDER BY f.file_id ASC`)
                 .all(...(store.type === 'link' ? [albumId] : [])) as Record<string, unknown>[]
-            return rows.map(toFileRow)
+            return rows.map(toAlbumFileRow)
+        },
+        listFilesByIds: (fileIds, options = {}) => {
+            if (fileIds.length === 0) {
+                return []
+            }
+            const ids = [...new Set(fileIds)].sort((left, right) => left - right)
+            const result: AlbumFileRow[] = []
+            const chunkSize = 500
+            for (let start = 0; start < ids.length; start += chunkSize) {
+                const chunk = ids.slice(start, start + chunkSize)
+                const placeholders = chunk.map(() => '?').join(', ')
+                const deletedCondition = options.deletedOnly
+                    ? ' AND f.deleted_at IS NOT NULL'
+                    : options.activeOnly
+                      ? ' AND f.deleted_at IS NULL'
+                      : ''
+                const rows = db
+                    .prepare(
+                        `${fileSelectSql} WHERE f.album_id = ? AND f.file_id IN (${placeholders})${deletedCondition}
+                         ORDER BY f.file_id ASC`,
+                    )
+                    .all(albumId, ...chunk) as Record<string, unknown>[]
+                result.push(...rows.map(toAlbumFileRow))
+            }
+            return result
         },
         getFile: (fileId, includeDeleted = true) => {
             const row = db
@@ -665,7 +781,7 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
                     `${fileSelectSql} WHERE f.album_id = ? AND f.file_id = ?${includeDeleted ? '' : ' AND f.deleted_at IS NULL'}`,
                 )
                 .get(albumId, fileId) as Record<string, unknown> | undefined
-            return row === undefined ? undefined : toFileRow(row)
+            return row === undefined ? undefined : toAlbumFileRow(row)
         },
         findFileByStorageKey: (storageKey) => {
             const row = db
@@ -674,7 +790,7 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
                      ORDER BY CASE WHEN f.deleted_at IS NULL THEN 0 ELSE 1 END, f.file_id ASC LIMIT 1`,
                 )
                 .get(albumId, storageKey) as Record<string, unknown> | undefined
-            return row === undefined ? undefined : toFileRow(row)
+            return row === undefined ? undefined : toAlbumFileRow(row)
         },
         insertFile: (input) => {
             const file = insertFileStatement(store, input)
@@ -695,6 +811,16 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
             if (statement) {
                 db.prepare(statement.sql).run(...statement.args)
                 bumpAlbumStoreRevision(albumId)
+                if (clean['added_at'] !== undefined) {
+                    const sortRow = db
+                        .prepare(
+                            'SELECT taken_at FROM album_file_exts WHERE album_id = ? AND file_id = ?',
+                        )
+                        .get(albumId, fileId) as { taken_at: number | null } | undefined
+                    db.prepare(
+                        'UPDATE main.files SET sort_at = ? WHERE album_id = ? AND file_id = ?',
+                    ).run(sortRow?.taken_at ?? Number(clean['added_at']), albumId, fileId)
+                }
                 if (clean['storage_key'] !== undefined || clean['deleted_at'] !== undefined) {
                     bumpAlbumMatchRevision(albumId)
                 }
@@ -731,6 +857,11 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
             const statement = buildUpdate(store, 'file_exts', clean, fileId)
             if (statement) {
                 db.prepare(statement.sql).run(...statement.args)
+                if (clean['taken_at'] !== undefined) {
+                    db.prepare(
+                        'UPDATE main.files SET sort_at = COALESCE(?, added_at) WHERE album_id = ? AND file_id = ?',
+                    ).run(clean['taken_at'], albumId, fileId)
+                }
                 bumpAlbumStoreRevision(albumId)
                 bumpAlbumExtRevision(albumId)
             }
@@ -917,6 +1048,47 @@ export function openAlbumStore(database: AppDatabase, albumId: number): AlbumSto
                 .all(albumId, tagId) as { file_id: number }[]
             return rows.map((row) => Number(row.file_id))
         },
+        countTagFiles: (tagId) => {
+            const row = db
+                .prepare(
+                    `SELECT COUNT(*) AS c FROM album_file_tags ft
+                     JOIN album_files f ON f.album_id = ft.album_id AND f.file_id = ft.file_id
+                     WHERE ft.album_id = ? AND ft.tag_id = ? AND f.deleted_at IS NULL`,
+                )
+                .get(albumId, tagId) as { c: number } | undefined
+            return Number(row?.c ?? 0)
+        },
+        setFavoriteBatch: (fileIds, favorite) => {
+            const ids = [...new Set(fileIds)]
+            if (ids.length === 0) {
+                return 0
+            }
+            let changed = 0
+            db.transaction(() => {
+                const chunkSize = 500
+                for (let start = 0; start < ids.length; start += chunkSize) {
+                    const chunk = ids.slice(start, start + chunkSize)
+                    const placeholders = chunk.map(() => '?').join(', ')
+                    const result =
+                        store.type === 'link'
+                            ? db
+                                  .prepare(
+                                      `UPDATE main.files SET favorite = ? WHERE album_id = ? AND file_id IN (${placeholders})`,
+                                  )
+                                  .run(favorite, albumId, ...chunk)
+                            : db
+                                  .prepare(
+                                      `UPDATE main.files SET favorite = ? WHERE file_id IN (${placeholders}) AND deleted_at IS NULL`,
+                                  )
+                                  .run(favorite, ...chunk)
+                    changed += Number(result.changes)
+                }
+            })
+            if (changed > 0) {
+                bumpAlbumStoreRevision(albumId)
+            }
+            return changed
+        },
         release: () => {
             // 连接由模块级缓存统一管理，单次调用不关闭共享连接。
         },
@@ -942,30 +1114,52 @@ export function openAlbumReadView(
     if (!record) {
         return null
     }
-    if (record.type === 'normal') {
-        try {
-            if (!statSync(record.path).isDirectory()) {
-                return null
-            }
-        } catch {
-            return null
-        }
-    }
     const databasePath =
         record.type === 'normal'
             ? join(record.path, '.px', 'index.db')
             : join(dirname(database.path), 'link.db')
-    let db = readConnections.get(databasePath)
-    if (!db) {
+    const now = Date.now()
+    let entry = readConnections.get(databasePath)
+    if (entry) {
+        // 命中时刷新 LRU 顺序与空闲时间；语句仍由连接缓存统一管理。
+        readConnections.delete(databasePath)
+        entry.lastUsedAt = now
+        readConnections.set(databasePath, entry)
+    } else {
+        if (record.type === 'normal') {
+            try {
+                if (!statSync(record.path).isDirectory()) {
+                    return null
+                }
+            } catch {
+                return null
+            }
+        }
+        evictOldestReadConnection()
+        let db: SqliteDatabase
         try {
-            db = openSqliteDatabase(databasePath, { readOnly: true, foreignKeys: false })
+            db = openSqliteDatabase(databasePath, {
+                readOnly: true,
+                queryOnly: false,
+                foreignKeys: false,
+            })
             db.handle.exec(albumViewSql(albumId, record.type))
+            db.handle.exec('PRAGMA query_only = ON')
         } catch {
             return null
         }
-        readConnections.set(databasePath, db)
+        entry = { db, lastUsedAt: now }
+        readConnections.set(databasePath, entry)
+        ensureReadConnectionSweep()
     }
-    return { prepare: (sql) => db.prepare(sql) }
+    const connection = entry
+    return {
+        prepare: (sql) => {
+            // 每次准备语句都视为一次使用：空闲关闭不会回收正在扫描的连接。
+            connection.lastUsedAt = Date.now()
+            return connection.db.prepare(sql)
+        },
+    }
 }
 
 /**
@@ -987,8 +1181,12 @@ export function closeAllAlbumStores(): void {
     for (const connection of connections.values()) {
         connection.close()
     }
-    for (const connection of readConnections.values()) {
-        connection.close()
+    for (const entry of readConnections.values()) {
+        entry.db.close()
+    }
+    if (readConnectionSweepTimer !== null) {
+        clearInterval(readConnectionSweepTimer)
+        readConnectionSweepTimer = null
     }
     stores.clear()
     connections.clear()

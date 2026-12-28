@@ -1,6 +1,6 @@
 import type { AppDatabase } from '../database'
 import { findTagIdsByPinyin, hasAsciiLetters } from './pinyin'
-import { listGlobalTags, listTags, type TagRow } from './tags'
+import { listGlobalTags, listTags, type TagRow, type TagStatsOptions } from './tags'
 
 /** 标签排序方式。 */
 type TagSort = 'count' | 'name' | 'recent'
@@ -100,19 +100,25 @@ function afterCursor(row: TagRow, decoded: (string | number)[], sort: TagSort): 
 }
 
 /**
- * 分页查询标签（实时读取相册标签后归并排序）。
+ * 分页查询标签（读取相册标签计数缓存后归并排序）。
  *
  * @param database 应用数据库
  * @param query 查询条件
+ * @param options 缓存选项（主线程令牌，使 worker 侧缓存随主线程写入失效）
  * @returns 标签分页
  * @throws {RangeError} 游标损坏时抛出
  */
-export async function queryTags(database: AppDatabase, query: TagQuery = {}): Promise<TagPage> {
+export async function queryTags(
+    database: AppDatabase,
+    query: TagQuery = {},
+    options?: TagStatsOptions,
+): Promise<TagPage> {
     const sort: TagSort = query.sort ?? 'count'
     const limit = Math.min(MAX_LIMIT, Math.max(1, query.limit ?? DEFAULT_LIMIT))
     const keyword = (query.search ?? '').trim().toLowerCase()
     const albumId = query.albumId ?? null
-    let tags = albumId === null ? listGlobalTags(database) : listTags(database, albumId)
+    let tags =
+        albumId === null ? listGlobalTags(database, options) : listTags(database, albumId, options)
     if (keyword.length > 0) {
         const pinyinIds = hasAsciiLetters(keyword)
             ? new Set(await findTagIdsByPinyin(tags, keyword))

@@ -8,6 +8,9 @@
 /** 缩略图尺寸档位（与 pack 文件族 `cache/thumbs/<size>px.<part>.pack` 对应）。 */
 export const thumbCacheSizes = [64, 256, 1024, 2048, 4096] as const
 
+/** 缩略图缓存库结构版本；修改 `thumbsCacheSchemaSql` 时必须同步递增。 */
+export const THUMBS_CACHE_SCHEMA_VERSION = 1
+
 /** `thumbs.cache.db` 完整结构。 */
 export const thumbsCacheSchemaSql = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -97,6 +100,9 @@ CREATE INDEX IF NOT EXISTS sprite_lru_idx ON sprite (last_access);
 CREATE INDEX IF NOT EXISTS transcode_lru_idx ON transcode (last_access);
 `
 
+/** 视频缓存库结构版本；修改 `videoCacheSchemaSql` 时必须同步递增。 */
+export const VIDEO_CACHE_SCHEMA_VERSION = 1
+
 /** Pixiv 缓存内容表名（也是 pack 种类与行类型分区）。 */
 export const pixivCacheKinds = ['ugoira', 'medium', 'large', 'original', 'avatar', 'cover'] as const
 
@@ -156,3 +162,6 @@ CREATE TABLE IF NOT EXISTS packs (
 );
 ${pixivCacheEntryTablesSql}
 `
+
+/** Pixiv 缓存库结构版本；修改 `pixivCacheSchemaSql` 时必须同步递增。 */
+export const PIXIV_CACHE_SCHEMA_VERSION = 1

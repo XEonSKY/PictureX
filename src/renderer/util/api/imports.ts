@@ -1,4 +1,4 @@
-import { startImportRoute } from '../../contracts'
+import { startImportRoute } from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /** 导入选项。 */

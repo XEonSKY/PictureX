@@ -332,6 +332,7 @@ html[data-visuals='full'] .px-theme-scrim {
  * 高级视觉：窗口本身透明并由系统绘制材质，页面不得再铺底色，
  * 否则会盖住亚克力/云母背景。性能模式仍用不透明底色。
  */
+html[data-visuals='full'],
 html[data-visuals='full'] body {
     background: transparent;
 }

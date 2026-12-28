@@ -1,11 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
-import { copyFile, mkdir, rm } from 'node:fs/promises'
+import { access, copyFile, mkdir, rm } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { AppError, type ExportFormat } from '../../../renderer/contracts'
 import type { AppDatabase } from '../../data/database'
 import { loadSharp } from '../../data/media/image'
-import { isLocalFileReady } from '../../data/media/local-file'
 import { isPathInside } from '../../data/util'
 import { getAlbumRecord } from '../../data/album/registry'
 import { openAlbumStore } from '../../data/album/album-store'
@@ -175,20 +174,20 @@ export async function exportAssets(options: ExportAssetsOptions): Promise<Export
     await mkdir(options.targetDir, { recursive: true })
 
     const seqs = options.seqs ?? []
-    const wanted = seqs.length === 0 ? null : new Set(seqs)
-    const rows: AssetRow[] = openAlbumStore(options.database, options.albumId)
-        .listFiles({ includeDeleted: false })
-        .filter((file) => wanted === null || wanted.has(file.file_id))
-        .sort((left, right) => left.file_id - right.file_id)
-        .map((file) => ({
-            seq: file.file_id,
-            filename: file.filename,
-            ext: file.filename.includes('.')
-                ? file.filename.slice(file.filename.lastIndexOf('.') + 1)
-                : '',
-            storage_key: file.storage_key,
-            kind: file.kind,
-        }))
+    const store = openAlbumStore(options.database, options.albumId)
+    const rows: AssetRow[] = (
+        seqs.length === 0
+            ? store.listFiles({ includeDeleted: false })
+            : store.listFilesByIds(seqs, { activeOnly: true })
+    ).map((file) => ({
+        seq: file.file_id,
+        filename: file.filename,
+        ext: file.filename.includes('.')
+            ? file.filename.slice(file.filename.lastIndexOf('.') + 1)
+            : '',
+        storage_key: file.storage_key,
+        kind: file.kind,
+    }))
     rows.sort((left, right) => left.seq - right.seq)
 
     let exported = 0
@@ -205,7 +204,11 @@ export async function exportAssets(options: ExportAssetsOptions): Promise<Export
             continue
         }
         // 原文件可能已被用户移动/删除：先按共享探测跳过，不让整次导出失败。
-        if (!isLocalFileReady(source)) {
+        const readable = await access(source, constants.R_OK).then(
+            () => true,
+            () => false,
+        )
+        if (!readable) {
             failed += 1
             continue
         }

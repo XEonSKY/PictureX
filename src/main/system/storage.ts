@@ -4,6 +4,10 @@ import { join } from 'node:path'
 import type { ClearCacheResult, ClearCacheScope, StorageInfo } from '../../renderer/contracts'
 import type { AppDatabase } from '../data/database'
 import { openThumbsCacheDatabase } from '../data/database/thumbs'
+import { invalidateFdPool } from '../data/io/fd-pool'
+import { invalidateThumbIndex } from '../data/media/thumbs/thumb-index'
+import { resetThumbAccesses } from '../data/media/thumbs/access-lru'
+import { invalidateThumbBytes } from '../data/media/thumbs/byte-lru'
 import { DATA_LAYOUT_DIRS, THUMB_PACKS_RELATIVE_DIR } from '../data/util/data-layout'
 
 /** 缩略图 pack 文件名模式：`<size>px.<part>.pack`。 */
@@ -14,6 +18,17 @@ const cacheTtlMs = 30_000
 
 /** 目录统计缓存，避免设置页反复递归遍历。 */
 let cached: { dataDir: string; at: number; value: StorageInfo } | null = null
+
+/** 并发请求共享同一次统计；按数据目录隔离。 */
+const pendingScans = new Map<string, Promise<StorageInfo>>()
+
+/** 清缓存代次：清空后旧扫描完成也不得回填缓存。 */
+const scanGenerations = new Map<string, number>()
+
+/** 当前扫描代次。 */
+function generationOf(dataDir: string): number {
+    return scanGenerations.get(dataDir) ?? 0
+}
 
 /**
  * 递归统计目录占用。
@@ -115,21 +130,38 @@ export async function readStorageInfo(
     if (cached && cached.dataDir === dataDir && now - cached.at < cacheTtlMs) {
         return cached.value
     }
-    const cacheDir = join(dataDir, DATA_LAYOUT_DIRS.cache)
-    const thumbBytes = await thumbBytesOf(dataDir)
-    const remoteBytes = await directoryBytes(join(cacheDir, 'remote'))
-    const pixivBytes = await pixivBytesOf(dataDir)
-    const value: StorageInfo = {
-        dataDir,
-        cacheDir,
-        thumbBytes,
-        thumbEntries: thumbEntriesOf(dataDir),
-        remoteBytes,
-        pixivBytes,
-        totalBytes: thumbBytes + remoteBytes + pixivBytes,
+    const existing = pendingScans.get(dataDir)
+    if (existing) {
+        return existing
     }
-    cached = { dataDir, at: now, value }
-    return value
+    const generation = generationOf(dataDir)
+    const task = (async (): Promise<StorageInfo> => {
+        const cacheDir = join(dataDir, DATA_LAYOUT_DIRS.cache)
+        const thumbBytes = await thumbBytesOf(dataDir)
+        const remoteBytes = await directoryBytes(join(cacheDir, 'remote'))
+        const pixivBytes = await pixivBytesOf(dataDir)
+        const value: StorageInfo = {
+            dataDir,
+            cacheDir,
+            thumbBytes,
+            thumbEntries: thumbEntriesOf(dataDir),
+            remoteBytes,
+            pixivBytes,
+            totalBytes: thumbBytes + remoteBytes + pixivBytes,
+        }
+        if (generationOf(dataDir) === generation) {
+            cached = { dataDir, at: Date.now(), value }
+        }
+        return value
+    })()
+    pendingScans.set(dataDir, task)
+    try {
+        return await task
+    } finally {
+        if (pendingScans.get(dataDir) === task) {
+            pendingScans.delete(dataDir)
+        }
+    }
 }
 
 /** 全部缓存清理范围。 */
@@ -179,6 +211,10 @@ export async function clearStorageCache(
             }
         }
         removedEntries = thumbEntriesOf(dataDir)
+        await invalidateFdPool(packDir)
+        invalidateThumbIndex(cacheDir)
+        invalidateThumbBytes(cacheDir)
+        resetThumbAccesses()
         const thumbsDb = openThumbsCacheDatabase(cacheDir)
         thumbsDb.prepare('DELETE FROM thumbs').run()
     }
@@ -194,5 +230,7 @@ export async function clearStorageCache(
         }
     }
     cached = null
+    scanGenerations.set(dataDir, generationOf(dataDir) + 1)
+    pendingScans.delete(dataDir)
     return { removedBytes, removedEntries }
 }

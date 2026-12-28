@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxSegmented } from '../design-system'
-import type { PxSegmentedItem } from '../design-system'
+import PxSegmented from '../design-system/components/PxSegmented.vue'
+import type { PxSegmentedItem } from '../design-system/components/types.ts'
 import { assetLayouts, type AssetLayout } from '../util/asset-layout'
 import { t } from '../util/i18n'
 

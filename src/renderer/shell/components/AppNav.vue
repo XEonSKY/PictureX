@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
-import { PxButton, PxIcon, vPxScrollbar } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import { vPxScrollbar } from '../../design-system/scrollbar'
 import type { AppNavItem } from '../types'
 
 /** PxIcon 接受的图标名类型。 */

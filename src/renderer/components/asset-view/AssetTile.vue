@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxIcon, PxSelectMark } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxSelectMark from '../../design-system/components/PxSelectMark.vue'
 import type { AssetSummary } from '../../contracts'
 import type { AssetLayout } from '../../util/asset-layout'
+import type { ThumbPriority } from '../../util/thumbnail-lod'
 import { formatBytes, formatDateTime } from '../../util/format'
 import { t } from '../../util/i18n'
 import type { AssetListColumn, ListColumnLayout } from '../../util/asset-grid/list-columns'
@@ -32,6 +34,10 @@ const props = withDefaults(
         index: number
         /** 小尺寸矩阵：隐藏悬停文案与操作，减少 DOM 与合成层 */
         compact?: boolean
+        /** 缩略图加载优先级：可见区 high / 近屏 low / 远屏 lazy */
+        priority?: ThumbPriority
+        /** 快速滚动中暂缓发起新的缩略图请求，停稳后再加载 */
+        deferLoad?: boolean
     }>(),
     {
         selected: false,
@@ -40,6 +46,8 @@ const props = withDefaults(
         columns: null,
         gridTemplate: '',
         compact: false,
+        priority: 'lazy',
+        deferLoad: false,
     },
 )
 
@@ -215,6 +223,8 @@ function onPointerDown(event: PointerEvent): void {
                             contain
                             :album-id="props.item.albumId"
                             :seq="props.item.seq"
+                            :priority="props.priority"
+                            :defer-load="props.deferLoad"
                             @resign="(albumId, seq, src) => emit('thumb-resign', albumId, seq, src)"
                         />
                         <span class="asset-tile__list-badge">
@@ -252,6 +262,8 @@ function onPointerDown(event: PointerEvent): void {
                     :animate="!props.compact"
                     :album-id="props.item.albumId"
                     :seq="props.item.seq"
+                    :priority="props.priority"
+                    :defer-load="props.deferLoad"
                     @resign="(albumId, seq, src) => emit('thumb-resign', albumId, seq, src)"
                 />
             </span>

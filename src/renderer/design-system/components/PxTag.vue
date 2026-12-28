@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Tag } from 'antdv-next'
+import Tag from 'antdv-next/dist/tag/index'
 
 /** Tag props. */
 const props = withDefaults(

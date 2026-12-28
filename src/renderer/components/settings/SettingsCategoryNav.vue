@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { PxButton, PxIcon, PxPixivLogo } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxPixivLogo from '../../design-system/components/PxPixivLogo.vue'
 
 /** 分类图标：按设置分区 ID 取，未知分类回落到设置齿轮。 */
 const categoryIcons = {

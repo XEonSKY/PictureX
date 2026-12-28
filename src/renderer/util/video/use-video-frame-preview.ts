@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
-import { getAssetFrameRoute, type VideoSprite } from '../../contracts'
+import type { VideoSprite } from '../../contracts'
+import { getAssetFrameRoute } from '../../contracts/commands'
 import { getAssetVideoSprite } from '../engine'
 import { createRequest, requestData } from '../api/core'
 import { frameBucketAt } from './time'

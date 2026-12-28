@@ -19,6 +19,7 @@ import {
     type WindowBoundsSlot,
 } from './util/window-bounds'
 import { hardenWebContents } from './window-security'
+import { markStartup } from './util/startup-marks'
 
 /** 主窗口外壳的宿主依赖。 */
 export interface WindowShellHost {
@@ -340,6 +341,7 @@ export function createWindowShell(host: WindowShellHost): WindowShellController 
         })
 
         mainWindow.once('ready-to-show', () => {
+            markStartup('window-ready-to-show')
             if (!host.smokeMode && !host.startMinimized) {
                 mainWindow?.show()
             }
@@ -351,6 +353,7 @@ export function createWindowShell(host: WindowShellHost): WindowShellController 
         })
         hardenWebContents(mainWindow.webContents, { isQuitting: host.isQuitting })
         mainWindow.webContents.on('did-finish-load', () => {
+            markStartup('window-did-finish-load')
             rendererReady = true
             const window = mainWindow
             if (window) {

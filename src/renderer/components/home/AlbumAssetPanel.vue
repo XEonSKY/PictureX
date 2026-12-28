@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AssetSummary } from '../../contracts'
-import { PxEmpty } from '../../design-system'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
 import type { AssetLayout } from '../../util/asset-layout'
 import { t } from '../../util/i18n'
 import AssetBrowser from '../asset-view/AssetBrowser.vue'

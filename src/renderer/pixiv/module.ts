@@ -1,16 +1,22 @@
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import type { Component } from 'vue'
 import type { AlbumSummary, AssetSummary, StorageInfo } from '../contracts'
-import { PxPixivLogo } from '../design-system'
+import PxPixivLogo from '../design-system/components/PxPixivLogo.vue'
 import { registerMessages } from '../util/i18n'
-import { listPixivWorks } from './api/pixiv'
-import PixivCachePanel from './components/settings/PixivCachePanel.vue'
-import SettingsPixivPanel from './components/settings/SettingsPixivPanel.vue'
-import ViewerPixivPanel from './components/viewer/ViewerPixivPanel.vue'
+// Pixiv 视图、设置与查看器面板均按需加载，主应用首屏不为它们付出解析成本。
+const PixivCachePanel = defineAsyncComponent(
+    () => import('./components/settings/PixivCachePanel.vue'),
+)
+const SettingsPixivPanel = defineAsyncComponent(
+    () => import('./components/settings/SettingsPixivPanel.vue'),
+)
+const ViewerPixivPanel = defineAsyncComponent(
+    () => import('./components/viewer/ViewerPixivPanel.vue'),
+)
 import { pixivMessages } from './lib/messages'
 import { extractIllustId, illustPageUrl } from './lib/pixiv-detect'
 import { mergePixivPages } from './lib/pixiv-merge'
-import PixivView from './views/PixivView.vue'
+const PixivView = defineAsyncComponent(() => import('./views/PixivView.vue'))
 
 registerMessages('pixiv', pixivMessages)
 
@@ -108,7 +114,9 @@ const dashboardStats = [
         icon: 'pixiv',
         view: 'pixiv',
         order: 10,
-        count: async () => (await listPixivWorks({ limit: 1 })).total,
+        // 仪表盘统计首次进入时才加载 Pixiv API，避免主应用首屏静态拖入整套路由契约。
+        count: async () =>
+            (await import('./api/pixiv')).listPixivWorks({ limit: 1 }).then((page) => page.total),
     },
 ]
 const dashboardShortcuts = [

@@ -53,7 +53,7 @@ import { deleteAlbumTag, renameAlbumTag } from '../data/tags/asset-tags'
 import { type Router } from '../../renderer/contracts'
 import { readAlbumInfoStats } from './album-info'
 import { withAlbumRecordWriteLock } from '../data/locks'
-import { invalidateMediaUrlCache } from '../asset-rows'
+import { invalidateMediaUrlCacheForAsset } from '../asset-rows'
 import type { QueryPool } from '../query/query-pool'
 
 /** 相册列表排序键。 */
@@ -472,7 +472,7 @@ export function registerAlbumRoutes(router: Router, deps: AlbumRouteDeps): void 
             scheduleAlbumAnalysis(record.album_id)
         }
         if (scanned.linked.modified > 0) {
-            invalidateMediaUrlCache()
+            invalidateMediaUrlCacheForAsset(record.album_id)
         }
         if (scanned.removed.skipped) {
             unreadableLinkedAlbums.add(record.album_id)

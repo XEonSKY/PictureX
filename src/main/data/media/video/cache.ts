@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { appendThumb, readThumb, thumbPackMagic, type ThumbEntry } from '../thumbs/pack'
 import { openSqliteDatabase } from '../../database/sqlite'
-import { videoCacheSchemaSql } from '../../database/cache-schema'
+import { VIDEO_CACHE_SCHEMA_VERSION, videoCacheSchemaSql } from '../../database/cache-schema'
 import { nowSeconds } from '../../util/time'
 
 /** 抽帧包与雪碧图包的缓存表名。 */
@@ -20,13 +20,85 @@ function openVideoCache(dataDir: string) {
     if (cached) {
         return cached
     }
-    const database = openSqliteDatabase(path, { schema: videoCacheSchemaSql })
+    const database = openSqliteDatabase(path, {
+        schema: videoCacheSchemaSql,
+        schemaVersion: VIDEO_CACHE_SCHEMA_VERSION,
+        journalMode: 'wal',
+    })
     videoConnections.set(path, database)
     return database
 }
 
 /** 按数据根缓存的 `video.cache.db` 连接。 */
 const videoConnections = new Map<string, ReturnType<typeof openSqliteDatabase>>()
+/** 视频帧/雪碧图访问记录：读路径只更新内存，批量刷盘。 */
+const dirtyAccesses = new Map<
+    string,
+    { dataDir: string; kind: VideoPackKind; sourceHash: string; paramKey: string; at: number }
+>()
+const maxDirtyAccesses = 20_000
+const accessFlushIntervalMs = 30_000
+const recentProtectionMs = 10 * 60_000
+let accessFlushTimer: ReturnType<typeof setInterval> | null = null
+
+function videoAccessKey(
+    dataDir: string,
+    kind: VideoPackKind,
+    sourceHash: string,
+    paramKey: string,
+): string {
+    return `${dataDir}|${kind}|${sourceHash}|${paramKey}`
+}
+
+/**
+ * 记录一次视频帧/雪碧图访问（仅内存，不写库）。
+ *
+ * @param dataDir 数据目录
+ * @param kind 缓存类型
+ * @param sourceHash 源视频哈希
+ * @param paramKey 参数键
+ * @param now 当前时间
+ * @returns 无
+ */
+export function recordVideoAccess(
+    dataDir: string,
+    kind: VideoPackKind,
+    sourceHash: string,
+    paramKey: string,
+    now = Date.now(),
+): void {
+    const key = videoAccessKey(dataDir, kind, sourceHash, paramKey)
+    const existing = dirtyAccesses.get(key)
+    if (existing) {
+        dirtyAccesses.delete(key)
+        dirtyAccesses.set(key, { ...existing, at: now })
+        return
+    }
+    dirtyAccesses.set(key, { dataDir, kind, sourceHash, paramKey, at: now })
+    while (dirtyAccesses.size > maxDirtyAccesses) {
+        const oldest = dirtyAccesses.keys().next().value
+        if (oldest === undefined) {
+            break
+        }
+        dirtyAccesses.delete(oldest)
+    }
+}
+
+/**
+ * 生成最近视频访问键集合（`dataDir|kind|sourceHash|paramKey`），供配额/GC 保护。
+ *
+ * @param now 当前时间
+ * @returns 最近访问受保护键集合
+ */
+export function recentVideoAccessKeys(now = Date.now()): Set<string> {
+    const keys = new Set<string>()
+    for (const [key, entry] of dirtyAccesses) {
+        if (now - entry.at <= recentProtectionMs) {
+            keys.add(key)
+        }
+    }
+    return keys
+}
 
 /**
  * 关闭全部视频缓存库连接。
@@ -34,10 +106,88 @@ const videoConnections = new Map<string, ReturnType<typeof openSqliteDatabase>>(
  * @returns 无
  */
 export function closeAllVideoCacheConnections(): void {
+    stopVideoAccessFlush()
+    flushVideoAccesses()
     for (const connection of videoConnections.values()) {
         connection.close()
     }
     videoConnections.clear()
+}
+
+/**
+ * 把内存中的视频缓存访问时间按库批量落盘。
+ *
+ * @returns 刷新的条目数
+ */
+export function flushVideoAccesses(limit = maxDirtyAccesses): number {
+    if (dirtyAccesses.size === 0) {
+        return 0
+    }
+    const byRoot = new Map<
+        string,
+        Array<{
+            key: string
+            dataDir: string
+            kind: VideoPackKind
+            sourceHash: string
+            paramKey: string
+            at: number
+        }>
+    >()
+    const pending = [...dirtyAccesses.entries()]
+        .sort((left, right) => left[1].at - right[1].at)
+        .slice(0, limit)
+    for (const [key, item] of pending) {
+        const list = byRoot.get(item.dataDir) ?? []
+        list.push({ ...item, key })
+        byRoot.set(item.dataDir, list)
+    }
+    let flushed = 0
+    for (const [dataDir, items] of byRoot) {
+        try {
+            const db = openVideoCache(dataDir)
+            db.transaction(() => {
+                for (const item of items) {
+                    db.prepare(
+                        `UPDATE ${item.kind} SET last_access = ? WHERE source_hash = ? AND param_key = ?`,
+                    ).run(Math.floor(item.at / 1000), item.sourceHash, item.paramKey)
+                    dirtyAccesses.delete(item.key)
+                    flushed += 1
+                }
+            })
+        } catch {
+            // 派生缓存写失败不影响退出。
+        }
+    }
+    return flushed
+}
+
+/**
+ * 启动周期批量刷盘；定时器不阻止进程退出。
+ *
+ * @returns 无
+ */
+export function startVideoAccessFlush(): void {
+    if (accessFlushTimer !== null) {
+        return
+    }
+    accessFlushTimer = setInterval(() => {
+        flushVideoAccesses()
+    }, accessFlushIntervalMs)
+    accessFlushTimer.unref?.()
+}
+
+/**
+ * 停止周期刷盘并把剩余访问记录尽力落库。
+ *
+ * @returns 无
+ */
+export function stopVideoAccessFlush(): void {
+    if (accessFlushTimer !== null) {
+        clearInterval(accessFlushTimer)
+        accessFlushTimer = null
+    }
+    flushVideoAccesses()
 }
 
 /**
@@ -132,13 +282,6 @@ export function probeVideoPackEntry(
         if (!row) {
             return null
         }
-        try {
-            if (row.offset + row.length > statSync(videoPackPath(dataDir, kind)).size) {
-                return null
-            }
-        } catch {
-            return null
-        }
         return row
     }
 }
@@ -164,9 +307,7 @@ export async function readVideoPackEntry(
     }
     try {
         const bytes = await readThumb(videoPackPath(dataDir, kind), row)
-        openVideoCache(dataDir)
-            .prepare(`UPDATE ${kind} SET last_access = ? WHERE source_hash = ? AND param_key = ?`)
-            .run(nowSeconds(), sourceHash, paramKey)
+        recordVideoAccess(dataDir, kind, sourceHash, paramKey)
         return bytes
     } catch {
         return null
@@ -186,6 +327,11 @@ export function clearVideoPack(dataDir: string, kind: VideoPackKind): void {
     {
         db.prepare(`DELETE FROM ${kind}`).run()
         db.prepare('DELETE FROM packs WHERE kind = ?').run(kind)
+        for (const [key, item] of dirtyAccesses) {
+            if (item.dataDir === dataDir && item.kind === kind) {
+                dirtyAccesses.delete(key)
+            }
+        }
         const packPath = videoPackPath(dataDir, kind)
         mkdirSync(join(dataDir, 'cache', 'video'), { recursive: true })
         writeFileSync(packPath, thumbPackMagic)

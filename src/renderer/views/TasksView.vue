@@ -2,16 +2,14 @@
 import { APP_EVENTS } from '../util/app-events'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { TaskStatus, TaskSummary, TaskTerminalStatus } from '../contracts'
-import {
-    PxButton,
-    PxCheckbox,
-    PxDialog,
-    PxIcon,
-    PxPageHeader,
-    PxSelect,
-    PxStatePanel,
-    PxSwitch,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxCheckbox from '../design-system/components/PxCheckbox.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxPageHeader from '../design-system/components/PxPageHeader.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
+import PxSwitch from '../design-system/components/PxSwitch.vue'
 import {
     cancelTask,
     clearTasks,

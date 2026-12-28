@@ -23,8 +23,8 @@ export interface QueryTaskMap {
     listLibraryAssets: { payload: LibraryQueryParams; result: LibraryQueryResult }
     /** 相册列表（含摘要聚合/排序/游标） */
     listAlbums: { payload: AlbumListQueryParams; result: AlbumListQueryResult }
-    /** 标签分页（全局或单册） */
-    queryTags: { payload: { query: TagQuery }; result: TagPage }
+    /** 标签分页（全局或单册；revision 为主线程写代次令牌，用于跨线程缓存失效） */
+    queryTags: { payload: { query: TagQuery; revision?: string }; result: TagPage }
     /** 重复资产分组 */
     duplicateGroups: { payload: { albumId: number }; result: AssetGroupPage }
     /** 相似资产分组 */

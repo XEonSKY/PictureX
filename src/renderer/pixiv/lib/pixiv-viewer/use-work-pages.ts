@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, ref, type ComputedRef, type Ref } from 'vue'
-import { getAssetThumbnailRoute } from '../../../contracts'
+import { getAssetThumbnailRoute } from '../../../contracts/commands'
 import type { PixivIllustDetail, PixivImageUsage, PixivWorkDetail } from '../../../contracts'
 import { getAssetInfo } from '../../../util/api/assets'
 import { createRequest, requestData } from '../../../util/api/core'
@@ -158,9 +158,8 @@ export function resolveUpgradeProgress(
 /**
  * 由方形缩略图地址推导 1200px 大图地址。
  *
- * 上游只有方形缩略图与 master1200 两档时，把路径里唯一的 c/尺寸_质量/ 段换成
- * c/1200x1200/、文件名后缀 _square1200 换成 _master1200；有多段 c/ 或换完
- * 没变化的地址一律放弃，交给调用方保留缩略图。
+ * 把路径里唯一的 c/尺寸_质量/ 段换成 c/1200x1200/、文件名后缀 _square1200
+ * 换成 _master1200；已经是 1200 档时原样返回，有多段 c/ 的地址放弃。
  *
  * @param thumbUrl 上游方形缩略图地址
  * @returns 1200px 大图地址；无法推导时为 null
@@ -177,7 +176,7 @@ function deriveLargeImageUrl(thumbUrl: string | null): string | null {
     const next = thumbUrl
         .replace(segment, '/c/1200x1200/')
         .replace(/_square1200(\.[A-Za-z0-9]+)?$/, '_master1200$1')
-    return next === thumbUrl ? null : next
+    return next
 }
 
 /**
@@ -542,6 +541,23 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
     }
 
     /**
+     * 在线图先用已有缩略图占位，原图或大图就绪后会被覆盖。
+     *
+     * 仅当当前页还没有任何图片时生效；本地已有资源或缓存命中时不会被它抢先。
+     *
+     * @param page 页序号
+     * @param token 当前页请求令牌
+     * @returns 无
+     */
+    async function showThumbPlaceholder(page: number, token: number): Promise<void> {
+        const url = await readThumb(page)
+        if (token !== pageToken || url === null || pageUrl.value !== null) {
+            return
+        }
+        applyImage(url, 'thumb')
+    }
+
+    /**
      * 取某一页的 1200px 大图代理地址。
      *
      * @param page 页序号
@@ -858,6 +874,8 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
                     return
                 }
             }
+            // 本地没有可用图片时，先并行把已有缩略图放上屏占位，原图/大图继续加载。
+            void showThumbPlaceholder(page, token)
             // 二级：远程取图（缓存优先；过大时先大图后原图）。
             await loadRemotePage(page, token)
         } catch (caught) {

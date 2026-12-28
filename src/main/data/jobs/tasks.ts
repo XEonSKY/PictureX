@@ -55,7 +55,7 @@ export interface TaskCenterOptions {
     readonly events?: (event: TaskEvent) => void
     /** 可注入时钟，便于测试 */
     readonly now?: () => number
-    /** 进度事件节流毫秒，默认 100 */
+    /** 进度写库与广播窗口毫秒，默认 250（最多 4 次/秒，终态立即） */
     readonly progressIntervalMs?: number
 }
 
@@ -204,7 +204,7 @@ export class TaskCenter {
         this.database = options.database
         this.events = options.events
         this.now = options.now ?? Date.now
-        this.intervalMs = options.progressIntervalMs ?? 100
+        this.intervalMs = options.progressIntervalMs ?? 250
     }
 
     /**
@@ -949,6 +949,27 @@ export class TaskCenter {
                     ? `${String(last.created_at)}:${String(last.row_key)}`
                     : null,
         }
+    }
+
+    /**
+     * 查找同类（可按相册限定）仍在排队、运行或暂停中的任务。
+     *
+     * 路由据此合并重复导入，渲染层用同一任务态作为拖放/按钮守卫。
+     *
+     * @param type 任务类型
+     * @param albumId 可选相册 ID
+     * @returns 最近一条活动任务；没有时为 undefined
+     */
+    findActive(type: string, albumId?: number): TaskSummary | undefined {
+        const row = this.database
+            .prepare(
+                `SELECT * FROM tasks
+                 WHERE status IN ('pending', 'running', 'paused') AND type = ?
+                   ${albumId === undefined ? '' : 'AND album_id = ?'}
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+            )
+            .get(...(albumId === undefined ? [type] : [type, albumId])) as RawTaskRow | undefined
+        return row ? toTask(row) : undefined
     }
 
     /**

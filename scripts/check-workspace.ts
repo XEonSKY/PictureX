@@ -49,6 +49,7 @@ const allowedTopLevelFiles = new Set([
     'electron-builder.yml',
     'electron.vite.config.ts',
     'index.html',
+    'viewer.html',
     'vitest.config.ts',
 ])
 const ignoredDirs = new Set([

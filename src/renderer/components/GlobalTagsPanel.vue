@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GlobalTag } from '../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxDropdown,
-    PxEmpty,
-    PxIconButton,
-    PxIcon,
-    PxInput,
-    PxSelect,
-    PxStatePanel,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxDropdown from '../design-system/components/PxDropdown.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
 import {
     createTag,
     deleteTag,

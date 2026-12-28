@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-    PxButton,
-    PxIcon,
-    PxIconButton,
-    PxProgress,
-    PxSelect,
-    PxSlider,
-    PxTooltip,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxProgress from '../design-system/components/PxProgress.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxSlider from '../design-system/components/PxSlider.vue'
+import PxTooltip from '../design-system/components/PxTooltip.vue'
 import { t } from '../util/i18n'
 import { matchesBinding } from '../util/keybindings'
 import { usePreferences } from '../util/preferences'

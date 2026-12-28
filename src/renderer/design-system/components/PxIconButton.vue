@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, useAttrs } from 'vue'
-import { Button, Tooltip } from 'antdv-next'
+import Button from 'antdv-next/dist/button/index'
+import Tooltip from 'antdv-next/dist/tooltip/index'
 import type { ButtonProps } from 'antdv-next'
 
 defineOptions({ inheritAttrs: false })

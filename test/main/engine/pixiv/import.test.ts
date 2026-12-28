@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openSqliteDatabase } from '../../../../src/main/data/database/sqlite.ts'
-import { pixivDatabaseSchemaSql } from '../../../../src/main/data/database/pixiv-schema.ts'
+import {
+    pixivDatabaseSchemaSql,
+    pixivDatabaseSchemaVersion,
+} from '../../../../src/main/data/database/pixiv-schema.ts'
 import { PIXDB_FORMAT, PIXDB_VERSION } from '../../../../src/main/domain/pixiv/export.ts'
 import { importPixivData } from '../../../../src/main/domain/pixiv/import.ts'
 
@@ -23,7 +26,11 @@ afterEach(() => {
 
 /** 写出一份与导出同构的 .pixdb：5 张资料表 + meta。 */
 function writePixdb(path: string): void {
-    const db = openSqliteDatabase(path, { schema: pixivDatabaseSchemaSql, foreignKeys: false })
+    const db = openSqliteDatabase(path, {
+        schema: pixivDatabaseSchemaSql,
+        schemaVersion: pixivDatabaseSchemaVersion,
+        foreignKeys: false,
+    })
     try {
         db.handle.exec(`
             INSERT INTO pixiv_tags (pixiv_tag_id, tag, translated_name, fetched_at, cover_url, cover_local_key, cover_fetched_at, cover_source)
@@ -50,7 +57,11 @@ function writePixdb(path: string): void {
 
 /** 目标 pixiv.db 预置一行同业务键标签与一件旧作品。 */
 function seedTarget(path: string): void {
-    const db = openSqliteDatabase(path, { schema: pixivDatabaseSchemaSql, foreignKeys: false })
+    const db = openSqliteDatabase(path, {
+        schema: pixivDatabaseSchemaSql,
+        schemaVersion: pixivDatabaseSchemaVersion,
+        foreignKeys: false,
+    })
     try {
         db.handle.exec(`
             INSERT INTO pixiv_tags (pixiv_tag_id, tag, translated_name, fetched_at, cover_url, cover_local_key, cover_fetched_at, cover_source)

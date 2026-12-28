@@ -14,7 +14,19 @@ directories:
 files:
     - dist/out/desktop/**/*
     - package.json
+    # PK-04：只裁掉运行时不使用的说明、测试、示例与 source map；保留 LICENSE 与 package.json。
+    - '!node_modules/**/{README,README.*,CHANGELOG,CHANGELOG.*,HISTORY,HISTORY.*}'
+    - '!node_modules/**/{test,tests,__tests__,example,examples,docs,doc,benchmark,benchmarks}/**'
+    - '!node_modules/**/*.map'
+    - '!node_modules/**/*.d.ts'
+    - '!node_modules/**/*.ts'
 asar: true
+# 仅保留应用实际支持的界面语言资源，避免随包分发其余 50 余种 Electron locale。
+electronLanguages:
+    - zh-CN
+    - en-US
+# 最大压缩安装器；运行时体积不受影响，降低下载与安装包体积。
+compression: maximum
 # 分发安装包时附带许可证。
 extraResources:
     - from: LICENSE
@@ -45,7 +57,7 @@ asarUnpack:
     - node_modules/ffmpeg-static/**
     - node_modules/ffprobe-static/**
     # 只读查询 worker 运行在 unpacked 目录，运行时会加载这些外部依赖（以及延迟加载的拼音词典）。
-    - node_modules/zod/**
+    # zod 已由 Vite 打进 main/worker bundle，无需再解包。
     - node_modules/pinyin-pro/**
     - node_modules/write-file-atomic/**
     - node_modules/signal-exit/**

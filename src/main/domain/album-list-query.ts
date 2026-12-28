@@ -16,6 +16,13 @@ export interface AlbumListQueryParams {
     readonly cursor: { readonly value: string | number; readonly id: number } | null
     /** 已归一化的小写名称关键词；空串表示不搜索 */
     readonly search: string
+    /**
+     * 主线程写代次令牌。
+     *
+     * 查询 worker 内的摘要缓存无法观察主线程写入；主线程派发任务时附带该令牌，
+     * 摘要缓存按令牌精确失效。省略时按本线程代次校验。
+     */
+    readonly revision?: string
 }
 
 /** 相册列表单页结果。 */
@@ -27,8 +34,14 @@ export interface AlbumListQueryResult {
 
 /** 相册摘要读取依赖（主线程与查询 worker 共用）。 */
 export interface AlbumSummarySource {
-    /** 读取单个相册摘要 */
-    readonly readAlbumSummary: (albumId: number) => AlbumSummaryView
+    /**
+     * 读取单个相册摘要。
+     *
+     * @param albumId 相册 ID
+     * @param revision 主线程写代次令牌（跨线程缓存失效用）
+     * @returns 相册摘要
+     */
+    readonly readAlbumSummary: (albumId: number, revision?: string) => AlbumSummaryView
 }
 
 /**
@@ -44,14 +57,14 @@ export function queryAlbumList(
     source: AlbumSummarySource,
     params: AlbumListQueryParams,
 ): AlbumListQueryResult {
-    const { limit, sort, ascending, cursor, search } = params
+    const { limit, sort, ascending, cursor, search, revision } = params
     const pinnedLoose =
         search.length === 0 ? findAlbumRecordByPath(database, looseRootPath) : undefined
     // 先按名称过滤登记再计算摘要：搜索时只重算命中的相册，不为其它的相册白跑聚合查询。
     let summaries = listAlbumRecords(database)
         .filter((record) => record.album_id !== pinnedLoose?.album_id)
         .filter((record) => search.length === 0 || record.name.toLowerCase().includes(search))
-        .map((record) => source.readAlbumSummary(record.album_id))
+        .map((record) => source.readAlbumSummary(record.album_id, revision))
     const sortValueOf = (summary: AlbumSummaryView): number | string => {
         if (sort === 'name') {
             return summary.name.toLowerCase()
@@ -93,7 +106,7 @@ export function queryAlbumList(
     const last = page[page.length - 1]
     const items = page
     if (!cursor && pinnedLoose) {
-        const loose = source.readAlbumSummary(pinnedLoose.album_id)
+        const loose = source.readAlbumSummary(pinnedLoose.album_id, revision)
         items.unshift(loose)
     }
     return {

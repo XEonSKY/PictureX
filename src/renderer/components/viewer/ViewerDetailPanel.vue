@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 
 /**
  * 查看器详情面板外壳。

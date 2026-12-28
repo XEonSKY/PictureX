@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { PxButton, PxIcon } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
 import { t } from '../util/i18n'
 
 /**

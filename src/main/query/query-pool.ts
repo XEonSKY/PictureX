@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import { AppError, type AppErrorCode } from '../../renderer/contracts'
 import { resolveBuiltWorkerPath } from '../worker-path'
+import { readQueryRevisionToken } from './revision'
 import { executeQueryTask, type QueryExecutorRuntime } from './runtime'
 import type {
     QueryTask,
@@ -79,6 +80,29 @@ interface QuerySlot {
 /** 连续失败熔断阈值与冷却时间：worker 环境不可用时避免反复创建。 */
 const maxWorkerFailures = 3
 const workerCooldownMs = 60_000
+
+/**
+ * 给带缓存的只读查询附加主线程写代次令牌。
+ *
+ * worker 线程看不到主线程的写入代次，缓存条目必须随令牌失效；这里在派发前统一
+ * 读取当前令牌并写入载荷，内联路径与 worker 路径使用同一份载荷。
+ *
+ * @param task 查询任务
+ * @returns 附加令牌后的任务
+ */
+function attachQueryRevision(task: QueryTask): QueryTask {
+    const revision = readQueryRevisionToken()
+    switch (task.kind) {
+        case 'listAlbums':
+            return { kind: 'listAlbums', payload: { ...task.payload, revision } }
+        case 'listLibraryAssets':
+            return { kind: 'listLibraryAssets', payload: { ...task.payload, revision } }
+        case 'queryTags':
+            return { kind: 'queryTags', payload: { ...task.payload, revision } }
+        default:
+            return task
+    }
+}
 
 /**
  * 把 worker 错误载荷还原成 AppError。
@@ -247,7 +271,7 @@ export function createQueryPool(options: QueryPoolOptions): QueryPool {
             if (closed) {
                 throw new AppError('UNAVAILABLE', '查询服务已关闭')
             }
-            const task = { kind, payload } as QueryTask
+            const task = attachQueryRevision({ kind, payload } as QueryTask)
             const slot = pickSlot()
             if (slot === null) {
                 return await runInline<K>(task)

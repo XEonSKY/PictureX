@@ -10,7 +10,7 @@ import { isPathInside } from '../util'
 import { coreLogger } from '../util/logger'
 import { toUnixSeconds } from '../util/time'
 import { withAlbumRecordWriteLock } from '../locks'
-import { compactThumbPacks } from './thumbs/gc'
+import { clearThumbsForAssets } from './thumbs/cache'
 
 /**
  * 回收站。
@@ -97,7 +97,7 @@ interface PurgeTrashFailure {
 export interface PurgeAlbumTrashResult {
     /** 实际删除的资产行数 */
     readonly removed: number
-    /** 重写缩略图 pack 后回收的字节数 */
+    /** 本次清理同步回收的字节数；死字节异步交给后台 GC，当前同步返回始终为 0 */
     readonly reclaimedBytes: number
     /** 实际清理的资产序号，用于精确广播事件 */
     readonly seqs: number[]
@@ -282,12 +282,9 @@ async function deleteAssetsLocked(
     }
     const now = options.now ?? Date.now()
     {
-        const seqSet = new Set(seqs)
         const store = openAlbumStore(options.database, options.albumId)
         const rows: TrashAssetRow[] = store
-            .listFiles({ includeDeleted: false })
-            .filter((row) => seqSet.has(row.file_id))
-            .sort((left, right) => left.file_id - right.file_id)
+            .listFilesByIds(seqs, { activeOnly: true })
             .map((row) => ({ seq: row.file_id, storage_key: row.storage_key }))
         if (rows.length === 0) {
             return { deleted: 0, moved: 0, seqs: [] }
@@ -404,12 +401,9 @@ export async function restoreAssets(options: TrashOperationOptions): Promise<Res
         return { restored: 0, moved: 0, seqs: [], failed: [] }
     }
     return withAlbumRecordWriteLock(options.database, options.albumId, async () => {
-        const seqSet = new Set(seqs)
         const store = openAlbumStore(options.database, options.albumId)
         const rows: TrashAssetRow[] = store
-            .listFiles({ includeDeleted: true })
-            .filter((row) => row.deleted_at !== null && seqSet.has(row.file_id))
-            .sort((left, right) => left.file_id - right.file_id)
+            .listFilesByIds(seqs, { deletedOnly: true })
             .map((row) => ({ seq: row.file_id, storage_key: row.storage_key }))
         if (rows.length === 0) {
             return { restored: 0, moved: 0, seqs: [], failed: [] }
@@ -530,14 +524,11 @@ export async function purgeAlbumTrash(
 
     const outcome = await withAlbumRecordWriteLock(options.database, options.albumId, async () => {
         const store = openAlbumStore(options.database, options.albumId)
-        const wanted = seqs === undefined ? null : new Set(seqs)
-        const rows: TrashAssetRow[] = store
-            .listFiles({ includeDeleted: true })
-            .filter(
-                (row) => row.deleted_at !== null && (wanted === null || wanted.has(row.file_id)),
-            )
-            .sort((left, right) => left.file_id - right.file_id)
-            .map((row) => ({ seq: row.file_id, storage_key: row.storage_key }))
+        const rows: TrashAssetRow[] = (
+            seqs === undefined
+                ? store.listFiles({ deletedOnly: true })
+                : store.listFilesByIds(seqs, { deletedOnly: true })
+        ).map((row) => ({ seq: row.file_id, storage_key: row.storage_key }))
         if (rows.length === 0) {
             return { removed: 0, rows, failed: [] as PurgeTrashFailure[] }
         }
@@ -579,19 +570,35 @@ export async function purgeAlbumTrash(
         }
         let removed = 0
         if (removedRows.length > 0) {
-            removed = store.transaction(() => {
-                let count = 0
-                for (const row of removedRows) {
-                    store.deleteFile(row.seq)
-                    count += 1
+            // WA-14：大批量清空回收站按块提交，块间让出事件循环，避免长事务持有写锁。
+            const chunkSize = 200
+            for (let start = 0; start < removedRows.length; start += chunkSize) {
+                const chunk = removedRows.slice(start, start + chunkSize)
+                removed += store.transaction(() => {
+                    let count = 0
+                    for (const row of chunk) {
+                        store.deleteFile(row.seq)
+                        count += 1
+                    }
+                    return count
+                })
+                if (options.dataDir !== undefined) {
+                    clearThumbsForAssets(
+                        join(options.dataDir, 'cache'),
+                        options.albumId,
+                        chunk.map((row) => row.seq),
+                    )
                 }
-                return count
-            })
+                if (start + chunkSize < removedRows.length) {
+                    await new Promise<void>((resolveYield) => setImmediate(resolveYield))
+                }
+            }
         }
         return { removed, rows: removedRows, failed }
     })
 
-    // 没有实际删除任何行时不必扫描并重写缩略图 pack。
+    // 没有实际删除任何行时不做任何回收；缩略图 pack 交给阈值/空闲 GC，
+    // 删除路径不再同步整包重写（避免清理回收站阻塞主线程与放大写）。
     if (outcome.removed === 0) {
         return {
             removed: 0,
@@ -600,18 +607,8 @@ export async function purgeAlbumTrash(
             ...(outcome.failed.length > 0 ? { failed: outcome.failed } : {}),
         }
     }
-    let reclaimedBytes = 0
-    if (options.dataDir !== undefined) {
-        try {
-            reclaimedBytes = (await compactThumbPacks(options.dataDir)).bytes
-        } catch (error) {
-            // 数据库删除已提交，缩略图回收失败不能把整体清理伪装成失败导致用户重复操作。
-            coreLogger.warn('Failed to compact thumb packs after trash purge', {
-                albumId: options.albumId,
-                error: error instanceof Error ? error.message : String(error),
-            })
-        }
-    }
+    // 已删除索引引用；死字节由后台 compactThumbPacks 按阈值回收，不在此处同步重写。
+    const reclaimedBytes = 0
     return {
         removed: outcome.removed,
         reclaimedBytes,

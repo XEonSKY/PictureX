@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { PxButton, PxIcon, PxIconButton, PxPopover, PxWindowGlyph } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxPopover from '../../design-system/components/PxPopover.vue'
+import PxWindowGlyph from '../../design-system/components/PxWindowGlyph.vue'
 import { t } from '../../util/i18n'
 import type { ViewerCompareMode } from '../../util/viewer/compare'
 import type { ViewerFitMode } from '../../util/viewer/surface'

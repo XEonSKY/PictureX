@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T extends string | string[] = string">
 import { computed, ref, watch } from 'vue'
-import { Select } from 'antdv-next'
+import Select from 'antdv-next/dist/select/index'
 import type { SelectValue } from 'antdv-next'
 
 /**

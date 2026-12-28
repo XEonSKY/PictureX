@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { PixivComment } from '../../contracts'
-import { PxButton, PxInput } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
 import { t } from '../../util/i18n'
 import ViewerDetailSection from '../../components/viewer/ViewerDetailSection.vue'
 import PixivAvatar from './PixivAvatar.vue'

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { PxButton, PxInput, PxSwitch } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxSwitch from '../design-system/components/PxSwitch.vue'
 import TagMultiSelect from './TagMultiSelect.vue'
 
 /**

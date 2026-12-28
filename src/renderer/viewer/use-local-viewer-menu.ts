@@ -3,7 +3,7 @@
  */
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import type { ViewerMedia } from '../contracts'
-import type { PxMenuItem } from '../design-system'
+import type { PxMenuItem } from '../design-system/components/types.ts'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'
 

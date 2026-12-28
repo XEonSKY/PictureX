@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PxButton, PxIcon, PxIconButton, PxToolbar } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
 import AssetViewSwitch from '../../components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import PixivBulkBar from './PixivBulkBar.vue'

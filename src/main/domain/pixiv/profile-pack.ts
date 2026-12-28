@@ -15,6 +15,7 @@ import type { SqliteDatabase } from '../../data/database/sqlite'
 import type { PixivCacheKind } from '../../data/database/cache-schema'
 import { openPixivCacheConnection } from './cache-db'
 import { nowSeconds } from '../../data/util/time'
+import { LruMap } from '../../data/util/lru'
 
 /** Pixiv 资料图片种类：旧公开类型保留，内部映射为目标缓存表。 */
 export type ProfileImageKind = 'avatar' | 'cover' | 'thumb' | 'large' | 'original'
@@ -24,6 +25,82 @@ const PROFILE_COVER_MAX_SIZE = 512
 const PROFILE_LARGE_MAX_SIZE = 1200
 const PROFILE_WEBP_QUALITY = 70
 const maxEntryLength = 64 * 1024 * 1024
+
+/** 资料图片访问记录：读路径只更新内存，30s 批量刷盘，避免每次浏览写一行索引。 */
+const dirtyProfileAccesses = new Map<
+    string,
+    { profileDir: string; kind: ProfileImageKind; key: string; at: number }
+>()
+const maxDirtyProfileAccesses = 20_000
+const profileAccessFlushIntervalMs = 30_000
+let profileAccessFlushTimer: ReturnType<typeof setInterval> | null = null
+
+function profileAccessKey(profileDir: string, kind: ProfileImageKind, key: string): string {
+    return `${profileDir}|${kind}|${key}`
+}
+
+/**
+ * 把内存中的资料图片访问时间批量落库。
+ *
+ * @returns 刷新的记录数
+ */
+export function flushProfileImageAccesses(): number {
+    if (dirtyProfileAccesses.size === 0) {
+        return 0
+    }
+    const byTable = new Map<
+        string,
+        {
+            profileDir: string
+            kind: ProfileImageKind
+            items: Array<{ key: string; at: number }>
+        }
+    >()
+    for (const item of dirtyProfileAccesses.values()) {
+        const groupKey = `${item.profileDir}|${item.kind}`
+        const group = byTable.get(groupKey) ?? {
+            profileDir: item.profileDir,
+            kind: item.kind,
+            items: [],
+        }
+        group.items.push({ key: item.key, at: item.at })
+        byTable.set(groupKey, group)
+    }
+    let flushed = 0
+    for (const group of byTable.values()) {
+        try {
+            const db = openPixivCacheConnection(group.profileDir)
+            const update = db.prepare(
+                `UPDATE ${tableOf(group.kind)} SET last_access = ?, updated_at = ? WHERE cache_key = ?`,
+            )
+            db.transaction(() => {
+                for (const item of group.items) {
+                    update.run(Math.floor(item.at / 1000), nowSeconds(), item.key)
+                    dirtyProfileAccesses.delete(
+                        profileAccessKey(group.profileDir, group.kind, item.key),
+                    )
+                    flushed += 1
+                }
+            })
+        } catch {
+            // 派生缓存写失败不影响浏览；下个周期继续保留脏记录。
+        }
+    }
+    return flushed
+}
+
+/**
+ * 停止周期刷盘并尽力落库剩余访问记录。
+ *
+ * @returns 无
+ */
+export function stopProfileImageAccessFlush(): void {
+    if (profileAccessFlushTimer !== null) {
+        clearInterval(profileAccessFlushTimer)
+        profileAccessFlushTimer = null
+    }
+    flushProfileImageAccesses()
+}
 
 /** 索引中的单条记录。 */
 export interface ProfileIndexItem {
@@ -35,10 +112,13 @@ export interface ProfileIndexItem {
     bytes: number
     fetchedAt: number
     lastAccess: number
+    /** 落盘扩展名（webp/bin 等），用于协议直读时确定 MIME */
+    ext: string
 }
 
 interface CacheRow {
     cache_key: string
+    ext?: string
     part: number
     offset: number
     length: number
@@ -72,6 +152,112 @@ function toItem(row: CacheRow): ProfileIndexItem {
         bytes: row.length,
         fetchedAt: row.fetched_at * 1000,
         lastAccess: row.last_access * 1000,
+        ext: row.ext ?? '',
+    }
+}
+
+/**
+ * 资料图片索引的内存缓存：按「数据目录 + 种类」缓存整表条目。
+ *
+ * 头像/封面协议请求是最高频的 pxcache 流量，命中路径不再每次 prepare/查询 SQL；
+ * 写入、重写、配额淘汰与清空显式失效，保证与落盘索引一致。
+ */
+const profileIndexCache = new LruMap<string, Map<string, ProfileIndexItem>>({
+    maxEntries: 32,
+    maxBytes: 32 * 1024 * 1024,
+    sizeOf: (entries) => entries.size * 192,
+})
+
+function profileIndexKey(profileDir: string, kind: ProfileImageKind): string {
+    return `${profileDir}|${kind}`
+}
+
+/**
+ * 读取某一类资料图片的内存索引；未加载时一次性从缓存库读取。
+ *
+ * @param profileDir 引擎数据目录
+ * @param kind 图片种类
+ * @returns 缓存键到条目的映射；缓存库不可读时为 null
+ */
+function loadProfileIndex(
+    profileDir: string,
+    kind: ProfileImageKind,
+): Map<string, ProfileIndexItem> | null {
+    const key = profileIndexKey(profileDir, kind)
+    const cached = profileIndexCache.get(key)
+    if (cached) {
+        return cached
+    }
+    try {
+        const rows = openCache(profileDir)
+            .prepare(
+                `SELECT cache_key, ext, part, offset, length, crc32, width, height, fetched_at, last_access FROM ${tableOf(kind)}`,
+            )
+            .all() as unknown as CacheRow[]
+        const entries = new Map<string, ProfileIndexItem>()
+        for (const row of rows) {
+            entries.set(row.cache_key, toItem(row))
+        }
+        profileIndexCache.set(key, entries)
+        return entries
+    } catch {
+        return null
+    }
+}
+
+/**
+ * 失效资料图片内存索引。
+ *
+ * @param profileDir 引擎数据目录；省略时清空全部
+ * @param kind 图片种类；省略时清理该数据目录全部种类
+ * @returns 无
+ */
+export function invalidateProfileImageIndex(profileDir?: string, kind?: ProfileImageKind): void {
+    if (profileDir === undefined) {
+        profileIndexCache.clear()
+        return
+    }
+    if (kind !== undefined) {
+        profileIndexCache.delete(profileIndexKey(profileDir, kind))
+        return
+    }
+    const prefix = `${profileDir}|`
+    for (const key of [...profileIndexCache.keys()]) {
+        if (key.startsWith(prefix)) {
+            profileIndexCache.delete(key)
+        }
+    }
+}
+
+/**
+ * 计算资料图片内容版本：crc32 十六进制 + 长度，与缩略图 ETag 约定一致。
+ *
+ * @param item 索引条目
+ * @returns 内容版本字符串
+ */
+export function profileImageRevision(item: Pick<ProfileIndexItem, 'crc32' | 'length'>): string {
+    return `${(Number(item.crc32) >>> 0).toString(16)}-${String(item.length)}`
+}
+
+/**
+ * 按落盘扩展名推断资料图片 MIME。
+ *
+ * @param ext 扩展名（不含点）
+ * @returns MIME；未知时为 null
+ */
+function profileMimeFromExt(ext: string): string | null {
+    switch (ext.toLowerCase()) {
+        case 'webp':
+            return 'image/webp'
+        case 'jpg':
+        case 'jpeg':
+            return 'image/jpeg'
+        case 'png':
+            return 'image/png'
+        case 'gif':
+            return 'image/gif'
+        default:
+            return null
     }
 }
 
@@ -138,9 +324,6 @@ export async function putProfileImage(options: {
     }
     const packPath = profilePackPath(dataDir, options.kind)
     mkdirSync(join(dataDir, 'cache', 'pixiv'), { recursive: true })
-    if (!existsSync(packPath)) {
-        writeFileSync(packPath, thumbPackMagic)
-    }
     return withThumbPackLock(packPath, async () => {
         const entry = await appendThumbsWithinLock(packPath, [options.data])
         const written = entry[0] as ThumbEntry
@@ -172,8 +355,10 @@ export async function putProfileImage(options: {
                 lastAccess,
                 fetchedAt,
             )
+            dirtyProfileAccesses.delete(profileAccessKey(dataDir, options.kind, options.key))
             refreshPackRow(db, table, packPath)
         }
+        invalidateProfileImageIndex(dataDir, options.kind)
         return {
             offset: written.offset,
             length: written.length,
@@ -183,6 +368,7 @@ export async function putProfileImage(options: {
             bytes: options.data.length,
             fetchedAt: fetchedAt * 1000,
             lastAccess: lastAccess * 1000,
+            ext: options.kind === 'original' ? 'bin' : 'webp',
         }
     })
 }
@@ -212,15 +398,11 @@ export function probeProfileImage(
     kind: ProfileImageKind,
     key: string,
 ): ProfileIndexItem | null {
-    const db = openCache(profileDir)
-    {
-        const row = db
-            .prepare(
-                `SELECT cache_key, part, offset, length, crc32, width, height, fetched_at, last_access FROM ${tableOf(kind)} WHERE cache_key = ?`,
-            )
-            .get(key) as CacheRow | undefined
-        return row ? toItem(row) : null
+    const index = loadProfileIndex(profileDir, kind)
+    if (!index) {
+        return null
     }
+    return index.get(key) ?? null
 }
 
 /**
@@ -272,6 +454,76 @@ export async function readProfileImage(
     }
 }
 
+/** 协议直读资料图片的条件结果：ETag 命中时不读取字节。 */
+export type ConditionalProfileImage =
+    | { readonly status: 'not-modified'; readonly revision: string; readonly mime: string }
+    | {
+          readonly status: 'ok'
+          readonly bytes: Buffer
+          readonly revision: string
+          readonly mime: string
+      }
+
+/**
+ * 失效单个索引条目：内存缓存移除并从缓存库删除该行，后续读取按未命中自愈。
+ *
+ * @param profileDir 引擎数据目录
+ * @param kind 图片种类
+ * @param key 缓存键
+ * @returns 无
+ */
+function dropProfileIndexEntry(profileDir: string, kind: ProfileImageKind, key: string): void {
+    const index = profileIndexCache.get(profileIndexKey(profileDir, kind))
+    index?.delete(key)
+    try {
+        openCache(profileDir)
+            .prepare(`DELETE FROM ${tableOf(kind)} WHERE cache_key = ?`)
+            .run(key)
+    } catch {
+        // 缓存库不可写时保留内存失效即可，下次读取仍按未命中处理。
+    }
+}
+
+/**
+ * 协议直读资料图片：走内存索引 + fd 池定位 pack 字节，支持 If-None-Match 零读取 304。
+ *
+ * @param profileDir 引擎数据目录
+ * @param kind 图片种类
+ * @param key 缓存键
+ * @param ifNoneMatch 请求的 If-None-Match
+ * @returns 304/200 结果；索引或 pack 不可读时为 null
+ */
+export async function readProfileImageConditional(
+    profileDir: string,
+    kind: ProfileImageKind,
+    key: string,
+    ifNoneMatch: string | null,
+): Promise<ConditionalProfileImage | null> {
+    const item = probeProfileImage(profileDir, kind, key)
+    if (!item) {
+        return null
+    }
+    const revision = profileImageRevision(item)
+    const indexedMime = profileMimeFromExt(item.ext) ?? 'image/webp'
+    if (ifNoneMatch !== null && ifNoneMatch === `"${revision}"`) {
+        return { status: 'not-modified', revision, mime: indexedMime }
+    }
+    try {
+        const bytes = await readThumb(profilePackPath(profileDir, kind), item)
+        const detected = profileImageMime(bytes)
+        return {
+            status: 'ok',
+            bytes,
+            revision,
+            mime: detected === 'application/octet-stream' ? indexedMime : detected,
+        }
+    } catch {
+        // 偏移越界/半写字节：删掉失效索引行，渲染层按 404 回退远程地址。
+        dropProfileIndexEntry(profileDir, kind, key)
+        return null
+    }
+}
+
 /**
  * 刷新最近访问时间。
  *
@@ -287,15 +539,27 @@ export function touchProfileImage(
     key: string,
     now = Date.now(),
 ): boolean {
-    const db = openCache(profileDir)
-    {
-        const result = db
-            .prepare(
-                `UPDATE ${tableOf(kind)} SET last_access = ?, updated_at = ? WHERE cache_key = ?`,
-            )
-            .run(Math.floor(now / 1000), nowSeconds(), key)
-        return Number(result.changes) > 0
+    if (probeProfileImage(profileDir, kind, key) === null) {
+        return false
     }
+    const accessKey = profileAccessKey(profileDir, kind, key)
+    dirtyProfileAccesses.delete(accessKey)
+    dirtyProfileAccesses.set(accessKey, { profileDir, kind, key, at: now })
+    while (dirtyProfileAccesses.size > maxDirtyProfileAccesses) {
+        const oldest = dirtyProfileAccesses.keys().next().value
+        if (oldest === undefined) {
+            break
+        }
+        dirtyProfileAccesses.delete(oldest)
+    }
+    if (profileAccessFlushTimer === null) {
+        profileAccessFlushTimer = setInterval(
+            flushProfileImageAccesses,
+            profileAccessFlushIntervalMs,
+        )
+        profileAccessFlushTimer.unref?.()
+    }
+    return true
 }
 
 /** 资料图片规模。 */
@@ -334,12 +598,13 @@ async function rewriteKind(
     return withThumbPackLock(packPath, async () => {
         const rows = db
             .prepare(
-                `SELECT cache_key, part, offset, length, crc32, width, height, fetched_at, last_access FROM ${table} ORDER BY offset ASC`,
+                `SELECT cache_key, ext, part, offset, length, crc32, width, height, fetched_at, last_access FROM ${table} ORDER BY offset ASC`,
             )
             .all() as unknown as CacheRow[]
         if (rows.length === 0) {
             writeFileSync(packPath, thumbPackMagic)
             refreshPackRow(db, table, packPath)
+            invalidateProfileImageIndex(dataDir, kind)
             return
         }
         const entries: ThumbEntry[] = rows.map((row) => ({
@@ -365,6 +630,7 @@ async function rewriteKind(
             await rm(temporary, { force: true }).catch(() => undefined)
             throw error
         }
+        invalidateProfileImageIndex(dataDir, kind)
     })
 }
 
@@ -475,6 +741,7 @@ export function clearProfilePack(profileDir: string, kind: ProfileImageKind): vo
         const packPath = profilePackPath(dataDir, kind)
         mkdirSync(join(dataDir, 'cache', 'pixiv'), { recursive: true })
         writeFileSync(packPath, thumbPackMagic)
+        invalidateProfileImageIndex(dataDir, kind)
     }
 }
 

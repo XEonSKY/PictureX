@@ -2,8 +2,9 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openAppDatabase, type AppDatabase } from '../../../../src/main/data/database/index.ts'
+import { baselineSql } from '../../../../src/main/data/database/schema.ts'
 
 const dirs: string[] = []
 const databases: AppDatabase[] = []
@@ -18,6 +19,28 @@ afterEach(() => {
 })
 
 describe('版本兼容边界', () => {
+    it('版本与结构指纹匹配时直接返回，不执行建表语句也不扫描 sqlite_master', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'picturex-app-db-fast-'))
+        dirs.push(dir)
+        const path = join(dir, 'app.db')
+        const first = openAppDatabase(path)
+        first.close()
+
+        const exec = vi.spyOn(DatabaseSync.prototype, 'exec')
+        const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
+        try {
+            const reopened = openAppDatabase(path)
+            databases.push(reopened)
+            expect(exec).not.toHaveBeenCalledWith(baselineSql)
+            expect(prepare.mock.calls.some(([sql]) => String(sql).includes('sqlite_master'))).toBe(
+                false,
+            )
+        } finally {
+            exec.mockRestore()
+            prepare.mockRestore()
+        }
+    })
+
     it('旧结构 app.db 不迁移：原文件备份为 incompatible 后按当前结构重建', () => {
         const dir = mkdtempSync(join(tmpdir(), 'picturex-app-db-'))
         dirs.push(dir)

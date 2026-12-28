@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 // Electron 与 electron-builder 二进制镜像由环境变量控制（开发者可在 .npmrc 或 CI 中设置）；
 // 脚本不再硬编码国内镜像，避免非国内环境多余延迟。
@@ -162,8 +162,96 @@ const child = spawn(process.execPath, [cli, ...args], {
     env: process.env,
 })
 
-child.on('exit', (code) => {
-    process.exit(code ?? 1)
+/** 目标平台需要保留的 ffprobe 二进制相对路径。 */
+function keepFfprobeRelativePath(platform: string): string {
+    if (platform === 'win') return join('win32', 'x64', 'ffprobe.exe')
+    if (platform === 'mac') return join('darwin', 'arm64', 'ffprobe')
+    return join('linux', 'x64', 'ffprobe')
+}
+
+/**
+ * 打包后裁剪 ffprobe-static：只保留目标平台二进制，删除其它 os/cpu 文件。
+ *
+ * @param platform 目标平台（win/mac/linux）
+ * @returns 删除的文件数
+ */
+function pruneFfprobeBinaries(platform: string): number {
+    const roots =
+        platform === 'win'
+            ? [
+                  join(
+                      process.env['PX_PACKAGE_DIR']
+                          ? resolve(import.meta.dirname, '..', process.env['PX_PACKAGE_DIR'])
+                          : join(import.meta.dirname, '..', 'dist', 'desktop', 'win-unpacked'),
+                      'resources',
+                  ),
+              ]
+            : platform === 'linux'
+              ? [join(import.meta.dirname, '..', 'dist', 'desktop', 'linux-unpacked', 'resources')]
+              : [
+                    join(
+                        import.meta.dirname,
+                        '..',
+                        'dist',
+                        'desktop',
+                        'mac-arm64',
+                        'PictureX.app',
+                        'Contents',
+                        'Resources',
+                    ),
+                    join(
+                        import.meta.dirname,
+                        '..',
+                        'dist',
+                        'desktop',
+                        'mac',
+                        'PictureX.app',
+                        'Contents',
+                        'Resources',
+                    ),
+                ]
+    const keep = keepFfprobeRelativePath(platform)
+    const keepDirectory = dirname(keep)
+    let removed = 0
+    for (const resources of roots) {
+        const binDir = join(resources, 'app.asar.unpacked', 'node_modules', 'ffprobe-static', 'bin')
+        if (!existsSync(binDir)) {
+            continue
+        }
+        for (const os of readdirSync(binDir, { withFileTypes: true })) {
+            if (!os.isDirectory()) continue
+            for (const arch of readdirSync(join(binDir, os.name), { withFileTypes: true })) {
+                if (!arch.isDirectory()) continue
+                const relative = join(os.name, arch.name)
+                if (relative === keepDirectory) continue
+                const target = join(binDir, relative)
+                rmSync(target, { recursive: true, force: true })
+                removed += 1
+            }
+            const archLeft = readdirSync(join(binDir, os.name))
+            if (archLeft.length === 0) {
+                rmSync(join(binDir, os.name), { recursive: true, force: true })
+            }
+        }
+    }
+    return removed
+}
+
+child.on('close', (code) => {
+    process.exitCode = code ?? 1
+    if (code === 0) {
+        try {
+            const pruned = pruneFfprobeBinaries(targetPlatform)
+            console.log(
+                `[desktop] ffprobe-static 已裁剪 ${String(pruned)} 个非目标平台目录（${targetPlatform}）`,
+            )
+        } catch (error) {
+            console.error(
+                `[desktop] ffprobe-static 裁剪失败：${error instanceof Error ? error.message : String(error)}`,
+            )
+            process.exitCode = 1
+        }
+    }
 })
 
 child.on('error', (error: Error) => {

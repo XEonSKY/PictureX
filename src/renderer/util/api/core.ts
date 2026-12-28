@@ -1,5 +1,6 @@
 import { isProxy } from 'vue'
-import type { PictureXApi, KernelRequest, RouteSchema } from '../../contracts'
+import type { PictureXApi, KernelRequest } from '../../contracts'
+import type { CommandRoute } from '../../contracts/commands'
 import { describeIpcError } from '../ipc-error'
 
 /** 引擎请求失败。 */
@@ -56,7 +57,7 @@ function toCloneableBody(body: unknown): unknown {
  * @param options 查询与请求体
  * @returns 命令请求
  */
-export function createRequest<R extends RouteSchema>(
+export function createRequest<R extends CommandRoute>(
     route: R,
     params: Readonly<Record<string, string | number>> = {},
     options: { query?: Record<string, string>; body?: unknown } = {},

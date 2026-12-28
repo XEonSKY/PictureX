@@ -5,13 +5,35 @@
  * 仅在渲染层展示或需要毫秒运算的边界显式换算。
  */
 
+/** 同秒内复用的整秒时间戳与刷新时间，避免列表/批量写入逐行调用 Date.now。 */
+let cachedSecond = 0
+let cachedAtMs = 0
+
 /**
  * 当前 Unix 秒级时间戳。
+ *
+ * 同一秒内多次调用复用缓存值；跨秒或系统时钟回拨时刷新。
  *
  * @returns Unix 秒
  */
 export function nowSeconds(): number {
-    return Math.floor(Date.now() / 1000)
+    const now = Date.now()
+    const currentSecond = Math.floor(now / 1000)
+    if (cachedSecond === 0 || now < cachedAtMs || currentSecond !== cachedSecond) {
+        cachedAtMs = now
+        cachedSecond = currentSecond
+    }
+    return cachedSecond
+}
+
+/**
+ * 清空整秒缓存，仅用于测试隔离。
+ *
+ * @returns 无
+ */
+export function resetNowSecondsCache(): void {
+    cachedSecond = 0
+    cachedAtMs = 0
 }
 
 /**

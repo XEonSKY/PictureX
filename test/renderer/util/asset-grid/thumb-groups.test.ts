@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
     resolveThumbSizeGroup,
+    strictTierFor,
     thumbSizeGroups,
 } from '../../../../src/renderer/util/asset-grid/thumb-groups'
 
@@ -66,5 +67,12 @@ describe('resolveThumbSizeGroup', () => {
             forceTiny: false,
         })
         expect(group.key).toBe('tiny')
+    })
+
+    it('严格清晰度按 DPR 选不小于显示像素的最小档', () => {
+        expect(strictTierFor(80, 1)).toBe(256)
+        expect(strictTierFor(200, 2)).toBe(1024)
+        expect(strictTierFor(600, 2)).toBe(2048)
+        expect(strictTierFor(3000, 2)).toBe(4096)
     })
 })

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { PxBulkBar, PxButton, PxSpin } from '../../design-system'
+import PxBulkBar from '../../design-system/components/PxBulkBar.vue'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxSpin from '../../design-system/components/PxSpin.vue'
 import { t } from '../../util/i18n'
 
 /**

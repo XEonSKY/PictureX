@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { AlbumSummary, AssetSummary } from '../contracts'
-import { PxButton, PxDialog, PxEmpty } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
 import { listAssets, setAlbumCover } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'

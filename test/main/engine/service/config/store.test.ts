@@ -191,6 +191,55 @@ describe('ConfigStore 分组配置', () => {
             expect(configKeyToPath[key as keyof typeof configKeyToPath]).toBeTruthy()
         }
     })
+
+    it('异步 flush 按字段级合并写盘，且不残留临时文件', async () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        const engineProcess = createConfigStore({ filePath })
+        const mainProcess = createConfigStore({ filePath })
+
+        engineProcess.set('appearance.theme', 'dark')
+        await engineProcess.flush()
+        mainProcess.set('network.proxyMode', 'none')
+        await mainProcess.flush()
+
+        const disk = readConfigFile(filePath)
+        expect(disk.settings.theme).toBe('dark')
+        expect(disk.settings.proxyMode).toBe('none')
+        expect(readdirNames(directory).filter((name) => name.endsWith('.tmp'))).toHaveLength(0)
+    })
+
+    it('异步写盘期间又发生新变更时不会丢失最新值', async () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        const store = createConfigStore({ filePath })
+
+        store.set('appearance.theme', 'dark')
+        const firstFlush = store.flush()
+        store.set('appearance.theme', 'light')
+        await firstFlush
+        await store.flush()
+
+        expect(readConfigFile(filePath).settings.theme).toBe('light')
+    })
+
+    it('去抖到期后自动异步落盘', async () => {
+        const directory = makeDirectory()
+        const filePath = join(directory, 'config.json')
+        const store = createConfigStore({ filePath })
+
+        store.set('appearance.theme', 'dark')
+        let persisted: string | undefined
+        for (let attempt = 0; attempt < 50; attempt += 1) {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 10))
+            if (!readdirNames(directory).includes('config.json')) {
+                continue
+            }
+            persisted = readConfigFile(filePath).settings.theme
+            break
+        }
+        expect(persisted).toBe('dark')
+    })
 })
 
 /**

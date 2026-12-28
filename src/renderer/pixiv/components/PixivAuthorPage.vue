@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxButton, PxEmpty, PxIcon, PxTag } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
 import type { PixivUserPage } from '../../contracts'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivCollectionPage from './PixivCollectionPage.vue'

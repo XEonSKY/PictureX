@@ -1,5 +1,6 @@
 import { protocol } from 'electron'
 import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { KernelRequest, KernelResponse, RouteSchema } from '../../renderer/contracts'
 import {
     getAssetMediaRoute,
@@ -10,7 +11,14 @@ import { verifyMediaUrl } from '../../renderer/contracts/signing'
 import { resolveInsideRoot } from '../data/util'
 import { mediaCorsHeaders, protocolErrorResponse, streamFileResponse } from './http'
 import { heicPreviewJpeg, needsHeicPreview } from './heic-preview'
-import { decodeThumbPayload } from './thumb-cache'
+import { readThumbForProtocolConditional } from '../data/media/thumbs/read'
+import { getCachedThumbBytes, rememberThumbBytes } from '../data/media/thumbs/byte-lru'
+import {
+    isRecentThumbMiss,
+    rememberThumbMiss,
+    thumbMissKey,
+} from '../data/media/thumbs/negative-cache'
+import type { ThumbSize } from '../data/media/thumbs/paths'
 
 // 预览格式判定与主进程共用同一份实现，避免两套识别规则漂移。
 export { needsHeicPreview } from './heic-preview'
@@ -41,18 +49,7 @@ export interface MediaProtocolHandle {
 /** 控制通道默认超时：缩略图与原图元信息都应是毫秒级读操作。 */
 const engineRequestTimeoutMs = 10_000
 
-/** 大档位缩略图超时：4096 档在慢盘上单张读取可能超过 10 秒。 */
-const engineLargeThumbTimeoutMs = 30_000
-
-/**
- * 按请求档位选择超时。
- *
- * @param size 缩略图档位
- * @returns 超时毫秒数
- */
-function thumbTimeoutFor(size: number): number {
-    return size >= 1024 ? engineLargeThumbTimeoutMs : engineRequestTimeoutMs
-}
+const validThumbSizes: readonly number[] = [64, 256, 1024, 2048, 4096]
 
 /**
  * 创建失败响应。
@@ -75,21 +72,37 @@ async function withTimeout<T>(
     pending: Promise<KernelResponse<T>>,
     timeoutMs: number,
     onTimeout?: () => void,
+    signal?: AbortSignal,
 ): Promise<KernelResponse<T>> {
     let timer: ReturnType<typeof setTimeout> | null = null
+    let onAbort: (() => void) | null = null
     try {
         return await Promise.race([
             pending,
             new Promise<KernelResponse<T>>((resolve) => {
-                timer = setTimeout(() => {
+                const fail = (message: string): void => {
                     onTimeout?.()
-                    resolve(unavailable('内核响应超时') as KernelResponse<T>)
+                    resolve(unavailable(message) as KernelResponse<T>)
+                }
+                timer = setTimeout(() => {
+                    fail('内核响应超时')
                 }, timeoutMs)
+                if (signal) {
+                    onAbort = () => fail('请求已取消')
+                    if (signal.aborted) {
+                        onAbort()
+                    } else {
+                        signal.addEventListener('abort', onAbort, { once: true })
+                    }
+                }
             }),
         ])
     } finally {
         if (timer) {
             clearTimeout(timer)
+        }
+        if (signal && onAbort) {
+            signal.removeEventListener('abort', onAbort)
         }
     }
 }
@@ -112,6 +125,61 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
     /** 单个缩略图条目的最大长度，防御异常响应导致的超大分配。 */
     const thumbMaxBytes = 8 * 1024 * 1024
     let requestCounter = 0
+    /** 缩略图恢复结果：只有确认缺失才写负缓存，取消/繁忙留给下一次请求重试。 */
+    type ThumbRecoveryResult = 'ok' | 'missing' | 'unavailable'
+    /** 同一缩略图键的按需生成合并：多个并发协议请求只触发一次内核生成。 */
+    const thumbRecoveryInflight = new Map<string, Promise<ThumbRecoveryResult>>()
+
+    /**
+     * 通过内核路由触发一次有界按需生成。
+     *
+     * @param albumId 相册 ID
+     * @param seq 资产序号
+     * @param size 目标档位
+     * @returns 生成并落盘成功时为 true
+     */
+    function recoverThumb(
+        albumId: number,
+        seq: number,
+        size: number,
+        signal?: AbortSignal,
+    ): Promise<ThumbRecoveryResult> {
+        if (signal?.aborted) {
+            return Promise.resolve('unavailable')
+        }
+        const key = `${String(albumId)}:${String(seq)}:${String(size)}`
+        const existing = thumbRecoveryInflight.get(key)
+        if (existing) {
+            return existing
+        }
+        const task = (async (): Promise<ThumbRecoveryResult> => {
+            try {
+                const generated = await requestEngine<ResponseOf<typeof getAssetThumbnailRoute>>(
+                    getAssetThumbnailRoute,
+                    {
+                        albumId: String(albumId),
+                        seq: String(seq),
+                        size: String(size),
+                    },
+                    60_000,
+                    signal,
+                )
+                if (generated.ok) {
+                    return 'ok'
+                }
+                return generated.error.code === 'NOT_FOUND' ? 'missing' : 'unavailable'
+            } catch {
+                return 'unavailable'
+            }
+        })()
+        thumbRecoveryInflight.set(key, task)
+        void task.finally(() => {
+            if (thumbRecoveryInflight.get(key) === task) {
+                thumbRecoveryInflight.delete(key)
+            }
+        })
+        return task
+    }
 
     /**
      * 直接调用主进程内核命令。
@@ -125,6 +193,7 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
         route: RouteSchema,
         params: Record<string, string> = {},
         timeoutMs: number = engineRequestTimeoutMs,
+        signal?: AbortSignal,
     ): Promise<KernelResponse<T>> {
         const invoke = options.invoke
         if (!invoke) {
@@ -139,40 +208,12 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
             body: null,
             ...(route.timeout === undefined ? {} : { timeout: route.timeout }),
         }
-        return withTimeout(invoke(envelope) as Promise<KernelResponse<T>>, timeoutMs, () =>
-            options.cancel?.(id),
+        return withTimeout(
+            invoke(envelope) as Promise<KernelResponse<T>>,
+            timeoutMs,
+            () => options.cancel?.(id),
+            signal,
         )
-    }
-
-    /**
-     * 读取缩略图字节。
-     *
-     * 每次走一趟引擎只读路由（字节与 pack 版本一起返回，避免两次 IPC）；进程内不再缓存字节，
-     * 重复请求由 Chromium 的 ETag 与短 max-age 缓存吸收。
-     *
-     * @param albumId 相册 ID
-     * @param seq 资产序号
-     * @param size 请求档位
-     * @returns 字节与是否回退；不可用时为 null
-     */
-    async function loadThumb(
-        albumId: number,
-        seq: number,
-        size: number,
-    ): Promise<{ buffer: Buffer; fallback: boolean; revision: string } | null> {
-        const response = await requestEngine<ResponseOf<typeof getAssetThumbnailRoute>>(
-            getAssetThumbnailRoute,
-            { albumId: String(albumId), seq: String(seq), size: String(size) },
-            thumbTimeoutFor(size),
-        )
-        if (!response.ok) {
-            return null
-        }
-        const buffer = decodeThumbPayload(response.data)
-        if (buffer.length === 0 || buffer.length > thumbMaxBytes) {
-            return null
-        }
-        return { buffer, fallback: response.data.fallback, revision: response.data.revision }
     }
 
     /**
@@ -267,28 +308,111 @@ export function registerMediaProtocol(options: MediaProtocolOptions): MediaProto
         try {
             if (verified.kind === 'thumb') {
                 const requested = verified.size ?? 256
-                const thumb = await loadThumb(verified.albumId, verified.seq, requested)
+                if (!validThumbSizes.includes(requested)) {
+                    return new Response('Not Found', { status: 404 })
+                }
+                // 缩略图在协议层直接读内存索引 + fd 池，绕开内核信封/序列化，不读时校验 CRC。
+                const cacheRoot = join(options.resolveEngineDataDir(), 'cache')
+                const missKey = thumbMissKey(cacheRoot, verified.albumId, verified.seq, requested)
+                const recentlyMissed = isRecentThumbMiss(missKey, Date.now())
+                let thumb = recentlyMissed
+                    ? null
+                    : await readThumbForProtocolConditional(
+                          cacheRoot,
+                          verified.albumId,
+                          verified.seq,
+                          requested as ThumbSize,
+                          request.headers.get('if-none-match'),
+                          false,
+                      )
                 if (!thumb) {
+                    const memory = getCachedThumbBytes(
+                        cacheRoot,
+                        verified.albumId,
+                        verified.seq,
+                        requested as ThumbSize,
+                    )
+                    if (memory) {
+                        const ifNoneMatch = request.headers.get('if-none-match')
+                        thumb =
+                            ifNoneMatch === `"${memory.revision}"`
+                                ? {
+                                      status: 'not-modified' as const,
+                                      meta: {
+                                          size: requested as ThumbSize,
+                                          revision: memory.revision,
+                                          fallback: false,
+                                      },
+                                  }
+                                : {
+                                      status: 'ok' as const,
+                                      data: memory.data,
+                                      revision: memory.revision,
+                                      fallback: false,
+                                  }
+                    }
+                }
+                if (!thumb && !recentlyMissed) {
+                    // 只有内存索引 miss 时才进入按需生成；生成逻辑复用内核路由的并发上限、
+                    // 同 key 合并与取消。取消/繁忙不写负缓存，避免回滚视口后长时间破图。
+                    const recovery = await recoverThumb(
+                        verified.albumId,
+                        verified.seq,
+                        requested,
+                        request.signal,
+                    )
+                    if (recovery === 'ok') {
+                        thumb = await readThumbForProtocolConditional(
+                            cacheRoot,
+                            verified.albumId,
+                            verified.seq,
+                            requested as ThumbSize,
+                            request.headers.get('if-none-match'),
+                            false,
+                        )
+                    }
+                    if (recovery === 'missing') {
+                        rememberThumbMiss(missKey, Date.now())
+                    }
+                }
+                if (!thumb || (thumb.status === 'ok' && thumb.data.length > thumbMaxBytes)) {
                     return new Response('Not Found', {
                         status: 404,
                         headers: { 'Cache-Control': 'no-store' },
                     })
                 }
-                // 缩略图会随重建/回退变化，不能用 immutable；用 ETag 做条件请求，
-                // 内容没变时 304 省掉传输，内容变了也能及时换新。
-                const etag = `"${thumb.revision}"`
+                const revision =
+                    thumb.status === 'not-modified' ? thumb.meta.revision : thumb.revision
+                const etag = `"${revision}"`
+                // 仅当 URL 中的内容版本与当前字节一致时才允许浏览器长期 immutable 缓存；
+                // 旧版本 URL 仍走短缓存，避免重建后旧地址固化新内容。
+                const cacheableForever = verified.rev !== null && verified.rev === revision
                 const headers: Record<string, string> = {
                     'Content-Type': 'image/webp',
-                    'Cache-Control': 'private, max-age=300',
+                    'Cache-Control': cacheableForever
+                        ? 'private, max-age=31536000, immutable'
+                        : 'private, max-age=300',
                     ETag: etag,
                     ...mediaCorsHeaders(request),
                 }
-                if (request.headers.get('if-none-match') === etag) {
+                if (thumb.status === 'not-modified') {
                     return new Response(null, { status: 304, headers })
                 }
-                return new Response(new Uint8Array(thumb.buffer), {
-                    headers,
-                })
+                if (thumb.data.length <= thumbMaxBytes) {
+                    rememberThumbBytes(
+                        cacheRoot,
+                        verified.albumId,
+                        verified.seq,
+                        requested as ThumbSize,
+                        thumb.revision,
+                        thumb.data,
+                    )
+                }
+                // 直接使用读出的 Buffer 作为响应体，不再二次复制整张图。
+                return new Response(
+                    thumb.data as unknown as ConstructorParameters<typeof Response>[0],
+                    { headers },
+                )
             }
             const original = await resolveOriginal(verified.albumId, verified.seq)
             if (!original) {

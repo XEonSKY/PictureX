@@ -1,9 +1,11 @@
 import { crc32 as zlibCrc32 } from 'node:zlib'
-import { open as openFile, stat, writeFile, appendFile } from 'node:fs/promises'
+import { open as openFile, stat, writeFile } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { LruMap } from '../../util/lru'
 import { inspectLocalFile } from '../local-file'
+import { invalidateFdPool, readFileAt } from '../../io/fd-pool'
+import { getActiveDeviceProfile } from '../../io/device-profile'
 
 /** 缩略图 pack 魔数。 */
 export const thumbPackMagic = Buffer.from('PXTHUMB1')
@@ -89,6 +91,8 @@ export async function appendThumbs(path: string, items: readonly Buffer[]): Prom
 /**
  * 在已持有 pack 锁时追加条目，供需要把追加与索引提交放进同一临界区的调用方使用。
  *
+ * 整批合并为一次写入并在写前按最终大小预分配，减少 open/close 次数与 NTFS 碎片。
+ *
  * @param path pack 路径
  * @param items 缩略图字节列表
  * @returns 位置信息列表
@@ -101,19 +105,56 @@ export async function appendThumbsWithinLock(
         return []
     }
     await ensureThumbPack(path)
-    const base = (await stat(path)).size
     const chunks: Buffer[] = []
     const entries: ThumbEntry[] = []
-    let offset = base
+    let batchBytes = 0
     for (const data of items) {
         const header = Buffer.alloc(4)
         header.writeUInt32LE(data.length, 0)
         chunks.push(header, data)
-        entries.push({ offset: offset + 4, length: data.length, crc32: crc32(data) })
-        offset += 4 + data.length
+        batchBytes += 4 + data.length
     }
-    await appendFile(path, Buffer.concat(chunks))
+    const body = chunks.length === 1 ? (chunks[0] as Buffer) : Buffer.concat(chunks, batchBytes)
+    const handle = await openFile(path, 'r+')
+    try {
+        const base = (await handle.stat()).size
+        let offset = base
+        for (const data of items) {
+            entries.push({ offset: offset + 4, length: data.length, crc32: crc32(data) })
+            offset += 4 + data.length
+        }
+        // 按最终大小预分配后一次写出整批：追加不再边写边扩展，批内条目保持顺序连续。
+        await handle.truncate(base + body.length)
+        await writeAllAt(handle, body, base)
+    } finally {
+        await handle.close()
+    }
     return entries
+}
+
+/**
+ * 把数据完整写入指定偏移；处理短写。
+ *
+ * @param handle 文件句柄
+ * @param data 待写字节
+ * @param position 起始偏移
+ * @returns 无
+ * @throws {Error} 写调用未推进时抛出
+ */
+async function writeAllAt(handle: FileHandle, data: Buffer, position: number): Promise<void> {
+    let offset = 0
+    while (offset < data.length) {
+        const { bytesWritten } = await handle.write(
+            data,
+            offset,
+            data.length - offset,
+            position + offset,
+        )
+        if (bytesWritten <= 0) {
+            throw new Error('缩略图 pack 写入未推进')
+        }
+        offset += bytesWritten
+    }
 }
 
 /**
@@ -136,26 +177,23 @@ export async function appendThumb(path: string, data: Buffer): Promise<ThumbEntr
  * @throws {RangeError} 偏移越界时抛出
  * @throws {Error} CRC 校验失败时抛出
  */
-export async function readThumb(path: string, entry: ThumbEntry): Promise<Buffer> {
+export async function readThumb(
+    path: string,
+    entry: ThumbEntry,
+    options: { verifyCrc?: boolean } = {},
+): Promise<Buffer> {
     if (entry.offset < thumbPackMagic.length || entry.length <= 0) {
         throw new RangeError('缩略图索引越界')
     }
-    const handle = await openFile(path, 'r')
-    try {
-        const buffer = Buffer.alloc(entry.length)
-        // 不再先 stat 一次：读到的字节数不足即说明偏移越界或文件被截断，
-        // 对每张缩略图省掉一次系统调用（网格首屏可达上百次）。
-        const { bytesRead } = await handle.read(buffer, 0, entry.length, entry.offset)
-        if (bytesRead !== entry.length) {
-            throw new RangeError('缩略图索引越界')
-        }
-        if (crc32(buffer) !== entry.crc32) {
-            throw new Error('缩略图 CRC32 校验失败')
-        }
-        return buffer
-    } finally {
-        await handle.close()
+    // 复用只读句柄池做一次 pread；默认不读时重算 CRC（写入时已校验，完整性由后台巡检负责）。
+    // SSD 由系统页缓存处理预读；HDD/USB/网络盘按介质配置开启有界窗口预读。
+    const profile = getActiveDeviceProfile()
+    const readAheadBytes = profile.kind === 'ssd' ? 0 : profile.readAheadBytes
+    const buffer = await readFileAt(path, entry.offset, entry.length, readAheadBytes)
+    if (options.verifyCrc === true && crc32(buffer) !== entry.crc32) {
+        throw new Error('缩略图 CRC32 校验失败')
     }
+    return buffer
 }
 
 /**
@@ -230,66 +268,97 @@ export async function listThumbEntries(path: string): Promise<ThumbEntry[]> {
 }
 
 /**
- * 校验 pack 的完整条目链：从魔数后逐条读取长度，要求恰好消费到文件末尾。
+ * 检查并修复 pack 尾部：只截掉不完整的尾条，保留前面的完整条目。
  *
- * `listThumbEntries` 对截断文件会降级返回已读部分；健康检查需要区分“部分可读”与完整包，
- * 否则中段损坏的 pack 会一直保持 ready 状态。
+ * 追加写入为避免碎片会先扩展文件再写数据，进程中途退出或旧版本并发校验时，
+ * 可能留下一条不完整的尾记录。这里在 pack 锁内扫描条目边界，把文件截到最后
+ * 一个完整条目末尾，供上层只清理失效索引行，而不是把整档缩略图全部重置。
  *
  * @param path pack 路径
- * @returns 结构完整时为 true
+ * @returns 有效前缀的字节数、是否发生截断，以及结构是否可信
  */
-export async function isThumbPackStructureValid(path: string): Promise<boolean> {
+export async function repairThumbPackTail(path: string): Promise<{
+    readonly valid: boolean
+    readonly size: number
+    readonly trimmed: boolean
+}> {
     const inspection = inspectLocalFile(path, {
         minBytes: thumbPackMagic.length + 1,
         magic: thumbPackMagic,
     })
     if (inspection.state !== 'ready') {
-        return false
+        return { valid: false, size: 0, trimmed: false }
     }
-    let handle: FileHandle | undefined
-    try {
-        handle = await openFile(path, 'r')
-        const size = inspection.size
-        const header = Buffer.alloc(4)
-        let offset = thumbPackMagic.length
-        while (offset + 4 <= size) {
-            const { bytesRead } = await handle.read(header, 0, 4, offset)
-            if (bytesRead !== 4) {
-                return false
+    return withThumbPackLock(path, async () => {
+        let handle: FileHandle | undefined
+        try {
+            handle = await openFile(path, 'r+')
+            const size = (await handle.stat()).size
+            const header = Buffer.alloc(4)
+            let offset = thumbPackMagic.length
+            let lastGood = offset
+            while (offset + 4 <= size) {
+                const { bytesRead } = await handle.read(header, 0, 4, offset)
+                if (bytesRead !== 4) {
+                    break
+                }
+                const length = header.readUInt32LE(0)
+                if (length <= 0 || offset + 4 + length > size) {
+                    break
+                }
+                offset += 4 + length
+                lastGood = offset
             }
-            const length = header.readUInt32LE(0)
-            if (length <= 0 || offset + 4 + length > size) {
-                return false
+            const trimmed = lastGood !== size
+            if (trimmed) {
+                await handle.truncate(lastGood)
+                await handle.sync()
+                entryCache.delete(path)
             }
-            offset += 4 + length
+            return { valid: true, size: lastGood, trimmed }
+        } catch {
+            return { valid: false, size: 0, trimmed: false }
+        } finally {
+            await handle?.close()
         }
-        return offset === size
-    } catch {
-        return false
-    } finally {
-        await handle?.close()
-    }
+    })
 }
 
 /**
  * 按保留条目重写 pack，用于垃圾回收。
  *
+ * 重写前按目标总大小一次性预分配（`truncate`），再按块顺序写出，减少 NTFS 扩展碎片；
+ * `preallocate: false` 可退回边写边扩展的行为，便于对比与参数化验证。
+ *
  * @param source 源 pack 路径
  * @param target 目标 pack 路径
  * @param entries 需要保留的条目
+ * @param options 预分配与单块大小选项
  * @returns 新条目在目标 pack 中的位置
  */
 export async function rewriteThumbPack(
     source: string,
     target: string,
     entries: readonly ThumbEntry[],
+    options: { readonly preallocate?: boolean; readonly chunkBytes?: number } = {},
 ): Promise<ThumbEntry[]> {
+    await invalidateFdPool(source)
+    await invalidateFdPool(target)
+    const chunkBytes = Math.max(64 * 1024, options.chunkBytes ?? 1024 * 1024)
+    const preallocate = options.preallocate !== false
     const sourceHandle: FileHandle = await openFile(source, 'r')
     const targetHandle: FileHandle = await openFile(target, 'w')
-    const chunk = Buffer.allocUnsafe(1024 * 1024)
+    const chunk = Buffer.allocUnsafe(chunkBytes)
     const rewritten: ThumbEntry[] = []
     try {
-        await targetHandle.write(thumbPackMagic)
+        if (preallocate) {
+            let totalBytes = thumbPackMagic.length
+            for (const entry of entries) {
+                totalBytes += entry.length
+            }
+            await targetHandle.truncate(totalBytes)
+        }
+        await writeAllAt(targetHandle, thumbPackMagic, 0)
         const sourceSize = (await stat(source)).size
         let outputOffset = thumbPackMagic.length
         for (const entry of entries) {
@@ -299,6 +368,7 @@ export async function rewriteThumbPack(
             let crc = 0
             let remaining = entry.length
             let position = entry.offset
+            const targetEntryStart = outputOffset
             while (remaining > 0) {
                 const length = Math.min(chunk.length, remaining)
                 const read = await sourceHandle.read(chunk, 0, length, position)
@@ -312,7 +382,7 @@ export async function rewriteThumbPack(
                 } else {
                     crc = zlibCrc32(view, crc)
                 }
-                await targetHandle.write(view)
+                await writeAllAt(targetHandle, view, targetEntryStart + (position - entry.offset))
                 position += read.bytesRead
                 remaining -= read.bytesRead
                 outputOffset += read.bytesRead

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import type { AssetSummary } from '../../contracts'
 import { t } from '../../util/i18n'
 

@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { LogFileContent, LogFileEntry, Settings } from '../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxInput,
-    PxSelect,
-    PxStatePanel,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
 import { clearEngineLogs, exportEngineLogs, listLogFiles, readLogFile } from '../util/engine'
 import { formatBytes } from '../util/format'
 import { describeIpcError } from '../util/ipc-error'

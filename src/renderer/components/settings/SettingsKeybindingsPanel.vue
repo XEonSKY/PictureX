@@ -10,7 +10,10 @@ import {
     keybindingActionIds,
     normalizeKeybindingKey,
 } from '../../contracts'
-import { PxButton, PxDialog, PxSlider, PxSwitch } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxSlider from '../../design-system/components/PxSlider.vue'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
 import { hasMessage, t } from '../../util/i18n'
 import { keybindingLabel, scopeOf } from '../../util/keybindings'
 import SettingsRow from './SettingsRow.vue'

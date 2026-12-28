@@ -27,6 +27,7 @@ import { registerPrivilegedSchemes } from './protocols/schemes'
 import { createAppMenuController } from './app-menu'
 import { createKernelHost, registerKernelIpc } from './bootstrap/host'
 import { runBackgroundSetups } from './app-background'
+import { scheduleAfterFirstFrame } from './background-schedule'
 import { createDeveloperRuntime } from './developer-runtime'
 import { performAppShutdown } from './app-shutdown'
 import { readStartupSettings, resolveConfigDir, resolveEngineDataDir } from './app-paths'
@@ -42,6 +43,9 @@ import {
     type WindowShellController,
 } from './window-shell'
 import { runSmoke } from './smoke'
+import { markStartup } from './util/startup-marks'
+
+markStartup('process-start')
 
 registerPrivilegedSchemes()
 
@@ -260,6 +264,7 @@ if (!hasLock) {
     })
 
     void app.whenReady().then(async () => {
+        markStartup('app-ready')
         // 主进程兜底：未捕获异常/未处理拒绝统一记日志，避免静默崩溃与难排查的悬挂 Promise（SEC-10）。
         process.on('uncaughtException', (error: unknown) => {
             mainLogger.error('Uncaught exception in main process', error)
@@ -303,12 +308,14 @@ if (!hasLock) {
         registerDialogIpc(ipcContext)
         registerPixivIpc(ipcContext)
         registerKernelIpc(engineLifecycle, isTrustedSender)
-        // 内核先完成最小引导再建窗：窗口出现时首个数据请求即可直接返回，无需连接中状态。
-        await engineLifecycle.start().catch((error: unknown) => {
+        // 先启动引擎并立即可建窗：渲染层数据请求在宿主 invoke 内等待引擎 ready，
+        // 不再让窗口创建串行等待引擎初始化、日志/凭据/数据库打开。
+        const engineStart = engineLifecycle.start().catch((error: unknown) => {
             mainLogger.error('Kernel start failed', error)
         })
         // 主窗口。
         shell.createWindow()
+        markStartup('window-created')
 
         // app 已就绪：标记并一次性消费 ready 前积压的 open-file，避免在 ready 前建窗抛错（SEC-11）。
         appIsReady = true
@@ -319,19 +326,30 @@ if (!hasLock) {
             }
         }
 
-        // 窗口已创建：剩余组件后台装载，单个失败只记日志。
-        void runBackgroundSetups({
-            shell,
-            menu: menuController,
-            viewer: viewerController,
-            checkpointEngine: () => engineLifecycle.checkpoint(),
-            network: startupSettings.network,
-            launchAtLogin: startupSettings.window.launchAtLogin,
-            setViewerCleanup: (cleanup) => {
-                viewerCleanup = cleanup
-            },
-            setForcedDeveloperSettings: developerRuntime.setForcedSettings,
-            applyDeveloperSettings: developerRuntime.apply,
+        // 窗口与引擎并行：其余后台组件等引擎落定、主窗口首帧后 idle 再装载，单项失败只记日志。
+        void engineStart.finally(() => {
+            markStartup('engine-ready')
+            if (quitting) {
+                return
+            }
+            scheduleAfterFirstFrame(shell.mainWindow, 350, () => {
+                if (quitting) {
+                    return
+                }
+                void runBackgroundSetups({
+                    shell,
+                    menu: menuController,
+                    viewer: viewerController,
+                    checkpointEngine: () => engineLifecycle.checkpoint(),
+                    network: startupSettings.network,
+                    launchAtLogin: startupSettings.window.launchAtLogin,
+                    setViewerCleanup: (cleanup) => {
+                        viewerCleanup = cleanup
+                    },
+                    setForcedDeveloperSettings: developerRuntime.setForcedSettings,
+                    applyDeveloperSettings: developerRuntime.apply,
+                })
+            })
         })
 
         app.on('activate', () => {

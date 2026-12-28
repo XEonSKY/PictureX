@@ -7,6 +7,8 @@ import { createAlbumPackage } from '../../../../src/main/data/album/manifest.ts'
 import { insertAlbumRecord } from '../../../../src/main/data/album/registry.ts'
 import { closeAllAlbumStores, openAlbumStore } from '../../../../src/main/data/album/album-store.ts'
 import { closeAllThumbsDatabases } from '../../../../src/main/data/database/thumbs.ts'
+import { putThumb } from '../../../../src/main/data/media/thumbs/cache.ts'
+import { compactThumbPacks } from '../../../../src/main/data/media/thumbs/gc.ts'
 import {
     clearIgnoredLinkedKeys,
     linkFolder,
@@ -63,10 +65,30 @@ it('删除、恢复、彻底清理保持媒体文件与索引一致', async () =
     expect(existsSync(source)).toBe(true)
 
     await deleteAssets({ database, albumId, seqs: [1] })
+    const cacheRoot = join(work, 'data', 'cache')
+    await putThumb({
+        cacheRoot,
+        albumId,
+        assetSeq: 1,
+        size: 256,
+        data: Buffer.from('thumb-bytes'),
+        fingerprint: 'f',
+    })
     const purged = await purgeAlbumTrash({ database, albumId, dataDir: join(work, 'data') })
     expect(purged.removed).toBe(1)
+    expect(purged.reclaimedBytes).toBe(0)
     expect(store.getFile(1, true)).toBeUndefined()
     expect(existsSync(source)).toBe(false)
+    const thumbRows = (
+        (await import('../../../../src/main/data/database/thumbs.ts'))
+            .openThumbsCacheDatabase(cacheRoot)
+            .prepare('SELECT COUNT(*) AS count FROM thumbs WHERE album_id = ? AND asset_seq = 1')
+            .get(albumId) as { count: number }
+    ).count
+    expect(thumbRows).toBe(0)
+    const compacted = await compactThumbPacks(join(work, 'data'))
+    expect(compacted.bytes).toBeGreaterThan(0)
+    expect(compacted.removed).toBe(1)
 })
 
 it('关联相册删除后写入忽略表，自动扫描不会立即复活，显式重扫可恢复', async () => {

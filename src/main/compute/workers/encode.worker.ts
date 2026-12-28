@@ -42,14 +42,14 @@ port.onMessage((message) => {
                     task.payload.imageKind ?? 'thumb',
                     Buffer.from(task.payload.input ?? new Uint8Array()),
                 )
-                port.postMessage({
-                    ok: true,
-                    result: {
-                        data: new Uint8Array(encoded.data),
-                        width: encoded.width,
-                        height: encoded.height,
+                const data = new Uint8Array(encoded.data)
+                port.postMessage(
+                    {
+                        ok: true,
+                        result: { data, width: encoded.width, height: encoded.height },
                     },
-                })
+                    [data.buffer],
+                )
                 return
             }
             const source =
@@ -61,7 +61,8 @@ port.onMessage((message) => {
                 (task.payload.size ?? 256) as Parameters<typeof renderThumbnail>[1],
                 task.payload.quality ?? 75,
             )
-            port.postMessage({ ok: true, result: { data: new Uint8Array(data) } })
+            const bytes = new Uint8Array(data)
+            port.postMessage({ ok: true, result: { data: bytes } }, [bytes.buffer])
         } catch (error) {
             port.postMessage({
                 ok: false,

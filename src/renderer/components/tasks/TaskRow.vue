@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { TaskSummary } from '../../contracts'
-import { PxCheckbox, PxIcon, PxIconButton } from '../../design-system'
+import PxCheckbox from '../../design-system/components/PxCheckbox.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
 import { t } from '../../util/i18n'
 import {
     taskDetailsText,

@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue'
-import {
-    PxButton,
-    PxDropdown,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxSegmented,
-    PxStatePanel,
-    PxTag,
-    type PxMenuItem,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDropdown from '../design-system/components/PxDropdown.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxSegmented from '../design-system/components/PxSegmented.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
+import PxTag from '../design-system/components/PxTag.vue'
+import type { PxMenuItem } from '../design-system/components/types.ts'
 import AlbumGrid from '../components/AlbumGrid.vue'
 import AssetTagEditor from '../components/AssetTagEditor.vue'
 import AssetToolbar from '../components/AssetToolbar.vue'

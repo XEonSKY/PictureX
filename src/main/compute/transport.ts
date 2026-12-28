@@ -31,7 +31,7 @@ export interface WorkerTransport {
      * @param message 结果消息
      * @returns 无
      */
-    postMessage(message: unknown): void
+    postMessage(message: unknown, transferList?: readonly ArrayBuffer[]): void
 }
 
 /**
@@ -50,8 +50,12 @@ export function createWorkerTransport(): WorkerTransport {
             onMessage: (handler) => {
                 port.on('message', handler)
             },
-            postMessage: (message) => {
-                port.postMessage(message)
+            postMessage: (message, transferList) => {
+                if (transferList && transferList.length > 0) {
+                    port.postMessage(message, [...transferList])
+                } else {
+                    port.postMessage(message)
+                }
             },
         }
     }
@@ -64,7 +68,7 @@ export function createWorkerTransport(): WorkerTransport {
                     handler(event.data)
                 })
             },
-            postMessage: (message) => {
+            postMessage: (message, _transferList) => {
                 utilityPort.postMessage(message)
             },
         }
@@ -74,7 +78,7 @@ export function createWorkerTransport(): WorkerTransport {
             onMessage: (handler) => {
                 process.on('message', handler)
             },
-            postMessage: (message) => {
+            postMessage: (message, _transferList) => {
                 process.send?.(message)
             },
         }

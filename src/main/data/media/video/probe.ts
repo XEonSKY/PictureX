@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { delimiter, join } from 'node:path'
 
@@ -102,6 +103,8 @@ export function parseFfprobeOutput(stdout: string): VideoProbe {
     }
 }
 
+let cachedFfprobePath: string | null = null
+
 /**
  * 解析 ffprobe 可执行文件路径。
  *
@@ -111,13 +114,18 @@ export function parseFfprobeOutput(stdout: string): VideoProbe {
  * @returns ffprobe 绝对路径
  * @throws {Error} 全部候选都不可用时抛出
  */
-function resolveFfprobePath(): string {
+export function resolveFfprobePath(): string {
+    if (cachedFfprobePath !== null) {
+        return cachedFfprobePath
+    }
     const custom = process.env['PX_FFPROBE_PATH']
     if (custom && existsSync(custom)) {
+        cachedFfprobePath = custom
         return custom
     }
     const staticPath = ffprobeStatic.path
     if (staticPath && existsSync(staticPath)) {
+        cachedFfprobePath = staticPath
         return staticPath
     }
     const name = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'
@@ -127,10 +135,91 @@ function resolveFfprobePath(): string {
         }
         const candidate = join(dir, name)
         if (existsSync(candidate)) {
+            cachedFfprobePath = candidate
             return candidate
         }
     }
     throw new Error('未找到 ffprobe，无法解析视频')
+}
+
+/** 探测结果缓存（含失败负缓存）：键为路径+大小+mtime，坏文件不会每次请求都重新 spawn。 */
+const probeCache = new Map<
+    string,
+    { readonly probe?: VideoProbe; readonly error?: Error; readonly expiresAt: number }
+>()
+const probeCacheSuccessTtlMs = 5 * 60_000
+const probeCacheFailureTtlMs = 30_000
+const probeCacheLimit = 256
+
+async function probeCacheKey(path: string): Promise<string> {
+    try {
+        const info = await stat(path)
+        return `${path}:${String(info.size)}:${String(info.mtimeMs)}`
+    } catch {
+        return path
+    }
+}
+
+/** ffprobe 同时运行的进程上限：并发探测多个视频时避免一次拉起大量子进程。 */
+const maxConcurrentProbes = 2
+/** 正在运行的 ffprobe 数量。 */
+let activeProbes = 0
+/** 等待空位的调用方；槽位释放时按先后顺序直接移交。 */
+const probeWaiters: Array<() => void> = []
+
+/**
+ * 创建一次性释放句柄，重复调用不会多释放并发位。
+ *
+ * @returns 释放函数
+ */
+function createProbeSlotRelease(): () => void {
+    let released = false
+    return () => {
+        if (released) {
+            return
+        }
+        released = true
+        releaseProbeSlot()
+    }
+}
+
+/**
+ * 归还一个 ffprobe 并发位并直接移交给下一个等待者。
+ *
+ * @returns 无
+ */
+function releaseProbeSlot(): void {
+    const next = probeWaiters.shift()
+    if (next) {
+        // 槽位直接移交，activeProbes 保持不变。
+        next()
+        return
+    }
+    activeProbes = Math.max(0, activeProbes - 1)
+}
+
+/**
+ * 尝试立即占用一个 ffprobe 并发位。
+ *
+ * @returns 释放函数；无空位时为 null
+ */
+function tryAcquireProbeSlot(): (() => void) | null {
+    if (activeProbes >= maxConcurrentProbes) {
+        return null
+    }
+    activeProbes += 1
+    return createProbeSlotRelease()
+}
+
+/**
+ * 等待一个 ffprobe 并发位。
+ *
+ * @returns 释放函数
+ */
+function waitForProbeSlot(): Promise<() => void> {
+    return new Promise((resolve) => {
+        probeWaiters.push(() => resolve(createProbeSlotRelease()))
+    })
 }
 
 /** ffprobe 探测参数：JSON 输出 + 只取流与格式节（ffprobe 不识别 ffmpeg 的 -nostdin）。 */
@@ -152,20 +241,68 @@ export async function probeVideoFile(
     ffprobePath?: string,
     options: ProbeVideoOptions = {},
 ): Promise<VideoProbe> {
+    const useCache = options.spawnImpl === undefined
+    const cacheKey = useCache ? await probeCacheKey(path) : ''
+    if (useCache) {
+        const cached = probeCache.get(cacheKey)
+        if (cached && cached.expiresAt > Date.now()) {
+            if (cached.error) {
+                throw cached.error
+            }
+            return cached.probe as VideoProbe
+        }
+        if (cached) {
+            probeCache.delete(cacheKey)
+        }
+    }
     const binary = ffprobePath ?? resolveFfprobePath()
     const spawnImpl = options.spawnImpl ?? spawn
     const outputLimitBytes = options.maxOutputBytes ?? maxProbeOutputBytes
+    // 全局限并发（1–2 路）：视频导入/滚动预览同时探测时排队，避免子进程风暴拖慢主进程。
+    const immediateRelease = tryAcquireProbeSlot()
+    const releaseSlot = immediateRelease ?? (await waitForProbeSlot())
     return new Promise<VideoProbe>((resolve, reject) => {
-        const child = spawnImpl(binary, ffprobeArgs(path), {
-            windowsHide: true,
-            stdio: ['ignore', 'pipe', 'pipe'],
-        })
+        const remember = (probe?: VideoProbe, error?: Error): void => {
+            if (!useCache) {
+                return
+            }
+            probeCache.delete(cacheKey)
+            probeCache.set(cacheKey, {
+                ...(probe ? { probe } : {}),
+                ...(error ? { error } : {}),
+                expiresAt: Date.now() + (error ? probeCacheFailureTtlMs : probeCacheSuccessTtlMs),
+            })
+            while (probeCache.size > probeCacheLimit) {
+                const oldest = probeCache.keys().next().value
+                if (oldest === undefined) {
+                    break
+                }
+                probeCache.delete(oldest)
+            }
+        }
+        let settled = false
         let stdout = ''
         let stdoutBytes = 0
-        let settled = false
+
+        let child: ReturnType<typeof spawn>
+        try {
+            child = spawnImpl(binary, ffprobeArgs(path), {
+                windowsHide: true,
+                stdio: ['ignore', 'pipe', 'pipe'],
+            })
+        } catch (error) {
+            releaseSlot()
+            reject(error instanceof Error ? error : new Error(String(error)))
+            return
+        }
+
+        const timer = setTimeout(() => {
+            child.kill('SIGKILL')
+            finish(new Error('视频探测超时'))
+        }, probeTimeoutMs)
 
         /**
-         * 结束探测并清理定时器。
+         * 结束探测、清理定时器并释放并发位。
          *
          * @param error 失败原因
          * @returns 无
@@ -176,21 +313,22 @@ export async function probeVideoFile(
             }
             settled = true
             clearTimeout(timer)
+            releaseSlot()
             if (error) {
+                remember(undefined, error)
                 reject(error)
                 return
             }
             try {
-                resolve(parseFfprobeOutput(stdout))
+                const parsed = parseFfprobeOutput(stdout)
+                remember(parsed)
+                resolve(parsed)
             } catch (caught) {
-                reject(caught instanceof Error ? caught : new Error(String(caught)))
+                const failure = caught instanceof Error ? caught : new Error(String(caught))
+                remember(undefined, failure)
+                reject(failure)
             }
         }
-
-        const timer = setTimeout(() => {
-            child.kill('SIGKILL')
-            finish(new Error('视频探测超时'))
-        }, probeTimeoutMs)
 
         child.stdout?.on('data', (chunk: Buffer) => {
             if (settled) {

@@ -56,17 +56,3 @@ export function nextAssetTotal(
 export function toggleTagId(tagIds: string[], tagId: string): string[] {
     return tagIds.includes(tagId) ? tagIds.filter((id) => id !== tagId) : [...tagIds, tagId]
 }
-
-/**
- * 把网格上报的资产 ID 换算成当前列表内的序号。
- *
- * 网格以资产 ID 作为选择键；收藏页与回收站的条目来源不同，必须按当前页签取候选列表。
- *
- * @param candidates 当前页签列表
- * @param ids 选中的资产 ID
- * @returns 命中资产的序号列表
- */
-export function selectionSeqs(candidates: AssetSummary[], ids: string[]): number[] {
-    const wanted = new Set(ids)
-    return candidates.filter((item) => wanted.has(item.id)).map((item) => item.seq)
-}

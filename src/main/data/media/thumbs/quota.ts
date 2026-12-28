@@ -1,8 +1,10 @@
 import { stat, statfs } from 'node:fs/promises'
 import { thumbCacheSizes } from '../../database/cache-schema'
 import { openThumbsCacheDatabase } from '../../database/thumbs'
-import { compactThumbPack } from './gc'
 import { listThumbPackParts, thumbPackPath, type ThumbSize } from './paths'
+import { recentThumbAccessKeys } from './access-lru'
+import { invalidateThumbIndex } from './thumb-index'
+import { invalidateThumbBytes } from './byte-lru'
 
 /** 高水位：超过上限的 90% 触发清理。 */
 const highWatermarkRatio = 0.9
@@ -58,37 +60,62 @@ export async function thumbnailCacheUsageBytes(cacheRoot: string): Promise<numbe
 async function evictEntries(
     cacheRoot: string,
     targetFreeBytes: number,
-): Promise<{ entries: number; sizes: Set<ThumbSize> }> {
+): Promise<{ entries: number; sizes: Set<ThumbSize>; freedBytes: number }> {
     const db = openThumbsCacheDatabase(cacheRoot)
     const sizes = new Set<ThumbSize>()
     let entries = 0
     let freed = 0
     const order: readonly ThumbSize[] = [4096, 2048, 1024, 256, 64]
+    const protectedKeys = recentThumbAccessKeys()
     for (const size of order) {
         if (freed >= targetFreeBytes) {
             break
         }
         const rows = db
             .prepare(
-                `SELECT rowid, length FROM thumbs
+                `SELECT rowid, album_id, asset_seq, length FROM thumbs
                  WHERE size = ? AND state = 'ready' ORDER BY last_access ASC, updated_at ASC`,
             )
-            .all(size) as { rowid: number; length: number | null }[]
+            .all(size) as {
+            rowid: number
+            album_id: number
+            asset_seq: number
+            length: number | null
+        }[]
         if (rows.length === 0) {
             continue
         }
         const deleteStmt = db.prepare('DELETE FROM thumbs WHERE rowid = ?')
+        const chosen: (typeof rows)[number][] = []
         for (const row of rows) {
             if (freed >= targetFreeBytes) {
                 break
             }
-            deleteStmt.run(row.rowid)
-            entries += 1
+            if (
+                protectedKeys.has(
+                    `${String(row.album_id)}:${String(row.asset_seq)}:${String(size)}`,
+                )
+            ) {
+                continue
+            }
+            chosen.push(row)
             freed += Number(row.length ?? 0)
+        }
+        if (chosen.length > 0) {
+            db.transaction(() => {
+                for (const row of chosen) {
+                    deleteStmt.run(row.rowid)
+                }
+            })
+            entries += chosen.length
             sizes.add(size)
         }
     }
-    return { entries, sizes }
+    if (entries > 0) {
+        invalidateThumbIndex(cacheRoot)
+        invalidateThumbBytes(cacheRoot)
+    }
+    return { entries, sizes, freedBytes: freed }
 }
 
 /**
@@ -116,18 +143,12 @@ export async function ensureThumbnailCapacity(
             return true
         }
         let usage = await thumbnailCacheUsageBytes(cacheRoot)
-        // 超过高水位时按 LRU 逐行删除并压缩 pack，给新条目腾出空间；只做一次完整统计。
+        // 超过高水位时按 LRU 逐行单事务删除索引；死字节留给后台 GC 重写 pack，
+        // 不在缩略图生成热路径同步压缩整包。
         if (usage > limitBytes * highWatermarkRatio) {
             const targetUsage = limitBytes * lowWatermarkRatio
-            const { sizes } = await evictEntries(cacheRoot, Math.max(0, usage - targetUsage))
-            for (const size of sizes) {
-                try {
-                    await compactThumbPack(cacheRoot, size)
-                } catch {
-                    // 压缩失败不影响已删除的索引；下次 GC 再回收死字节。
-                }
-            }
-            usage = await thumbnailCacheUsageBytes(cacheRoot)
+            const { freedBytes } = await evictEntries(cacheRoot, Math.max(0, usage - targetUsage))
+            usage = Math.max(0, usage - freedBytes)
         }
         lastCapacityCheck = { root: cacheRoot, at: Date.now(), usage }
         if (usage + estimatedBytes > limitBytes) {

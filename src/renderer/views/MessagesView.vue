@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { SystemMessage } from '../contracts'
-import {
-    PxButton,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxPageHeader,
-    PxStatePanel,
-    PxSwitch,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPageHeader from '../design-system/components/PxPageHeader.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
+import PxSwitch from '../design-system/components/PxSwitch.vue'
 import {
     deleteSystemMessage,
     listSystemMessages,

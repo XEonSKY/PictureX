@@ -176,7 +176,11 @@ export async function getPixivEnhancedDispatcher(): Promise<unknown> {
     }
     const { Agent } = await import('undici')
     enhancedDispatcher = new Agent({
+        // 固定 IP 的连接池：限制连接数并保持 keep-alive 复用，避免每个请求重做 TCP/TLS 握手。
         connect: createPixivConnectOptions(),
+        connections: 8,
+        keepAliveTimeout: 30_000,
+        keepAliveMaxTimeout: 60_000,
     })
     return enhancedDispatcher
 }

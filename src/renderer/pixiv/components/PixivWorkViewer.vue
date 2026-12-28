@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PixivIllustDetail, PixivOnlineWork, PixivWorkDetail } from '../../contracts'
 import type { PixivViewerQueueItem } from '../lib/pixiv-viewer'
 import { describeIpcError } from '../../util/ipc-error'
-import { PxButton, PxIcon } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import UgoiraPlayer from './UgoiraPlayer.vue'
 import PixivThumbRing from './PixivThumbRing.vue'
 import ViewerChrome from '../../components/viewer/ViewerChrome.vue'
@@ -336,7 +337,10 @@ const isUgoira = computed<boolean>(
 )
 /** 当前是否只拿到缩略图：界面标注「当前仅缩略图」。 */
 const thumbOnly = computed<boolean>(
-    () => (quality.value === 'thumb' || quality.value === 'local-thumb') && pageUrl.value !== null,
+    () =>
+        !pageLoading.value &&
+        (quality.value === 'thumb' || quality.value === 'local-thumb') &&
+        pageUrl.value !== null,
 )
 /** 当前是否只拿到 1200px 大图：标注「当前为大图」，不当作「仅缩略图」。 */
 const largeOnly = computed<boolean>(() => quality.value === 'large' && pageUrl.value !== null)

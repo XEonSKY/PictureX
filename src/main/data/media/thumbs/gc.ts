@@ -9,6 +9,10 @@ import {
 } from './integrity'
 import { listThumbEntries, rewriteThumbPack, withThumbPackLock, type ThumbEntry } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
+import { invalidateFdPool } from '../../io/fd-pool'
+import { runWithIoBudget } from '../../io/scheduler'
+import { invalidateThumbIndex } from './thumb-index'
+import { invalidateLocalFileInspectionCache } from '../local-file'
 
 /** 缩略图 pack 的物理版本信息。 */
 export interface ThumbPackRevision {
@@ -84,7 +88,7 @@ export async function compactThumbPack(cacheRoot: string, size: ThumbSize): Prom
                        AND length IS NOT NULL AND crc32 IS NOT NULL ORDER BY offset ASC`,
             )
             .all(size) as unknown as IndexRow[]
-        if (rows.length === 0 || rows.length >= physical.length) {
+        if (rows.length >= physical.length) {
             return { bytes: 0, removed: 0 }
         }
         const live = new Map<string, IndexRow>()
@@ -114,7 +118,9 @@ export async function compactThumbPack(cacheRoot: string, size: ThumbSize): Prom
             await rm(temporary, { force: true }).catch(() => undefined)
             throw error
         }
+        await invalidateFdPool(path)
         await rename(temporary, path)
+        invalidateLocalFileInspectionCache(path)
         const update = db.prepare(
             'UPDATE thumbs SET offset = ?, length = ?, crc32 = ?, state = ? WHERE rowid = ?',
         )
@@ -134,6 +140,7 @@ export async function compactThumbPack(cacheRoot: string, size: ThumbSize): Prom
             }
         })
         invalidateThumbPackHealth(cacheRoot, size)
+        invalidateThumbIndex(cacheRoot, undefined, size)
         return { bytes: deadBytes, removed: physical.length - keep.length }
     })
 }
@@ -149,15 +156,9 @@ export async function compactThumbPacks(dataDir: string): Promise<CompactResult>
     const cacheRoot = join(dataDir, 'cache')
     let bytes = 0
     let removed = 0
-    const db = openThumbsCacheDatabase(cacheRoot)
     for (const size of thumbCacheSizes) {
-        const countRow = db
-            .prepare('SELECT COUNT(*) AS count FROM thumbs WHERE size = ?')
-            .get(size) as { count: number } | undefined
-        if (Number(countRow?.count ?? 0) === 0) {
-            continue
-        }
-        const result = await compactThumbPack(cacheRoot, size)
+        // 后台压缩走统一调度器的维护预算：不与应用交互/批处理争抢同一时窗的 I/O 启动额度。
+        const result = await runWithIoBudget('maintenance', () => compactThumbPack(cacheRoot, size))
         invalidateThumbPackHealth(cacheRoot, size)
         bytes += result.bytes
         removed += result.removed

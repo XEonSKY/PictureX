@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { openSqliteDatabase, type SqliteDatabase } from '../../data/database/sqlite'
-import { pixivCacheSchemaSql } from '../../data/database/cache-schema'
+import { PIXIV_CACHE_SCHEMA_VERSION, pixivCacheSchemaSql } from '../../data/database/cache-schema'
 import { nowSeconds } from '../../data/util/time'
 
 /**
@@ -37,7 +37,11 @@ export function openPixivCacheConnection(engineDataDir: string): SqliteDatabase 
     if (cached) {
         return cached
     }
-    const database = openSqliteDatabase(path, { schema: pixivCacheSchemaSql })
+    const database = openSqliteDatabase(path, {
+        schema: pixivCacheSchemaSql,
+        schemaVersion: PIXIV_CACHE_SCHEMA_VERSION,
+        journalMode: 'wal',
+    })
     connections.set(path, database)
     return database
 }

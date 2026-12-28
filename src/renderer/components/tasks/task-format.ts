@@ -1,9 +1,5 @@
-import {
-    textValue,
-    type TaskStatus,
-    type TaskSummary,
-    type TaskTerminalStatus,
-} from '../../contracts'
+import type { TaskStatus, TaskSummary, TaskTerminalStatus } from '../../contracts'
+import { textValue } from '../../contracts/text-value'
 import { t } from '../../util/i18n'
 
 /** 任务中心的分组键：进行中、已完成、失败或取消。 */

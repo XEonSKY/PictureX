@@ -51,6 +51,23 @@ export interface AssetCollectionLayoutOptions {
     readonly onLoadMore: () => void
     /** 滚动落位到指定原始下标。 */
     readonly onSeek: (index: number) => void
+    /** 低资源模式：收窄预取提前量，减少后台请求。 */
+    readonly lowResourceMode?: () => boolean
+}
+
+/** 常规模式提前加载下一页的视口余量（屏）。 */
+const DEFAULT_PREFETCH_SCREENS = 2.5
+/** 低资源模式提前加载的视口余量（屏）。 */
+const LOW_RESOURCE_PREFETCH_SCREENS = 1.25
+
+/**
+ * 提前加载下一页的余量（按视口高度计）。
+ *
+ * @param lowResourceMode 是否低资源模式
+ * @returns 视口高度的倍数
+ */
+export function prefetchMarginScreens(lowResourceMode: boolean): number {
+    return lowResourceMode ? LOW_RESOURCE_PREFETCH_SCREENS : DEFAULT_PREFETCH_SCREENS
 }
 
 /** 创建资产集合布局组合式。 */
@@ -126,22 +143,80 @@ export function useAssetCollectionLayout(options: AssetCollectionLayoutOptions) 
     const masonryBase = computed(() =>
         buildMasonryGeometry(items(), masonryMetrics.value, gutter.value),
     )
-    /** 瀑布流窗口前已跳过的高度。 */
-    const masonryTopOffset = computed(() => {
-        const average = masonryBase.value.averageHeight
-        if (average <= 0) {
-            return 0
-        }
-        return Math.round((startIndex.value * average) / Math.max(1, masonryMetrics.value.columns))
-    })
+    /**
+     * 瀑布流窗口顶部在画布上的像素位置。
+     *
+     * 跳转后把到达位置当作新的起点重新累计高度，而不是每次都按
+     * 「距列表顶部的平均高度」估算：估算误差会让窗口与滚动位置对不上，
+     * 触发持续 seek、加载中不消失和滚动条漂移。
+     */
+    const masonryWindowTop = ref(0)
+    /** 上一次瀑布流窗口起点与布局状态，用于识别换页、追加与布局切换。 */
+    let previousMasonryStart = startIndex.value
+    let wasMasonry = layout() === 'masonry'
     /** 含窗口偏移的瀑布流几何；由 base 几何平移而来，避免每帧整轮重算。 */
     const masonryGeometry = computed(() =>
-        shiftMasonryGeometry(masonryBase.value, masonryTopOffset.value),
+        shiftMasonryGeometry(masonryBase.value, masonryWindowTop.value),
     )
+    /**
+     * 以当前滚动位置为窗口起点的落位计算。
+     *
+     * 当窗口之后剩余高度不足一屏时，把窗口底部对齐视口底部，避免 contentHeight
+     * 小于 scrollTop + 视口高度而被浏览器钳制滚动位置。
+     *
+     * @param top 到达位置的滚动偏移
+     * @param start 新窗口起始下标
+     * @returns 窗口顶部在画布上的像素位置
+     */
+    const anchorMasonryWindowTop = (top: number, start: number): number => {
+        const base = masonryBase.value
+        const remaining = Math.max(0, totalCount.value - (start + items().length))
+        const estimated =
+            base.loadedHeight +
+            (remaining * base.averageHeight) / Math.max(1, masonryMetrics.value.columns)
+        return estimated < viewportHeight.value
+            ? Math.max(0, top + viewportHeight.value - estimated)
+            : Math.max(0, top - gutter.value)
+    }
+    watch([startIndex, () => items().length, layout], ([nextStart]) => {
+        if (layout() !== 'masonry') {
+            wasMasonry = false
+            previousMasonryStart = nextStart
+            return
+        }
+        const top = Math.max(0, scroller.value?.scrollTop ?? scrollTop.value)
+        if (!wasMasonry) {
+            wasMasonry = true
+            previousMasonryStart = nextStart
+            masonryWindowTop.value = anchorMasonryWindowTop(top, nextStart)
+            return
+        }
+        if (nextStart === previousMasonryStart) {
+            return
+        }
+        const previousStart = previousMasonryStart
+        previousMasonryStart = nextStart
+        if (nextStart === 0) {
+            masonryWindowTop.value = 0
+            return
+        }
+        if (nextStart < previousStart) {
+            const nearWindow =
+                Math.abs(top - masonryWindowTop.value) <= Math.max(1, viewportHeight.value) * 2
+            masonryWindowTop.value = nearWindow
+                ? Math.max(
+                      0,
+                      masonryWindowTop.value - masonryBase.value.loadedHeight + gutter.value,
+                  )
+                : anchorMasonryWindowTop(top, nextStart)
+            return
+        }
+        masonryWindowTop.value = anchorMasonryWindowTop(top, nextStart)
+    })
     /** 窗口顶部在画布上的像素位置。 */
     const windowTop = computed(() => {
         if (layout() === 'masonry') {
-            return masonryTopOffset.value
+            return masonryWindowTop.value
         }
         if (layout() === 'grid') {
             return (
@@ -370,7 +445,10 @@ export function useAssetCollectionLayout(options: AssetCollectionLayoutOptions) 
             return
         }
         const remaining = windowBottom.value - (scrollTop.value + viewportHeight.value)
-        if (remaining > viewportHeight.value * 2.5) {
+        if (
+            remaining >
+            viewportHeight.value * prefetchMarginScreens(options.lowResourceMode?.() === true)
+        ) {
             return
         }
         lastPrefetchAt = Date.now()

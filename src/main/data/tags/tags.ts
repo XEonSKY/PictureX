@@ -3,6 +3,7 @@ import {
     getAlbumStoreRevision,
     getAlbumTagRevision,
     openAlbumStore,
+    type AlbumStore,
     type AlbumTagRow,
 } from '../album/album-store'
 import { getAlbumRegistryRevision, listAlbumRecords } from '../album/registry'
@@ -10,12 +11,26 @@ import { fromUnixSeconds, nowSeconds } from '../util/time'
 import { normalizeDisplayKeys, parseDisplayNames } from './display-key'
 
 /**
+ * 标签统计缓存选项。
+ */
+export interface TagStatsOptions {
+    /**
+     * 主线程写代次令牌。
+     *
+     * 查询 worker 运行在独立线程，观察不到主线程的写入代次；主线程把当前代次令牌
+     * 随查询载荷传入后，worker 侧缓存即可随主线程写入精确失效。省略时仅按本线程
+     * 代次与短 TTL 校验。
+     */
+    readonly revision?: string
+}
+
+/**
  * 一次聚合相册内各标签的活动资产数，避免逐标签查询的 N+1 扫描。
  *
  * @param store 相册库
  * @returns 标签 ID → 活动资产数
  */
-function countActiveAssetsByTag(store: ReturnType<typeof openAlbumStore>): Map<number, number> {
+function countActiveAssetsByTag(store: AlbumStore): Map<number, number> {
     const rows = store
         .prepare(
             `SELECT ft.tag_id AS tag_id, COUNT(*) AS total
@@ -26,6 +41,60 @@ function countActiveAssetsByTag(store: ReturnType<typeof openAlbumStore>): Map<n
         )
         .all(store.albumId) as { tag_id: number; total: number }[]
     return new Map(rows.map((row) => [Number(row.tag_id), Number(row.total)]))
+}
+
+/** 相册活动标签计数缓存条目。 */
+interface AlbumTagCountsCacheEntry {
+    /** 写入代次签名：相册库代次 + 标签代次 + 主线程令牌 */
+    readonly signature: string
+    /** 计算时间（毫秒） */
+    readonly at: number
+    /** 标签 ID → 活动资产数 */
+    readonly counts: ReadonlyMap<number, number>
+}
+
+/** 每册活动标签计数缓存：文件增删、标签绑定变化都由代次驱动失效。 */
+const albumTagCountsCaches = new WeakMap<AppDatabase, Map<number, AlbumTagCountsCacheEntry>>()
+
+/** 无主线程令牌时的兜底新鲜期（毫秒）：只用于跨线程且未携带令牌的查询。 */
+const albumTagCountsCacheTtlMs = 1_000
+
+/**
+ * 读取相册内各标签的活动资产计数。
+ *
+ * 计数按相册库写入代次与标签写入代次缓存：文件增删、收藏/回收站变化、标签绑定与删除
+ * 都会推进代次并立即使缓存失效；同一代次下标签分页、全局标签与单标签查询共用结果，
+ * 不再每次执行整册 GROUP BY 或逐标签 COUNT。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param options 缓存选项（主线程令牌）
+ * @returns 标签 ID → 活动资产数
+ */
+export function readAlbumTagCounts(
+    database: AppDatabase,
+    albumId: number,
+    options?: TagStatsOptions,
+): ReadonlyMap<number, number> {
+    const revision = options?.revision
+    const signature = `${String(getAlbumStoreRevision(albumId))}:${String(getAlbumTagRevision(albumId))}:${revision ?? ''}`
+    const now = Date.now()
+    let cache = albumTagCountsCaches.get(database)
+    if (cache === undefined) {
+        cache = new Map()
+        albumTagCountsCaches.set(database, cache)
+    }
+    const cached = cache.get(albumId)
+    if (
+        cached !== undefined &&
+        cached.signature === signature &&
+        (revision !== undefined || now - cached.at < albumTagCountsCacheTtlMs)
+    ) {
+        return cached.counts
+    }
+    const counts = countActiveAssetsByTag(openAlbumStore(database, albumId))
+    cache.set(albumId, { signature, at: now, counts })
+    return counts
 }
 
 /** 标签来源（相册标签统一视为本地标签）。 */
@@ -123,7 +192,7 @@ export function parseTagId(
 }
 
 /**
- * 统计单个标签在本相册的活动资产数。
+ * 统计单个标签在本相册的活动资产数（共用相册标签计数缓存）。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
@@ -131,7 +200,7 @@ export function parseTagId(
  * @returns 活动资产数
  */
 function tagAssetCount(database: AppDatabase, albumId: number, tagId: number): number {
-    return openAlbumStore(database, albumId).listTagFileIds(tagId).length
+    return readAlbumTagCounts(database, albumId).get(tagId) ?? 0
 }
 
 /**
@@ -270,11 +339,16 @@ export function setTagDisplayName(
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
+ * @param options 缓存选项（主线程令牌）
  * @returns 标签行
  */
-export function listTags(database: AppDatabase, albumId: number): TagRow[] {
+export function listTags(
+    database: AppDatabase,
+    albumId: number,
+    options?: TagStatsOptions,
+): TagRow[] {
     const store = openAlbumStore(database, albumId)
-    const counts = countActiveAssetsByTag(store)
+    const counts = readAlbumTagCounts(database, albumId, options)
     return store
         .listTags()
         .map((tag) => toTagRow(database, tag, counts.get(tag.tag_id) ?? 0))
@@ -289,9 +363,14 @@ export function listTags(database: AppDatabase, albumId: number): TagRow[] {
  *
  * @param database 应用数据库
  * @param id 标签组合标识
+ * @param options 缓存选项（主线程令牌）
  * @returns 标签行；不存在时返回 null
  */
-export function getGlobalTag(database: AppDatabase, id: string): TagRow | null {
+export function getGlobalTag(
+    database: AppDatabase,
+    id: string,
+    options?: TagStatsOptions,
+): TagRow | null {
     const ref = parseTagId(id)
     if (!ref) {
         return null
@@ -299,7 +378,11 @@ export function getGlobalTag(database: AppDatabase, id: string): TagRow | null {
     try {
         const store = openAlbumStore(database, ref.albumId)
         const row = store.getTag(ref.tagId)
-        return row ? toTagRow(database, row, store.listTagFileIds(ref.tagId).length) : null
+        if (!row) {
+            return null
+        }
+        const counts = readAlbumTagCounts(database, ref.albumId, options)
+        return toTagRow(database, row, counts.get(ref.tagId) ?? 0)
     } catch {
         return null
     }
@@ -309,16 +392,18 @@ export function getGlobalTag(database: AppDatabase, id: string): TagRow | null {
  * 列出全部相册标签并按全局活动资产数排序。
  *
  * @param database 应用数据库
+ * @param options 缓存选项（主线程令牌）
  * @returns 标签行
  */
-export function listGlobalTags(database: AppDatabase): TagRow[] {
+export function listGlobalTags(database: AppDatabase, options?: TagStatsOptions): TagRow[] {
     const now = Date.now()
-    const signature = `${String(getAlbumRegistryRevision())}|${String(getAlbumStoreRevision())}|${String(getAlbumTagRevision())}`
+    const revision = options?.revision
+    const signature = `${String(getAlbumRegistryRevision())}|${String(getAlbumStoreRevision())}|${String(getAlbumTagRevision())}|${revision ?? ''}`
     const cached = globalTagsCaches.get(database)
     if (
         cached !== undefined &&
         cached.signature === signature &&
-        now - cached.at < globalTagsCacheTtlMs
+        (revision !== undefined || now - cached.at < globalTagsCacheTtlMs)
     ) {
         return [...cached.tags]
     }
@@ -326,7 +411,7 @@ export function listGlobalTags(database: AppDatabase): TagRow[] {
     for (const album of listAlbumRecords(database)) {
         try {
             const store = openAlbumStore(database, album.album_id)
-            const counts = countActiveAssetsByTag(store)
+            const counts = readAlbumTagCounts(database, album.album_id, options)
             for (const row of store.listTags()) {
                 tags.push(toTagRow(database, row, counts.get(row.tag_id) ?? 0))
             }
@@ -397,7 +482,7 @@ export function attachTag(
         return 0
     }
     store.attachTag(assetSeq, localTagId, nowSeconds())
-    return store.listTagFileIds(localTagId).length
+    return store.countTagFiles(localTagId)
 }
 
 /**
@@ -421,7 +506,7 @@ export function detachTag(
         return 0
     }
     store.detachTag(assetSeq, ref.tagId)
-    return store.listTagFileIds(ref.tagId).length
+    return store.countTagFiles(ref.tagId)
 }
 
 /**
@@ -483,5 +568,5 @@ export function mergeTags(database: AppDatabase, sourceId: string, targetId: str
             })
         }
     }
-    return targetStore.listTagFileIds(target.tagId).length
+    return targetStore.countTagFiles(target.tagId)
 }

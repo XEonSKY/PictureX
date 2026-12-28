@@ -12,7 +12,7 @@ import {
     setAlbumKindRoute,
     updateAlbumRoute,
     verifyLinkedAlbumRoute,
-} from '../../contracts'
+} from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /** 相册列表排序字段：最近更新、名称、创建时间、资产数。 */

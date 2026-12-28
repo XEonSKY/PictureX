@@ -6,7 +6,10 @@ import {
     openSqliteDatabase,
     type SqliteDatabase,
 } from '../../../../src/main/data/database/sqlite.ts'
-import { pixivDatabaseSchemaSql } from '../../../../src/main/data/database/pixiv-schema.ts'
+import {
+    pixivDatabaseSchemaSql,
+    pixivDatabaseSchemaVersion,
+} from '../../../../src/main/data/database/pixiv-schema.ts'
 import type { PixivIllustDetail } from '../../../../src/main/domain/pixiv/client.ts'
 import { recordVisitedPixivWork, upsertPixivWork } from '../../../../src/main/domain/pixiv/store.ts'
 
@@ -28,6 +31,7 @@ function openPixiv(): SqliteDatabase {
     dirs.push(dir)
     const database = openSqliteDatabase(join(dir, 'pixiv.db'), {
         schema: pixivDatabaseSchemaSql,
+        schemaVersion: pixivDatabaseSchemaVersion,
         foreignKeys: false,
     })
     databases.push(database)

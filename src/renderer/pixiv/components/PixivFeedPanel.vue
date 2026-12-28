@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PixivFeedKind, PixivRankingMode } from '../../contracts'
-import {
-    PxButton,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxInput,
-    PxSegmented,
-    PxSelect,
-    PxToolbar,
-} from '../../design-system'
-import type { PxSegmentedItem } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxSegmented from '../../design-system/components/PxSegmented.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
+import type { PxSegmentedItem } from '../../design-system/components/types.ts'
 import AssetViewSwitch from '../../components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import PixivBulkBar from './PixivBulkBar.vue'

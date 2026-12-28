@@ -1,9 +1,8 @@
-import { ref, type Ref } from 'vue'
+import { computed, ref, type Ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
 import type { AlbumTab } from '../../components/home/types'
 import { t } from '../i18n'
 import { describeIpcError } from '../ipc-error'
-import { selectionSeqs } from './asset-list'
 
 /** 创建首页选择集组合式所需的外部状态。 */
 export interface UseHomeSelectionOptions {
@@ -57,6 +56,16 @@ export function useHomeSelection(options: UseHomeSelectionOptions): UseHomeSelec
     const { tab, assets, favorites, trashAssets } = options
     const selectedIds = ref<string[]>([])
     const selectedSeqs = ref<number[]>([])
+    /** 当前页签候选资产的 id→seq 映射，仅在列表或页签变化时重建。 */
+    const candidateSeqMaps = computed(() => {
+        const candidates =
+            tab.value === 'trash'
+                ? trashAssets.value
+                : tab.value === 'favorites'
+                  ? favorites.value
+                  : assets.value
+        return new Map(candidates.map((item) => [item.id, item.seq]))
+    })
     /** 批量重命名弹窗是否可见。 */
     const batchRenameOpen = ref(false)
     /** 批量打标签弹窗是否可见。 */
@@ -99,13 +108,10 @@ export function useHomeSelection(options: UseHomeSelectionOptions): UseHomeSelec
      */
     function onGridSelection(ids: string[]): void {
         selectedIds.value = ids
-        const candidates =
-            tab.value === 'trash'
-                ? trashAssets.value
-                : tab.value === 'favorites'
-                  ? favorites.value
-                  : assets.value
-        selectedSeqs.value = selectionSeqs(candidates, ids)
+        const seqById = candidateSeqMaps.value
+        selectedSeqs.value = ids
+            .map((id) => seqById.get(id))
+            .filter((seq): seq is number => seq !== undefined)
     }
 
     /**

@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { GlobalTag } from '../contracts'
-import { PxButton, PxIcon, PxIconButton, PxPopover, PxSelect, PxToolbar } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPopover from '../design-system/components/PxPopover.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxToolbar from '../design-system/components/PxToolbar.vue'
 import AssetFilterCard from './AssetFilterCard.vue'
 import type { AssetLayout } from '../util/asset-layout'
 import { useAssetSort } from '../util/asset-sort'

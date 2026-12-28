@@ -13,6 +13,7 @@ import type {
 } from '../../../renderer/contracts'
 import type { AppDatabase } from '../../data/database'
 import { assertOnlineAuthorKey } from './author-key'
+import { fixedInPlaceholders, paddedIdChunks } from './sql-chunk'
 import { cachedPixivOnline, type PixivOnlineCacheOptions } from './online-cache'
 import type {
     PixivClient,
@@ -207,11 +208,17 @@ function readBookmarked(database: AppDatabase, illustIds: readonly string[]): Se
     if (illustIds.length === 0) {
         return new Set()
     }
-    const placeholders = illustIds.map(() => '?').join(', ')
-    const rows = database
-        .prepare(`SELECT id FROM pixiv_illusts WHERE id IN (${placeholders})`)
-        .all(...illustIds) as unknown as { id: string }[]
-    return new Set(rows.map((row) => row.id))
+    // 固定块大小的 IN：同一 SQL 文本可复用预编译语句，也不受单页条数变化影响。
+    const statement = database.prepare(
+        `SELECT id FROM pixiv_illusts WHERE id IN (${fixedInPlaceholders()})`,
+    )
+    const found = new Set<string>()
+    for (const chunk of paddedIdChunks(illustIds)) {
+        for (const row of statement.all(...chunk) as unknown as { id: string }[]) {
+            found.add(row.id)
+        }
+    }
+    return found
 }
 
 /**

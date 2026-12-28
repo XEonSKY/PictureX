@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import {
     mkdir as mkdirAsync,
     readFile,
@@ -137,6 +137,14 @@ function fetchTimeoutMs(partition: PixivImagePartition): number {
     return partition === 'large' ? 60_000 : LIST_IMAGE_FETCH_TIMEOUT_MS
 }
 
+/**
+ * 单张图片下载的调度优先级。
+ *
+ * 交互（列表与查看器当前可见的图）先拿到下载槽；后台补图/标签封面在队列里排在其后，
+ * 避免启动补图抢走用户正在看的封面的并发名额。
+ */
+export type PixivImageFetchPriority = 'interactive' | 'background'
+
 /** 同时进行的图片下载上限：整屏缩略图并发会打满代理并让列表长时间空白。 */
 const MAX_CONCURRENT_FETCHES = 4
 
@@ -144,17 +152,30 @@ const MAX_CONCURRENT_FETCHES = 4
 let activeFetches = 0
 
 /** 等待中的下载请求。 */
-const fetchWaiters: (() => void)[] = []
+interface FetchSlotWaiter {
+    /** 调度优先级 */
+    readonly priority: PixivImageFetchPriority
+    /** 名额转交时兑现并移除取消监听 */
+    readonly grant: () => void
+}
+
+/** 等待中的下载请求队列。 */
+const fetchWaiters: FetchSlotWaiter[] = []
 
 /**
- * 申请一个下载名额，超过上限时排队。
+ * 申请一个下载名额，超过上限时按优先级排队。
  *
- * 名额在释放时直接移交给等待者、不做「先减后加」，避免两个并发者同时看到空位导致超限（PIX-09）。
+ * 名额在释放时直接移交给等待者、不做「先减后加」，避免两个并发者同时看到空位导致超限（PIX-09）；
+ * 队列里有交互请求时先放行交互请求，后台补图只能等交互请求都拿到名额之后再走。
  *
  * @param signal 可选取消信号，排队期间可被打断
+ * @param priority 调度优先级，默认 interactive
  * @returns 释放函数
  */
-async function acquireFetchSlot(signal?: AbortSignal): Promise<() => void> {
+async function acquireFetchSlot(
+    signal?: AbortSignal,
+    priority: PixivImageFetchPriority = 'interactive',
+): Promise<() => void> {
     if (signal?.aborted === true) {
         throw new Error('图片下载已取消')
     }
@@ -163,16 +184,19 @@ async function acquireFetchSlot(signal?: AbortSignal): Promise<() => void> {
         return releaseFetchSlot
     }
     await new Promise<void>((resolve, reject) => {
-        const waiter = (): void => {
-            signal?.removeEventListener('abort', onAbort)
-            resolve()
-        }
         const onAbort = (): void => {
             const index = fetchWaiters.indexOf(waiter)
             if (index >= 0) {
                 fetchWaiters.splice(index, 1)
             }
             reject(new Error('图片下载已取消'))
+        }
+        const waiter: FetchSlotWaiter = {
+            priority,
+            grant: () => {
+                signal?.removeEventListener('abort', onAbort)
+                resolve()
+            },
         }
         signal?.addEventListener('abort', onAbort, { once: true })
         fetchWaiters.push(waiter)
@@ -182,18 +206,115 @@ async function acquireFetchSlot(signal?: AbortSignal): Promise<() => void> {
 }
 
 /**
- * 释放下载名额：有等待者就直接移交名额，否则递减计数。
+ * 释放下载名额：有等待者就直接移交名额，优先移交给交互请求，否则递减计数。
  *
  * @returns 无
  */
 function releaseFetchSlot(): void {
-    const next = fetchWaiters.shift()
+    const interactiveIndex = fetchWaiters.findIndex((item) => item.priority === 'interactive')
+    const next =
+        interactiveIndex >= 0 ? fetchWaiters.splice(interactiveIndex, 1)[0] : fetchWaiters.shift()
     if (next) {
         // 直接把名额转交给等待者，计数保持不变。
-        next()
+        next.grant()
         return
     }
     activeFetches = Math.max(0, activeFetches - 1)
+}
+
+/** 连续网络失败达到该次数后打开熔断：上游整体不可用时新图快速失败，已缓存图片照常展示。 */
+const NETWORK_BREAKER_THRESHOLD = 6
+
+/** 网络熔断冷却基数（毫秒）：连续失败越多冷却越久。 */
+const NETWORK_BREAKER_BASE_MS = 10_000
+
+/** 网络熔断冷却上限（毫秒）。 */
+const NETWORK_BREAKER_MAX_MS = 60_000
+
+/** 进程级网络熔断状态；按注入时钟记录，所有缓存实例共享。 */
+const networkBreaker = { failures: 0, openUntil: 0 }
+
+/**
+ * 重置图片下载网络熔断状态。
+ *
+ * 生产路径无需调用（成功后自动清零）；测试用注入时钟时在用例间重置。
+ *
+ * @returns 无
+ */
+export function resetPixivImageNetworkBreaker(): void {
+    networkBreaker.failures = 0
+    networkBreaker.openUntil = 0
+}
+
+/**
+ * 读取网络熔断剩余冷却时间。
+ *
+ * @param at 当前时间（毫秒）
+ * @returns 剩余毫秒；未打开时为 0
+ */
+function networkBreakerWaitMs(at: number): number {
+    return Math.max(0, networkBreaker.openUntil - at)
+}
+
+/**
+ * 记录一次网络层失败（超时/连接失败），连续达到阈值时打开熔断。
+ *
+ * @param at 当前时间（毫秒）
+ * @returns 无
+ */
+function recordNetworkFailure(at: number): void {
+    networkBreaker.failures += 1
+    if (networkBreaker.failures < NETWORK_BREAKER_THRESHOLD) {
+        return
+    }
+    const strikes = Math.min(4, networkBreaker.failures - NETWORK_BREAKER_THRESHOLD + 1)
+    const waitMs = Math.min(NETWORK_BREAKER_MAX_MS, NETWORK_BREAKER_BASE_MS * 2 ** (strikes - 1))
+    networkBreaker.openUntil = Math.max(networkBreaker.openUntil, at + waitMs)
+}
+
+/**
+ * 记录一次下载成功：清零连续失败并关闭熔断。
+ *
+ * @returns 无
+ */
+function recordNetworkSuccess(): void {
+    networkBreaker.failures = 0
+    networkBreaker.openUntil = 0
+}
+
+/**
+ * 判断异常是否来自下载超时。
+ *
+ * @param error 捕获到的异常
+ * @returns 超时为 true
+ */
+function looksLikeTimeout(error: unknown): boolean {
+    if (!(error instanceof Error)) {
+        return false
+    }
+    return (
+        error.name === 'TimeoutError' ||
+        error.name === 'AbortError' ||
+        /aborted due to timeout|timed? ?out/i.test(error.message)
+    )
+}
+
+/**
+ * 判断异常是否属于网络层失败（超时或连接失败），用于熔断与后续请求快速降级。
+ *
+ * @param error 捕获到的异常
+ * @returns 网络层失败时为 true
+ */
+function isNetworkFailure(error: unknown): boolean {
+    if (looksLikeTimeout(error)) {
+        return true
+    }
+    if (!(error instanceof Error)) {
+        return false
+    }
+    return /fetch failed|network|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|socket|UND_ERR/i.test(
+        error.message,
+    )
 }
 /** 列表图（缩略图/头像/封面）单张体积上限：32 MB。 */
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
@@ -242,6 +363,13 @@ export interface PixivImageCacheOptions {
     readonly allowedHostSuffixes?: readonly string[]
     /** 读取当前自定义图床配置；空字符串表示只走官方 i.pximg.net */
     readonly imageHost?: () => string
+    /**
+     * 延迟索引写盘失败时的回报；省略时静默保留待写条目等下次重试。
+     *
+     * @param error 写盘失败原因
+     * @returns 无
+     */
+    readonly onError?: (error: unknown) => void
 }
 
 /** 单次取图参数。 */
@@ -260,6 +388,8 @@ interface EnsurePixivImageOptions {
     readonly maxBytes?: number
     /** 取消信号：排队等待名额与下载阶段都可被打断（PIX-09） */
     readonly signal?: AbortSignal
+    /** 下载调度优先级：交互（默认）优先于后台补图 */
+    readonly priority?: PixivImageFetchPriority
 }
 
 /** 取图结果。 */
@@ -395,6 +525,11 @@ async function readLimited(
         return buffer
     }
     const reader = response.body.getReader()
+    // 声明了长度时一次性分配目标缓冲、逐块拷入：不再保留全部数据块的第二次整块拼接，
+    // 原图上百 MB 时峰值为单份目标缓冲而不是「分块 + 拼接」两份。
+    let target: Buffer | null =
+        totalBytes !== null && totalBytes <= maxBytes ? Buffer.allocUnsafe(totalBytes) : null
+    let offset = 0
     const chunks: Buffer[] = []
     let total = 0
     for (;;) {
@@ -407,10 +542,23 @@ async function readLimited(
             await reader.cancel()
             throw new Error(`远程图片超过 ${String(maxBytes)} 字节上限`)
         }
-        chunks.push(Buffer.from(value))
+        if (target !== null && offset + value.byteLength <= target.byteLength) {
+            target.set(value, offset)
+            offset += value.byteLength
+        } else {
+            // 未声明长度，或服务端实际长度超出声明：退回分块拼接。
+            if (target !== null) {
+                chunks.push(target.subarray(0, offset))
+                target = null
+            }
+            chunks.push(Buffer.from(value))
+        }
         onProgress?.(total, totalBytes)
     }
-    return Buffer.concat(chunks)
+    if (target !== null) {
+        return offset === target.byteLength ? target : target.subarray(0, offset)
+    }
+    return Buffer.concat(chunks, total)
 }
 
 /** 分区内一个已有文件的描述。 */
@@ -466,6 +614,15 @@ export interface PixivImageCache {
      * @throws {Error} 文件已被淘汰或读取失败时抛出
      */
     read(entry: PixivImageCacheEntry): Promise<Buffer>
+    /**
+     * 把缓存索引里延迟合并的写操作立即在一个事务里落库。
+     *
+     * 浏览命中与下载成功会先进入内存队列，按批或定时合并写盘；传送到离线索引前、
+     * 清理缓存前或测试断言前调用它可拿到确定结果。
+     *
+     * @returns 本次落库的索引写条数
+     */
+    flushWrites(): number
     /**
      * 触发一次分包 LRU 淘汰，把每个分区压回配额内。
      *
@@ -831,49 +988,216 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         return partition === 'avatar' || partition === 'cover' ? 'profile' : 'online'
     }
 
+    /** 批写索引的条数阈值：达到即在一个事务里落库。 */
+    const INDEX_BATCH_SIZE = 32
+    /** 批写索引的延迟（毫秒）。 */
+    const INDEX_FLUSH_DELAY_MS = 250
+    /** 批写失败后的重试延迟（毫秒）：派生索引写失败不阻断浏览。 */
+    const INDEX_RETRY_DELAY_MS = 2_000
+    /** 待写索引的条数上限：异常情况下不让内存队列无限增长。 */
+    const MAX_PENDING_INDEX_WRITES = 512
+    /** 命中刷写节流窗口（毫秒）：1 小时内重复命中不写索引，避免滚动列表产生大量写放大。 */
+    const HIT_INDEX_THROTTLE_MS = 3_600_000
+    /** 命中节流记录上限。 */
+    const MAX_HIT_INDEX_RECORDS = 10_000
+
+    /** 一条待合并落库的索引写。 */
+    interface PendingIndexWrite {
+        readonly key: string
+        readonly table: string
+        readonly cacheKey: string
+        readonly hit: boolean
+        readonly url: string
+        readonly ext: string
+        readonly source: 'online' | 'profile'
+        readonly width: number | null
+        readonly height: number | null
+        readonly at: number
+    }
+
+    /** 待落库的索引写：同键合并，按批或定时在一个事务里刷盘。 */
+    const pendingIndexWrites = new Map<string, PendingIndexWrite>()
+    /** 最近一次因命中刷写索引的时间（毫秒），用内存记录代替每次命中查库。 */
+    const lastHitIndexedAt = new Map<string, number>()
+    /** 定时刷盘句柄。 */
+    let indexFlushTimer: ReturnType<typeof setTimeout> | null = null
+
     /**
-     * 把缓存条目写进索引表，供离线地址解析使用。
+     * 清除定时刷盘句柄。
+     *
+     * @returns 无
+     */
+    function clearIndexFlushTimer(): void {
+        if (indexFlushTimer !== null) {
+            clearTimeout(indexFlushTimer)
+            indexFlushTimer = null
+        }
+    }
+
+    /**
+     * 把待写索引全部落库；调用方负责处理抛出的异常。
+     *
+     * 同一批内按表与命中/新增分别复用预编译语句，整批放进一个事务提交，
+     * 避免逐张图各提交一次 WAL。
+     *
+     * @returns 本次落库的条数
+     * @throws {Error} 缓存库写入失败时抛出，待写条目会保留供下次重试
+     */
+    function flushIndexWrites(): number {
+        clearIndexFlushTimer()
+        if (pendingIndexWrites.size === 0) {
+            return 0
+        }
+        if (!existsSync(dataDir)) {
+            // 数据目录已被移除（卸载/清理）：派生索引无处可写，丢弃待写队列。
+            pendingIndexWrites.clear()
+            return 0
+        }
+        const batch = [...pendingIndexWrites.values()]
+        pendingIndexWrites.clear()
+        const db = openPixivCacheConnection(dataDir)
+        try {
+            db.transaction(() => {
+                for (const item of batch) {
+                    if (item.hit) {
+                        db.prepare(
+                            `UPDATE ${item.table} SET last_access = ?, updated_at = ?
+                             WHERE cache_key = ?`,
+                        ).run(item.at, item.at, item.cacheKey)
+                    } else {
+                        db.prepare(
+                            `UPDATE ${item.table} SET url = ?, ext = ?, source = ?,
+                                width = COALESCE(?, width), height = COALESCE(?, height),
+                                fetched_at = ?, last_access = ?, updated_at = ?
+                             WHERE cache_key = ?`,
+                        ).run(
+                            item.url,
+                            item.ext,
+                            item.source,
+                            item.width,
+                            item.height,
+                            item.at,
+                            item.at,
+                            item.at,
+                            item.cacheKey,
+                        )
+                    }
+                }
+            })
+        } catch (error) {
+            for (const item of batch) {
+                if (!pendingIndexWrites.has(item.key)) {
+                    pendingIndexWrites.set(item.key, item)
+                }
+            }
+            throw error
+        }
+        return batch.length
+    }
+
+    /**
+     * 安排下一次批写；达到批大小时立即落库，失败交给重试定时器。
+     *
+     * @returns 无
+     */
+    function scheduleIndexFlush(): void {
+        const runFlush = (): void => {
+            indexFlushTimer = null
+            try {
+                flushIndexWrites()
+            } catch (error) {
+                options.onError?.(error)
+                scheduleIndexRetry()
+            }
+        }
+        if (pendingIndexWrites.size >= INDEX_BATCH_SIZE) {
+            runFlush()
+            return
+        }
+        if (indexFlushTimer !== null) {
+            return
+        }
+        indexFlushTimer = setTimeout(runFlush, INDEX_FLUSH_DELAY_MS)
+        indexFlushTimer.unref?.()
+    }
+
+    /**
+     * 批次落库失败后延后重试，待写条目仍保留在内存队列。
+     *
+     * @returns 无
+     */
+    function scheduleIndexRetry(): void {
+        if (indexFlushTimer !== null || pendingIndexWrites.size === 0) {
+            return
+        }
+        indexFlushTimer = setTimeout(() => {
+            indexFlushTimer = null
+            try {
+                flushIndexWrites()
+            } catch (error) {
+                options.onError?.(error)
+                scheduleIndexRetry()
+            }
+        }, INDEX_RETRY_DELAY_MS)
+        indexFlushTimer.unref?.()
+    }
+
+    /**
+     * 把缓存条目排队写进索引表，供离线地址解析使用。
      *
      * 命中已有文件时只刷新 `last_access`，不用分区默认值覆盖原来源，
-     * 避免把之前已标记的来源改写成另一类。
+     * 避免把之前已标记的来源改写成另一类；命中写按 1 小时节流并用内存记录，
+     * 不再为每次浏览查一次索引库。写操作合并进批事务，由 {@link flushIndexWrites} 落库。
      *
      * @param entry 缓存条目
      * @param url 规范化后的远程地址
      * @param hit 是否命中已有文件
-     * @returns 无
+     * @returns 是否排入了写操作；被命中节流跳过时为 false
      */
     function indexEntry(entry: PixivImageCacheEntry, url: string, hit: boolean): boolean {
-        const now = toUnixSeconds(options.now ? options.now() : Date.now())
+        const atMs = options.now ? options.now() : Date.now()
+        const at = toUnixSeconds(atMs)
         const table = entry.partition === 'thumb' ? 'medium' : entry.partition
-        const db = openPixivCacheConnection(dataDir)
+        const key = `${table}|${entry.cacheKey}`
         if (hit) {
-            // 命中写入节流：1 小时内重复命中不再写 WAL，避免滚动列表时产生大量写放大。
-            const existing = db
-                .prepare(`SELECT last_access FROM ${table} WHERE cache_key = ?`)
-                .get(entry.cacheKey) as { last_access: number } | undefined
-            if (existing && now - existing.last_access < 3600) {
+            const lastHit = lastHitIndexedAt.get(key)
+            if (lastHit !== undefined && atMs - lastHit < HIT_INDEX_THROTTLE_MS) {
                 return false
             }
-            db.prepare(
-                `UPDATE ${table} SET last_access = ?, updated_at = ? WHERE cache_key = ?`,
-            ).run(now, now, entry.cacheKey)
-            return true
+            lastHitIndexedAt.set(key, atMs)
+            while (lastHitIndexedAt.size > MAX_HIT_INDEX_RECORDS) {
+                const oldest = lastHitIndexedAt.keys().next().value
+                if (oldest === undefined) {
+                    break
+                }
+                lastHitIndexedAt.delete(oldest)
+            }
         }
-        db.prepare(
-            `UPDATE ${table} SET url = ?, ext = ?, source = ?, width = COALESCE(?, width),
-                height = COALESCE(?, height), fetched_at = ?, last_access = ?, updated_at = ?
-             WHERE cache_key = ?`,
-        ).run(
+        while (
+            pendingIndexWrites.size >= MAX_PENDING_INDEX_WRITES &&
+            !pendingIndexWrites.has(key)
+        ) {
+            const oldest = pendingIndexWrites.keys().next().value
+            if (oldest === undefined) {
+                break
+            }
+            pendingIndexWrites.delete(oldest)
+        }
+        const previous = pendingIndexWrites.get(key)
+        pendingIndexWrites.set(key, {
+            key,
+            table,
+            cacheKey: entry.cacheKey,
+            // 同一批里先命中后新增（或反过来）时保留新增写：字段更全，且不会被只刷时间的写覆盖。
+            hit: hit && previous?.hit !== false,
             url,
-            entry.ext,
-            sourceOfPartition(entry.partition),
-            entry.width,
-            entry.height,
-            now,
-            now,
-            now,
-            entry.cacheKey,
-        )
+            ext: entry.ext,
+            source: sourceOfPartition(entry.partition),
+            width: entry.width,
+            height: entry.height,
+            at,
+        })
+        scheduleIndexFlush()
         return true
     }
 
@@ -894,14 +1218,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @returns 超时为 true
      */
     function isTimeoutError(error: unknown): boolean {
-        if (!(error instanceof Error)) {
-            return false
-        }
-        return (
-            error.name === 'TimeoutError' ||
-            error.name === 'AbortError' ||
-            /aborted due to timeout|timed? ?out/i.test(error.message)
-        )
+        return looksLikeTimeout(error)
     }
 
     /**
@@ -959,6 +1276,14 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         if (request.onlyCached === true) {
             throw new Error(`本地未缓存：${cacheKey}`)
         }
+        // 网络整体不可用时的快速降级：已缓存的图在上面的命中分支已返回，
+        // 这里只拦截需要回源的新图，不再让每个请求各自耗尽下载超时。
+        const breakerWait = networkBreakerWaitMs(now())
+        if (breakerWait > 0) {
+            const reason = `网络暂不可用，${String(Math.ceil(breakerWait / 1000))} 秒后重试`
+            emit(scope, cacheKey, 'failed', null, reason)
+            throw new Error(reason)
+        }
         const quota = quotaOf(partition)
         // 单张上限不超过分区配额：配额更小时以配额为准，超限的图下来也要立刻被淘汰，白费流量。
         const maxBytes = Math.min(request.maxBytes ?? maxBytesOf(partition), quota)
@@ -972,8 +1297,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         const fetcher = options.fetchImpl ?? options.fetchFactory?.() ?? pixivFetch()
         emit(scope, cacheKey, 'queued', null)
         emit(scope, cacheKey, 'resolving', null)
-        // 整屏缩略图同时回源会打满代理；排队后失败与成功都能尽快返回。
-        const releaseSlot = await acquireFetchSlot(request.signal)
+        // 整屏缩略图同时回源会打满代理；排队后失败与成功都能尽快返回，交互请求优先拿槽。
+        const releaseSlot = await acquireFetchSlot(request.signal, request.priority)
         /** 单次 attempt 的取消信号：超时与外部取消任一触发即中断（PIX-09）。 */
         const attemptSignal = (): AbortSignal =>
             request.signal
@@ -1053,6 +1378,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             if (buffer.length === 0) {
                 throw new Error('图片响应为空')
             }
+            // 完整拿到响应体说明网络链路可用：清零连续失败并关闭熔断。
+            recordNetworkSuccess()
             // 先按响应类型做分区白名单校验：头像/封面也只接受真实图片类型。
             resolveExtension(response.headers.get('content-type') ?? '', partition)
             if (isPackPartition(partition)) {
@@ -1124,6 +1451,9 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             emit(scope, cacheKey, 'done', 1, undefined, receivedBytes, totalBytes)
             return entry
         } catch (error) {
+            if (isNetworkFailure(error)) {
+                recordNetworkFailure(now())
+            }
             const reason = describeFetchFailure(error, timeoutMs)
             emit(scope, cacheKey, 'failed', null, reason)
             throw new Error(reason)
@@ -1134,15 +1464,64 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
 
     /** 同键在途下载合并：列表与查看器同时请求同一张图时只回源一次。 */
     const inflightFetches = new Map<string, Promise<PixivImageCacheEntry>>()
-    /** 限流/超时失败短负缓存：避免同一失效地址在短时间反复回源放大 429。 */
-    const failedFetches = new Map<string, { at: number; reason: string }>()
-    /** 失败负缓存 TTL：与 ensure 判定窗口一致。 */
-    const failedFetchTtlMs = 5_000
-    /** 失败负缓存条目上限：长期浏览大量失效地址时防止无限增长。 */
+    /** 失败退避条目：限流/超时/网络/5xx 失败后按指数退避阻止重复回源。 */
+    const failedFetches = new Map<
+        string,
+        { at: number; until: number; reason: string; attempts: number }
+    >()
+    /** 失败退避基数（毫秒）：第一次失败后冷却 5 秒，之后翻倍。 */
+    const FAILURE_BACKOFF_BASE_MS = 5_000
+    /** 单键失败退避上限（毫秒）。 */
+    const FAILURE_BACKOFF_MAX_MS = 60_000
+    /** 退避次数上限：避免长时间后指数溢出。 */
+    const FAILURE_BACKOFF_MAX_ATTEMPTS = 6
+    /** 超过该间隔未再失败视为新一轮退避。 */
+    const FAILURE_BACKOFF_FORGET_MS = 10 * FAILURE_BACKOFF_MAX_MS
+    /** 失败退避条目上限：长期浏览大量失效地址时防止无限增长。 */
     const failedFetchMaxEntries = 256
 
     /**
-     * 清理过期或在容量上限外的失败负缓存条目。
+     * 判断失败原因是否值得进入退避（限流、超时、网络失败、5xx、熔断快速失败）。
+     *
+     * @param message 失败原因
+     * @returns 需要退避时为 true
+     */
+    function isBackoffFailure(message: string): boolean {
+        return /429|限流|超时|timeout|abort|网络暂不可用|HTTP 5\d\d|fetch failed|network|ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket/i.test(
+            message,
+        )
+    }
+
+    /**
+     * 按失败次数计算下一次可重试时间，连续失败时指数退避。
+     *
+     * @param current 当前时间（毫秒）
+     * @param flightKey 下载键
+     * @param reason 失败原因
+     * @returns 无
+     */
+    function recordFailedFetch(current: number, flightKey: string, reason: string): void {
+        const previous = failedFetches.get(flightKey)
+        const continuing =
+            previous !== undefined && current - previous.at < FAILURE_BACKOFF_FORGET_MS
+        const attempts = continuing
+            ? Math.min(FAILURE_BACKOFF_MAX_ATTEMPTS, previous.attempts + 1)
+            : 1
+        const delayMs = Math.min(
+            FAILURE_BACKOFF_MAX_MS,
+            FAILURE_BACKOFF_BASE_MS * 2 ** (attempts - 1),
+        )
+        failedFetches.set(flightKey, {
+            at: current,
+            until: current + delayMs,
+            reason,
+            attempts,
+        })
+        pruneFailedFetches()
+    }
+
+    /**
+     * 清理过期或在容量上限外的失败退避条目。
      *
      * @returns 无
      */
@@ -1152,7 +1531,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         }
         const current = now()
         for (const [key, entry] of failedFetches) {
-            if (current - entry.at >= failedFetchTtlMs) {
+            if (current >= entry.until) {
                 failedFetches.delete(key)
             }
         }
@@ -1189,11 +1568,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         const flightKey = `${partition}/${cacheKey}`
         const at = now()
         const recentFailure = failedFetches.get(flightKey)
-        if (recentFailure) {
-            if (at - recentFailure.at < failedFetchTtlMs) {
-                throw new Error(recentFailure.reason)
-            }
-            failedFetches.delete(flightKey)
+        if (recentFailure && at < recentFailure.until) {
+            throw new Error(recentFailure.reason)
         }
         const existing = inflightFetches.get(flightKey)
         if (existing) {
@@ -1206,9 +1582,8 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
             })
             .catch((error: unknown) => {
                 const message = error instanceof Error ? error.message : String(error)
-                if (/429|限流|超时|timeout|abort/i.test(message)) {
-                    failedFetches.set(flightKey, { at: now(), reason: message })
-                    pruneFailedFetches()
+                if (isBackoffFailure(message)) {
+                    recordFailedFetch(now(), flightKey, message)
                 }
                 throw error
             })
@@ -1249,6 +1624,12 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
      * @returns 删除的文件数
      */
     async function enforceQuota(): Promise<number> {
+        // 先把命中/新增的访问时间落库，让本轮配额淘汰看到最新的 last_access。
+        try {
+            flushIndexWrites()
+        } catch (error) {
+            options.onError?.(error)
+        }
         let removed = 0
         for (const partition of PIXIV_IMAGE_PARTITIONS) {
             if (isPackPartition(partition)) {
@@ -1332,6 +1713,12 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
     async function clear(
         partitions: readonly PixivImagePartition[] = PIXIV_IMAGE_PARTITIONS,
     ): Promise<number> {
+        // 清理前先落库待写索引，避免清理完成后旧队列再把时间写回去。
+        try {
+            flushIndexWrites()
+        } catch (error) {
+            options.onError?.(error)
+        }
         let removed = 0
         for (const partition of partitions) {
             if (isPackPartition(partition)) {
@@ -1355,6 +1742,7 @@ export function createPixivImageCache(options: PixivImageCacheOptions): PixivIma
         probe,
         ensure,
         read,
+        flushWrites: flushIndexWrites,
         enforceQuota,
         stats,
         remove,

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Settings, UpdatePhase, UpdateStatus } from '../../contracts'
-import { PxButton, PxIcon, PxSwitch } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
 import { requestView } from '../../util/navigation'

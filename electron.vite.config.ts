@@ -14,7 +14,8 @@ export default defineConfig(({ command }) => {
             // Pixiv OAuth 采用 PIXEZ 同款内置公开客户端常量（见 src/main/domain/pixiv/oauth.ts），不再走构建期注入。
             plugins: [
                 externalizeDepsPlugin({
-                    exclude: ['electron-updater', 'es-toolkit'],
+                    // zod 被打进 main/worker bundle，运行时不再依赖解包 node_modules/zod。
+                    exclude: ['electron-updater', 'es-toolkit', 'zod'],
                 }),
             ],
             build: {
@@ -64,7 +65,10 @@ export default defineConfig(({ command }) => {
                 sourcemap,
                 emptyOutDir: true,
                 rollupOptions: {
-                    input: resolve(__dirname, 'index.html'),
+                    input: {
+                        index: resolve(__dirname, 'index.html'),
+                        viewer: resolve(__dirname, 'viewer.html'),
+                    },
                 },
             },
         },

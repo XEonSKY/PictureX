@@ -3,6 +3,11 @@ import { nowSeconds } from '../util/time'
 
 /** 相册登记变更代次：新增、改路径或删除后递增，供只读索引判断是否需要重查相册列表。 */
 let albumRegistryRevision = 0
+/** 相册登记读缓存：按登记代次失效，列表与摘要规划复用同一数组快照。 */
+const cachedAlbumRecords = new WeakMap<
+    AppDatabase,
+    { readonly revision: number; readonly records: readonly AlbumRecord[] }
+>()
 
 /**
  * 读取相册登记变更代次。
@@ -68,12 +73,18 @@ function toAlbumRecord(row: Record<string, unknown>): AlbumRecord {
  * @returns 相册登记列表
  */
 export function listAlbumRecords(database: AppDatabase): AlbumRecord[] {
+    const cached = cachedAlbumRecords.get(database)
+    if (cached?.revision === albumRegistryRevision) {
+        return [...cached.records]
+    }
     const rows = database
         .prepare(
             'SELECT album_id, path, type, name, created_at, updated_at FROM albums ORDER BY album_id',
         )
         .all() as Record<string, unknown>[]
-    return rows.map(toAlbumRecord)
+    const records = rows.map(toAlbumRecord)
+    cachedAlbumRecords.set(database, { revision: albumRegistryRevision, records })
+    return [...records]
 }
 
 /**
@@ -84,6 +95,16 @@ export function listAlbumRecords(database: AppDatabase): AlbumRecord[] {
  * @returns 相册记录；不存在时为 undefined
  */
 export function getAlbumRecord(database: AppDatabase, albumId: number): AlbumRecord | undefined {
+    const cached = cachedAlbumRecords.get(database)
+    if (cached?.revision === albumRegistryRevision) {
+        return cached.records.find((record) => record.album_id === albumId)
+    }
+    // 代理读取先填充列表缓存，连续访问不同相册时只执行一次 SQL。
+    listAlbumRecords(database)
+    const filled = cachedAlbumRecords.get(database)
+    if (filled?.revision === albumRegistryRevision) {
+        return filled.records.find((record) => record.album_id === albumId)
+    }
     const row = database
         .prepare(
             'SELECT album_id, path, type, name, created_at, updated_at FROM albums WHERE album_id = ?',
@@ -131,6 +152,7 @@ export function renameAlbumRecord(
     database
         .prepare('UPDATE albums SET name = ?, updated_at = ? WHERE album_id = ?')
         .run(name, now, albumId)
+    bumpAlbumRegistryRevision()
 }
 
 /**
@@ -155,7 +177,7 @@ export function updateAlbumPath(
     database
         .prepare('UPDATE albums SET path = ?, updated_at = ? WHERE album_id = ?')
         .run(path, now, albumId)
-    albumRegistryRevision += 1
+    bumpAlbumRegistryRevision()
 }
 
 /**
@@ -176,6 +198,7 @@ export function touchAlbumRecord(
     now: number = nowSeconds(),
 ): void {
     database.prepare('UPDATE albums SET updated_at = ? WHERE album_id = ?').run(now, albumId)
+    bumpAlbumRegistryRevision()
 }
 
 /**

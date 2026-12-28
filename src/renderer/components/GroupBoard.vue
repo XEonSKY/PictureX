@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AssetGroup, AssetSummary } from '../contracts'
-import { PxButton, PxDialog, PxEmpty, PxStatePanel } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
 import ViewerOverlay from './viewer/ViewerOverlay.vue'
 import AssetThumb from './asset-view/AssetThumb.vue'
 import { cleanupDuplicateGroup, listDuplicateGroups, listSimilarGroups } from '../util/engine'

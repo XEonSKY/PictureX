@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS files (
     kind TEXT NOT NULL,
     size INTEGER NOT NULL DEFAULT 0,
     added_at INTEGER NOT NULL,
+    sort_at INTEGER NOT NULL DEFAULT 0,
     favorite INTEGER NOT NULL DEFAULT 0,
     deleted_at INTEGER
 );
@@ -54,8 +55,28 @@ CREATE TABLE IF NOT EXISTS file_tags (
 
 CREATE INDEX IF NOT EXISTS files_added_idx ON files (added_at DESC, file_id DESC);
 CREATE INDEX IF NOT EXISTS files_deleted_idx ON files (deleted_at, file_id);
+CREATE INDEX IF NOT EXISTS files_sort_idx ON files (deleted_at, sort_at DESC, file_id DESC);
+CREATE INDEX IF NOT EXISTS files_fav_sort_idx ON files (deleted_at, favorite, sort_at DESC, file_id DESC);
 CREATE INDEX IF NOT EXISTS file_exts_sha256_idx ON file_exts (sha256);
 CREATE INDEX IF NOT EXISTS file_tags_tag_idx ON file_tags (tag_id, file_id);
+
+-- 关键词搜索：trigram 支持 ≥3 字符的子串索引；contentless 外部内容由触发器同步。
+CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+    storage_key,
+    content='files',
+    content_rowid='rowid',
+    tokenize='trigram case_sensitive 0'
+);
+CREATE TRIGGER IF NOT EXISTS files_fts_ai AFTER INSERT ON files BEGIN
+    INSERT INTO files_fts(rowid, storage_key) VALUES (new.rowid, new.storage_key);
+END;
+CREATE TRIGGER IF NOT EXISTS files_fts_ad AFTER DELETE ON files BEGIN
+    INSERT INTO files_fts(files_fts, rowid, storage_key) VALUES ('delete', old.rowid, old.storage_key);
+END;
+CREATE TRIGGER IF NOT EXISTS files_fts_au AFTER UPDATE OF storage_key ON files BEGIN
+    INSERT INTO files_fts(files_fts, rowid, storage_key) VALUES ('delete', old.rowid, old.storage_key);
+    INSERT INTO files_fts(rowid, storage_key) VALUES (new.rowid, new.storage_key);
+END;
 `
 
 /** 数据根 `link.db` 的完整结构（所有相册级表带 `album_id`）。 */
@@ -81,6 +102,7 @@ CREATE TABLE IF NOT EXISTS files (
     kind TEXT NOT NULL,
     size INTEGER NOT NULL DEFAULT 0,
     added_at INTEGER NOT NULL,
+    sort_at INTEGER NOT NULL DEFAULT 0,
     favorite INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (album_id, file_id)
 );
@@ -121,8 +143,27 @@ CREATE TABLE IF NOT EXISTS file_tags (
 );
 
 CREATE INDEX IF NOT EXISTS link_files_added_idx ON files (album_id, added_at DESC, file_id DESC);
+CREATE INDEX IF NOT EXISTS link_files_sort_idx ON files (album_id, sort_at DESC, file_id DESC);
+CREATE INDEX IF NOT EXISTS link_files_fav_sort_idx ON files (album_id, favorite, sort_at DESC, file_id DESC);
 CREATE INDEX IF NOT EXISTS link_file_exts_sha256_idx ON file_exts (album_id, sha256);
 CREATE INDEX IF NOT EXISTS link_file_tags_tag_idx ON file_tags (album_id, tag_id, file_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+    storage_key,
+    content='files',
+    content_rowid='rowid',
+    tokenize='trigram case_sensitive 0'
+);
+CREATE TRIGGER IF NOT EXISTS files_fts_ai AFTER INSERT ON files BEGIN
+    INSERT INTO files_fts(rowid, storage_key) VALUES (new.rowid, new.storage_key);
+END;
+CREATE TRIGGER IF NOT EXISTS files_fts_ad AFTER DELETE ON files BEGIN
+    INSERT INTO files_fts(files_fts, rowid, storage_key) VALUES ('delete', old.rowid, old.storage_key);
+END;
+CREATE TRIGGER IF NOT EXISTS files_fts_au AFTER UPDATE OF storage_key ON files BEGIN
+    INSERT INTO files_fts(files_fts, rowid, storage_key) VALUES ('delete', old.rowid, old.storage_key);
+    INSERT INTO files_fts(rowid, storage_key) VALUES (new.rowid, new.storage_key);
+END;
 `
 
 /** 相册库结构版本（写入 `index.json.formatVersion` 与 `album_meta.format_version`）。 */
@@ -130,4 +171,4 @@ CREATE INDEX IF NOT EXISTS link_file_tags_tag_idx ON file_tags (album_id, tag_id
  * 公开接口。
  * @public
  */
-export const albumSchemaVersion = 2
+export const albumSchemaVersion = 4

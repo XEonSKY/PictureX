@@ -20,7 +20,8 @@ import { useViewerPinnedAsset } from '../../util/viewer/use-viewer-pinned-asset'
 import { useViewerDisplay } from '../../util/viewer/use-viewer-display'
 import { useViewerTransform } from '../../util/viewer/use-viewer-transform'
 import { useViewerChrome } from '../../util/viewer/use-viewer-chrome'
-import { PxDialog, PxInput } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
 import PxContextMenu from '../PxContextMenu.vue'
 import ViewerInfoPanel from '../ViewerInfoPanel.vue'
 import ViewerTagPanel from '../ViewerTagPanel.vue'
@@ -558,6 +559,15 @@ onBeforeUnmount(() => {
                 @dblclick="onDoubleClick"
                 @pointerdown="onPointerDown"
             >
+                <!-- R-11：原图/大图解码完成前先显示已缓存的缩略图，打开查看器不空白。 -->
+                <img
+                    v-if="!imageLoaded && current?.thumbUrl"
+                    class="viewer__placeholder"
+                    :src="current.thumbUrl"
+                    alt=""
+                    aria-hidden="true"
+                    draggable="false"
+                />
                 <VideoPlayer
                     v-if="isVideo && current"
                     ref="videoPlayer"

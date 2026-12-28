@@ -15,6 +15,9 @@ interface MachineRecord {
     readonly id: string
 }
 
+/** 进程内机器 ID 缓存：分配热路径不再每次同步读 machine.json。 */
+const machineIdCache = new Map<string, string>()
+
 /**
  * 读取或创建本机 ID。
  *
@@ -26,11 +29,16 @@ interface MachineRecord {
  */
 export function getOrCreateMachineId(dataDir: string): string {
     const directory = userDataDir(dataDir)
-    mkdirSync(directory, { recursive: true })
     const path = join(directory, 'machine.json')
+    const cached = machineIdCache.get(path)
+    if (cached !== undefined) {
+        return cached
+    }
+    mkdirSync(directory, { recursive: true })
     if (existsSync(path)) {
         const record = readMachineRecord(path)
         if (record) {
+            machineIdCache.set(path, record)
             return record
         }
         backupBrokenRecord(path)
@@ -39,6 +47,7 @@ export function getOrCreateMachineId(dataDir: string): string {
     const temporary = `${path}.tmp`
     writeFileSync(temporary, `${JSON.stringify({ id }, null, 4)}\n`)
     renameSync(temporary, path)
+    machineIdCache.set(path, id)
     return id
 }
 

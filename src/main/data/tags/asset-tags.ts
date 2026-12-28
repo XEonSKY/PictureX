@@ -5,8 +5,10 @@ import {
     createOrGetTag,
     detachTag,
     listGlobalTags,
+    listTags,
     normalizeTagKey,
     parseTagId,
+    readAlbumTagCounts,
     tagIdOf,
     toTagRow,
     type TagRow,
@@ -23,11 +25,12 @@ import { nowSeconds } from '../util/time'
  */
 export function getAssetTags(database: AppDatabase, albumId: number, seq: number): TagRow[] {
     const store = openAlbumStore(database, albumId)
+    const counts = readAlbumTagCounts(database, albumId)
     return store
         .listFileTagIds(seq)
         .map((tagId) => {
             const row = store.getTag(tagId)
-            return row ? toTagRow(database, row, store.listTagFileIds(tagId).length) : null
+            return row ? toTagRow(database, row, counts.get(tagId) ?? 0) : null
         })
         .filter((row): row is TagRow => row !== null)
         .sort((left, right) => left.nameKey.localeCompare(right.nameKey))
@@ -126,32 +129,6 @@ export function mergeAssetTagIds(
 ): void {
     for (const tagId of tagIds) {
         attachTag(database, albumId, seq, tagId)
-    }
-}
-
-/**
- * 从资产上移除指定标签（按标识）。
- *
- * @param database 应用数据库
- * @param albumId 相册 ID
- * @param seq 资产序号
- * @param tagIds 要移除的标签标识
- * @returns 无
- */
-export function removeAssetTagIds(
-    database: AppDatabase,
-    albumId: number,
-    seq: number,
-    tagIds: readonly string[],
-): void {
-    if (tagIds.length === 0) {
-        return
-    }
-    const target = new Set(tagIds)
-    for (const tagId of listAssetTagIds(database, albumId, seq)) {
-        if (target.has(tagId)) {
-            detachTag(database, albumId, seq, tagId)
-        }
     }
 }
 
@@ -275,7 +252,7 @@ export function deleteAlbumTag(
     if (!store.getTag(ref.tagId)) {
         return null
     }
-    const removed = store.listTagFileIds(ref.tagId).length
+    const removed = store.countTagFiles(ref.tagId)
     store.deleteTag(ref.tagId)
     return { id: tagId, removed, deleted: true }
 }
@@ -357,17 +334,7 @@ export function searchTags(
     limit: number = 50,
 ): TagRow[] {
     const normalized = keyword.trim().toLowerCase()
-    const source =
-        albumId === undefined
-            ? listGlobalTags(database)
-            : (() => {
-                  const store = openAlbumStore(database, albumId)
-                  return store
-                      .listTags()
-                      .map((row) =>
-                          toTagRow(database, row, store.listTagFileIds(row.tag_id).length),
-                      )
-              })()
+    const source = albumId === undefined ? listGlobalTags(database) : listTags(database, albumId)
     return source
         .filter(
             (tag) =>

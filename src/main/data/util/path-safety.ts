@@ -7,6 +7,44 @@ export interface PathInsideOptions {
     readonly allowEqual?: boolean
 }
 
+/** 路径比较键 LRU：Windows 下大小写/分隔符归一化是热路径重复字符串工作。 */
+const compareKeyCache = new Map<string, { value: string; caseInsensitive: boolean }>()
+const compareKeyCacheLimit = 4096
+
+/**
+ * 生成用于路径包含比较的规范键，带有限 LRU 缓存。
+ *
+ * Windows 下不区分大小写；非 Windows 保留大小写。缓存同时记录分支，
+ * 保证测试显式切换平台策略时不会复用错误键。
+ *
+ * @param value 路径
+ * @param caseInsensitive 是否大小写不敏感；默认按当前平台
+ * @returns 规范比较键
+ */
+export function normalizePathForCompare(
+    value: string,
+    caseInsensitive: boolean = process.platform === 'win32',
+): string {
+    const key = `${caseInsensitive ? '1' : '0'}:${value}`
+    const cached = compareKeyCache.get(key)
+    if (cached !== undefined && cached.caseInsensitive === caseInsensitive) {
+        // LRU：命中后移动到队尾。
+        compareKeyCache.delete(key)
+        compareKeyCache.set(key, cached)
+        return cached.value
+    }
+    const resolved = resolve(value)
+    const normalized = caseInsensitive ? resolved.toLowerCase() : resolved
+    if (compareKeyCache.size >= compareKeyCacheLimit) {
+        const oldest = compareKeyCache.keys().next().value
+        if (oldest !== undefined) {
+            compareKeyCache.delete(oldest)
+        }
+    }
+    compareKeyCache.set(key, { value: normalized, caseInsensitive })
+    return normalized
+}
+
 /**
  * 判断目标路径是否位于根目录内。
  *
@@ -23,11 +61,9 @@ export function isPathInside(
     target: string,
     options: PathInsideOptions = {},
 ): boolean {
-    const rootPath = resolve(root)
-    const targetPath = resolve(target)
     const caseInsensitive = process.platform === 'win32'
-    const rootKey = caseInsensitive ? rootPath.toLowerCase() : rootPath
-    const targetKey = caseInsensitive ? targetPath.toLowerCase() : targetPath
+    const rootKey = normalizePathForCompare(root, caseInsensitive)
+    const targetKey = normalizePathForCompare(target, caseInsensitive)
     if (options.allowEqual === true && targetKey === rootKey) {
         return true
     }

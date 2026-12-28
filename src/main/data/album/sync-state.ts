@@ -4,6 +4,7 @@ import {
     createAlbumIndexJson,
     readAlbumIndexJson,
     updateAlbumIndexJson,
+    updateAlbumIndexJsonCoalesced,
     writeAlbumIndexJson,
 } from './index-json'
 import { nowSeconds, toUnixSeconds } from '../util/time'
@@ -140,7 +141,8 @@ export function writeAlbumSyncMeta(
         readonly maxAssetSeq: number
     },
 ): void {
-    updateAlbumIndexJson(dataDir, (current) => ({
+    // 计数/最大序号是高频派生同步状态：合并去抖写，读取仍立即看到内存新值。
+    updateAlbumIndexJsonCoalesced(dataDir, (current) => ({
         ...current,
         includedSegments: state.includedSegments.map((item) => ({ ...item })),
         counts: { files: state.counts.assets, tags: state.counts.tags },

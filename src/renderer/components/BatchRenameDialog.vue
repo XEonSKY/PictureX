@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { clamp } from 'es-toolkit'
-import { PxDialog, PxInput } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxInput from '../design-system/components/PxInput.vue'
 import { batchAssets } from '../util/engine'
 import { t } from '../util/i18n'
 

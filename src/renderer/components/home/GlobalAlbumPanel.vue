@@ -11,21 +11,19 @@ import {
     watch,
 } from 'vue'
 import type { AssetPage, AssetSummary } from '../../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxLoadBar,
-    PxPageHeader,
-    PxPopover,
-    PxStatePanel,
-    PxTabs,
-    PxTag,
-    PxToolbar,
-} from '../../design-system'
-import type { PxTabItem } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxLoadBar from '../../design-system/components/PxLoadBar.vue'
+import PxPageHeader from '../../design-system/components/PxPageHeader.vue'
+import PxPopover from '../../design-system/components/PxPopover.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
+import PxTabs from '../../design-system/components/PxTabs.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
+import type { PxTabItem } from '../../design-system/components/types.ts'
 import AssetBrowser from '../asset-view/AssetBrowser.vue'
 import AssetViewSwitch from '../AssetViewSwitch.vue'
 import BatchActionBar from '../BatchActionBar.vue'

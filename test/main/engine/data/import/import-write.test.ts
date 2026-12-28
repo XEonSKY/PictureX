@@ -161,3 +161,41 @@ describe('导入落盘', () => {
         expect(readdirSync(trashDir).some((name) => name.endsWith('-same.png'))).toBe(true)
     })
 })
+
+describe('导入源设备离线中止', () => {
+    it('源设备不可用时中止整批队列而不是逐文件耗尽超时', async () => {
+        const work = mkdtempSync(join(tmpdir(), 'picturex-import-offline-'))
+        dirs.push(work)
+        const engineDataDir = join(work, 'data')
+        mkdirSync(engineDataDir, { recursive: true })
+        const database = openAppDatabase(join(engineDataDir, 'app.db'))
+        databases.push(database)
+        const root = join(work, 'album')
+        const albumId = insertAlbumRecord(database, { path: root, type: 'normal', name: '测试' })
+        createAlbumPackage(root, { name: '测试', albumId })
+        const source = join(work, 'source')
+        mkdirSync(source, { recursive: true })
+        for (let index = 0; index < 8; index += 1) {
+            writeFileSync(join(source, `photo-${String(index)}.png`), png)
+        }
+        let copyCalls = 0
+        await expect(
+            runImport(
+                {
+                    database,
+                    dataDir: join(root, '.px'),
+                    mediaRoot: root,
+                    albumId,
+                    deviceId: 'test-device',
+                    copyAndHash: async () => {
+                        copyCalls += 1
+                        throw Object.assign(new Error('ENODEV: device removed'), { code: 'ENODEV' })
+                    },
+                },
+                { sourceRoot: source },
+            ),
+        ).rejects.toThrow(/设备不可用/)
+        expect(copyCalls).toBeLessThan(8)
+        expect(openAlbumStore(database, albumId).listFiles()).toHaveLength(0)
+    })
+})

@@ -3,9 +3,13 @@ import { dirname } from 'node:path'
 import { openThumbsCacheDatabase } from '../../database/thumbs'
 import { forgetThumbMiss, thumbMissKey } from './negative-cache'
 import { noteThumbPackHealthy, prepareThumbPackForAppend } from './integrity'
+import { invalidateLocalFileInspectionCache } from '../local-file'
 import { appendThumbs, readThumb, type ThumbEntry } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
 import { toUnixSeconds } from '../../util/time'
+import { invalidateThumbIndexForAsset, setThumbIndexEntry } from './thumb-index'
+import { invalidateThumbBytes } from './byte-lru'
+import { getActiveDeviceProfile } from '../../io/device-profile'
 
 export { thumbPackPath }
 export type { ThumbSize }
@@ -87,6 +91,7 @@ export async function putThumbBatch(options: PutThumbBatchOptions): Promise<Thum
         path,
         items.map((item) => item.data),
     )
+    invalidateLocalFileInspectionCache(path)
     // 刚追加的字节一定有效：直接刷新健康缓存，下一次读取无需再扫整包。
     noteThumbPackHealthy(cacheRoot, size)
     const table = 'thumbs'
@@ -100,24 +105,42 @@ export async function putThumbBatch(options: PutThumbBatchOptions): Promise<Thum
              crc32 = excluded.crc32, fingerprint = excluded.fingerprint, state = 'ready',
              last_access = excluded.last_access, updated_at = excluded.updated_at, error = NULL`,
     )
-    db.transaction(() => {
-        for (let index = 0; index < items.length; index += 1) {
-            const item = items[index] as PutThumbBatchItem
-            const entry = entries[index] as ThumbEntry
-            statement.run(
-                albumId,
-                item.assetSeq,
-                size,
-                part,
-                entry.offset,
-                entry.length,
-                entry.crc32,
-                item.fingerprint,
-                now,
-                now,
-            )
-        }
-    })
+    // 按介质配置分块提交：HDD/USB 用更小事务降低锁与日志抖动，SSD 用大事务摊薄提交成本。
+    const batchRows = Math.max(1, getActiveDeviceProfile().writeBatchRows)
+    for (let start = 0; start < items.length; start += batchRows) {
+        db.transaction(() => {
+            for (let index = start; index < Math.min(items.length, start + batchRows); index += 1) {
+                const item = items[index] as PutThumbBatchItem
+                const entry = entries[index] as ThumbEntry
+                statement.run(
+                    albumId,
+                    item.assetSeq,
+                    size,
+                    part,
+                    entry.offset,
+                    entry.length,
+                    entry.crc32,
+                    item.fingerprint,
+                    now,
+                    now,
+                )
+            }
+        })
+    }
+    for (let index = 0; index < items.length; index += 1) {
+        const item = items[index] as PutThumbBatchItem
+        invalidateThumbBytes(cacheRoot, albumId, item.assetSeq, size)
+        const entry = entries[index] as ThumbEntry
+        setThumbIndexEntry(cacheRoot, {
+            albumId,
+            assetSeq: item.assetSeq,
+            size,
+            part,
+            offset: entry.offset,
+            length: entry.length,
+            crc32: entry.crc32,
+        })
+    }
     return entries.map((entry) => ({
         packId: `${String(size)}px.${String(part)}.pack`,
         entry,
@@ -205,8 +228,36 @@ export async function getThumb(
  * @returns 无
  */
 export function clearThumbsForAsset(cacheRoot: string, albumId: number, assetSeq: number): void {
+    clearThumbsForAssets(cacheRoot, albumId, [assetSeq])
+}
+
+/**
+ * 批量删除若干资产在全部尺寸档位的缩略图索引，并失效内存索引。
+ *
+ * @param cacheRoot 缓存根
+ * @param albumId 相册 ID
+ * @param assetSeqs 资产序号列表
+ * @returns 无
+ */
+export function clearThumbsForAssets(
+    cacheRoot: string,
+    albumId: number,
+    assetSeqs: readonly number[],
+): void {
+    if (assetSeqs.length === 0) {
+        return
+    }
     const db = openThumbsCacheDatabase(cacheRoot)
-    db.prepare('DELETE FROM thumbs WHERE album_id = ? AND asset_seq = ?').run(albumId, assetSeq)
+    const statement = db.prepare('DELETE FROM thumbs WHERE album_id = ? AND asset_seq = ?')
+    db.transaction(() => {
+        for (const assetSeq of assetSeqs) {
+            statement.run(albumId, assetSeq)
+        }
+    })
+    for (const assetSeq of assetSeqs) {
+        invalidateThumbIndexForAsset(cacheRoot, albumId, assetSeq)
+        invalidateThumbBytes(cacheRoot, albumId, assetSeq)
+    }
 }
 
 /**

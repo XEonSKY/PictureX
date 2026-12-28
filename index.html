@@ -5,9 +5,53 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="color-scheme" content="light dark" />
         <title>PictureX</title>
+        <style>
+            html,
+            body {
+                margin: 0;
+                min-height: 100%;
+                /* 不得给 html/body 铺不透明底色：高级视觉下系统亚克力/云母要从它们后面透出来。 */
+                background: transparent;
+            }
+            #app {
+                min-height: 100vh;
+            }
+            .px-boot-shell {
+                display: grid;
+                grid-template-columns: 220px 1fr;
+                min-height: 100vh;
+                background: #101114;
+            }
+            @media (prefers-color-scheme: light) {
+                .px-boot-shell {
+                    background: #f5f6f8;
+                }
+            }
+            .px-boot-side,
+            .px-boot-main {
+                padding: 16px;
+            }
+            .px-boot-bar,
+            .px-boot-card {
+                border-radius: 8px;
+                background: rgba(128, 128, 128, 0.18);
+            }
+            .px-boot-bar {
+                height: 36px;
+                margin-bottom: 16px;
+            }
+            .px-boot-card {
+                height: 180px;
+            }
+        </style>
     </head>
     <body>
-        <div id="app"></div>
+        <div id="app">
+            <div class="px-boot-shell" aria-hidden="true">
+                <div class="px-boot-side"><div class="px-boot-bar"></div></div>
+                <div class="px-boot-main"><div class="px-boot-card"></div></div>
+            </div>
+        </div>
         <script type="module" src="/src/renderer/main.ts"></script>
     </body>
 </html>

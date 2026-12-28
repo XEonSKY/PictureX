@@ -30,6 +30,9 @@ import {
     markSystemMessagesRead,
 } from '../system/messages'
 import { clearStorageCache, readStorageInfo } from '../system/storage'
+import { getActiveDeviceProfile } from '../data/io/device-profile'
+import { getWriteMetricsSnapshot } from '../data/database/metrics'
+import { getStartupMarks } from '../util/startup-marks'
 import { type Router } from '../../renderer/contracts'
 
 /**
@@ -125,6 +128,8 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
          */
         const countOf = (status: string): number =>
             statusRows.find((row) => row.status === status)?.total ?? 0
+        // 性能面板数据：只含耗时、计数与枚举，不带路径/账号/输入内容（无 PII）。
+        const profile = getActiveDeviceProfile()
         return {
             startedAt,
             uptimeMs: Date.now() - startedAt,
@@ -148,6 +153,19 @@ export function registerSystemRoutes(router: Router, deps: SystemRouteDeps): voi
                 failed: countOf('failed'),
                 cancelled: countOf('cancelled'),
                 interrupted: countOf('interrupted'),
+            },
+            performance: {
+                startupMarks: getStartupMarks(),
+                io: getWriteMetricsSnapshot(),
+                deviceProfile: {
+                    kind: profile.kind,
+                    analysisConcurrency: profile.analysisConcurrency,
+                    importConcurrency: profile.importConcurrency,
+                    readConcurrency: profile.readConcurrency,
+                    readAheadBytes: profile.readAheadBytes,
+                    writeBatchRows: profile.writeBatchRows,
+                    mmapEnabled: profile.mmapEnabled,
+                },
             },
         }
     })

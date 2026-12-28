@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Switch } from 'antdv-next'
+import Switch from 'antdv-next/dist/switch/index'
 
 /** Switch props. */
 const props = withDefaults(

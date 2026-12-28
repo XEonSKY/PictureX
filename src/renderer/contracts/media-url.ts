@@ -13,6 +13,8 @@ export interface SignMediaUrlInput {
     readonly seq: number
     /** 缩略图尺寸，仅 thumb 使用 */
     readonly size?: number
+    /** 内容版本；存在时纳入签名并写入查询参数，使重建后的 URL 发生变化 */
+    readonly rev?: string
 }
 
 /** 校验结果。 */
@@ -25,6 +27,8 @@ export interface VerifiedMediaUrl {
     readonly seq: number
     /** 缩略图尺寸 */
     readonly size: number | null
+    /** 内容版本 */
+    readonly rev: string | null
 }
 
 /** 相册 ID 文本：本地自增正整数。 */
@@ -59,10 +63,15 @@ export function signMediaUrl(
     // 只有缩略图带尺寸；原图与查看器预览都走 full 段，尺寸固定为 null。
     const size = input.kind === 'thumb' ? (input.size ?? 256) : null
     const expiresAt = now + ttlMs
-    const payload = `${input.kind}:${input.albumId}:${String(input.seq)}:${String(size)}:${String(expiresAt)}`
+    const rev = input.rev && input.rev.length > 0 ? input.rev : null
+    const payload =
+        rev === null
+            ? `${input.kind}:${input.albumId}:${String(input.seq)}:${String(size)}:${String(expiresAt)}`
+            : `${input.kind}:${input.albumId}:${String(input.seq)}:${String(size)}:${rev}:${String(expiresAt)}`
     const signature = signPayload(secret, payload)
     const path = input.kind === 'thumb' ? `${String(size)}` : 'full'
-    return `pxasset://media/${input.kind}/${input.albumId}/${String(input.seq)}/${path}?exp=${String(expiresAt)}&sig=${signature}`
+    const revQuery = rev === null ? '' : `&rev=${encodeURIComponent(rev)}`
+    return `pxasset://media/${input.kind}/${input.albumId}/${String(input.seq)}/${path}?exp=${String(expiresAt)}${revQuery}&sig=${signature}`
 }
 
 /**
@@ -105,12 +114,17 @@ export function verifyMediaUrl(
     }
     const expiresAt = Number(parsed.searchParams.get('exp'))
     const signature = parsed.searchParams.get('sig')
+    const revParam = parsed.searchParams.get('rev')
+    const rev = revParam === null || revParam === '' ? null : revParam
     if (!Number.isFinite(expiresAt) || !signature || expiresAt <= now) {
         return null
     }
-    const payload = `${kind}:${album}:${String(seq)}:${String(size)}:${String(expiresAt)}`
+    const payload =
+        rev === null
+            ? `${kind}:${album}:${String(seq)}:${String(size)}:${String(expiresAt)}`
+            : `${kind}:${album}:${String(seq)}:${String(size)}:${rev}:${String(expiresAt)}`
     if (!verifyPayload(secret, payload, signature)) {
         return null
     }
-    return { kind, albumId: Number(album), seq, size }
+    return { kind, albumId: Number(album), seq, size, rev }
 }

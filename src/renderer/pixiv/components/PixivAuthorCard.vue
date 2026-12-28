@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PixivAuthorDetail } from '../../contracts'
-import { PxButton, PxIcon } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import PixivAvatar from './PixivAvatar.vue'
 import { getPixivAuthor, refreshPixivAuthorProfile, setPixivFollowing } from '../api/pixiv'
 import { t } from '../../util/i18n'

@@ -1,4 +1,12 @@
-import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
+import {
+    computed,
+    getCurrentScope,
+    onScopeDispose,
+    ref,
+    shallowRef,
+    triggerRef,
+    type Ref,
+} from 'vue'
 import type { AlbumSummary, AssetSummary } from '../../contracts'
 import type { AlbumTab } from '../../components/home/types'
 import { appEventDetail } from '../app-events'
@@ -151,8 +159,9 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         closeViewer,
         clearSelection,
     } = options
-    const assets = ref<AssetSummary[]>([])
-    const favorites = ref<AssetSummary[]>([])
+    // 资产数组只做整页替换/尾部追加，浅响应避免为每条摘要建立深层 Proxy。
+    const assets = shallowRef<AssetSummary[]>([])
+    const favorites = shallowRef<AssetSummary[]>([])
     const assetCursor = ref<string | null>(null)
     const favoritesCursor = ref<string | null>(null)
     const assetStart = ref(0)
@@ -357,6 +366,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
                 state.items.value = page.items
             } else {
                 state.items.value = nextAssetPageItems(state.items.value, page.items, append)
+                triggerRef(state.items)
                 if (!append) {
                     state.start.value = 0
                 }
@@ -540,10 +550,13 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
                 break
             }
         }
-        await loadAlbums()
-        const current = albums.value.find((item) => item.id === album.id)
-        if (current) {
-            activeAlbum.value = current
+        // 后台窗口刷新不再无条件重拉整张相册列表；仅用户显式全量刷新时同步摘要。
+        if (preserveLoaded) {
+            await loadAlbums()
+            const current = albums.value.find((item) => item.id === album.id)
+            if (current) {
+                activeAlbum.value = current
+            }
         }
     }
 

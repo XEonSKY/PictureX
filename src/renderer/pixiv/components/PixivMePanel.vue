@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { PixivMe, PixivOnlineWork, PixivUserBrief } from '../../contracts'
-import { Card } from 'antdv-next'
-import {
-    PxButton,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxSegmented,
-    PxSkeleton,
-    PxStatePanel,
-} from '../../design-system'
+import Card from 'antdv-next/dist/card/index'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxSegmented from '../../design-system/components/PxSegmented.vue'
+import PxSkeleton from '../../design-system/components/PxSkeleton.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import PixivGridView from './PixivGridView.vue'

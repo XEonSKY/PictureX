@@ -1,4 +1,5 @@
-import { mkdirSync, existsSync, renameSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
+import { rename as renameFile, stat as statFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
@@ -12,9 +13,11 @@ import {
     textValue,
 } from '../renderer/contracts'
 import { LruMap, setCoreLogger } from './data/util'
+import { nowSeconds } from './data/util/time'
 import { DATA_LAYOUT_DIRS } from './data/util/data-layout'
 import { registerPixivModule } from './domain/pixiv'
 import { closeAllPixivCacheDatabases } from './domain/pixiv/cache-db'
+import { stopProfileImageAccessFlush } from './domain/pixiv/profile-pack'
 import { ensureLooseAlbum, populateLooseThumb } from './data/album/loose'
 import { startAlbumAutoWatch } from './data/album/auto-watch'
 import { openAppDatabase } from './data/database'
@@ -36,6 +39,7 @@ import { type TaskSummary } from '../renderer/contracts'
 import { analyzeAssetFile, countPendingAnalysis, resolveFfmpegPath } from './data/media'
 import { renderThumbnail } from './data/media/image'
 import { configureThumbRenderPool } from './data/media/thumbs/render'
+import { compactThumbPacks } from './data/media/thumbs/gc'
 import {
     VideoTranscodeQueue,
     detectAvailableEncoders,
@@ -44,14 +48,18 @@ import {
     type VideoEncoderChoice,
     type VideoProbe,
 } from './data/media/video'
-import { closeAllVideoCacheConnections } from './data/media/video/cache'
 import {
-    applyAssetTagIds,
-    mergeAssetTagIds,
-    removeAssetTagIds,
-    resolveTagIds,
-    getGlobalTag,
-} from './data/tags'
+    closeAllVideoCacheConnections,
+    startVideoAccessFlush,
+    stopVideoAccessFlush,
+} from './data/media/video/cache'
+import { startThumbAccessFlush, stopThumbAccessFlush } from './data/media/thumbs/access-lru'
+import { invalidateFdPool } from './data/io/fd-pool'
+import { initializeActiveDeviceProfile } from './data/io/device-profile'
+import { flushAlbumIndexJsonWrites } from './data/album/index-json'
+import { cleanupOrphanCacheFiles } from './system/cache-maintenance'
+import { ComputeBudget, withComputeBudget } from './compute/budget'
+import { resolveTagIds, getGlobalTag, parseTagId } from './data/tags'
 import { getSettingsStore } from './data/settings'
 import { configureNetwork } from './data/net/proxy'
 import { describeFetchError } from './data/net/errors'
@@ -82,6 +90,8 @@ import {
 
 /** 慢请求告警阈值（毫秒）：超过该耗时的请求记一条告警日志；设 5s 避免把代理超时当慢请求。 */
 const slowRequestThresholdMs = 5000
+/** 只有显式调试级别才为每个请求构造耗时日志字符串，生产热路径零格式化分配。 */
+const debugRequestLogsEnabled = process.env['PX_LOG_LEVEL'] === 'debug'
 
 /** 引擎日志接口。 */
 export interface EngineLogger {
@@ -259,36 +269,54 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     // 外部模块登记的任务重启逻辑；引擎不感知具体任务类型。
     const taskLaunchers = new Map<string, (task: TaskSummary) => void>()
     const mediaCacheRoot = join(options.dataDir, DATA_LAYOUT_DIRS.cache)
+    // DS-05/DS-06：派生缓存孤儿临时文件延后到启动后异步清理，避免阻塞首屏；
+    // 仍在追加的新临时文件由 24 小时保留窗口保护。
+    const orphanCleanupTimer = setTimeout(() => {
+        void cleanupOrphanCacheFiles(mediaCacheRoot).catch(() => undefined)
+    }, 2_500)
+    orphanCleanupTimer.unref?.()
     // 视频转码串行执行：多路 x264 会把 CPU 吃满，拖慢渲染进程与协议响应。
     const videoTranscodeQueue = new VideoTranscodeQueue({
-        ffmpegPath: resolveFfmpegPath(),
+        // 首次真正需要转码时才解析 ffmpeg，启动期不做 spawnSync('-version')。
+        ffmpegPath: () => resolveFfmpegPath(),
         logger,
     })
-    // 视频编码器懒加载：启动后检测一次可用编码器，检测结果就绪前先用软件编码，
-    // 不阻塞启动，也不让首个视频请求等待 ffmpeg 探测；路由每次转码时惰性读取最新值。
+    // 视频编码器懒加载：首次转码请求才检测，结果就绪前先用软件编码，启动期不起子进程。
     let videoEncoder: VideoEncoderChoice = softwareEncoder
-    void detectAvailableEncoders(resolveFfmpegPath())
-        .then((available) => {
-            videoEncoder = selectVideoEncoder(available, process.env.PX_VIDEO_ENCODER)
-            logger.info(
-                videoEncoder.hardware
-                    ? `视频转码启用硬件编码 ${videoEncoder.name}`
-                    : '未检测到可用的硬件视频编码器，使用软件编码 libx264',
-            )
-        })
-        .catch((error: unknown) => {
-            logger.warn('Video encoder detection failed; using software encoding', error)
-        })
+    let encoderDetectionStarted = false
+    function detectVideoEncoderOnce(): VideoEncoderChoice {
+        if (!encoderDetectionStarted) {
+            encoderDetectionStarted = true
+            void detectAvailableEncoders(resolveFfmpegPath())
+                .then((available) => {
+                    videoEncoder = selectVideoEncoder(available, process.env.PX_VIDEO_ENCODER)
+                    logger.info(
+                        videoEncoder.hardware
+                            ? `视频转码启用硬件编码 ${videoEncoder.name}`
+                            : '未检测到可用的硬件视频编码器，使用软件编码 libx264',
+                    )
+                })
+                .catch((error: unknown) => {
+                    logger.warn('Video encoder detection failed; using software encoding', error)
+                })
+        }
+        return videoEncoder
+    }
     // 转码进度轮询会重复请求同一路由，探测结果按「路径 + 大小 + 修改时间」缓存，避免反复起 ffmpeg。
     /** 浏览器原生可直接播放的容器：探测不可用时按原文件直出。 */
     const chromiumPlayableContainers = new Set(['mp4', 'm4v', 'webm'])
 
     const videoProbeCache = new Map<string, VideoProbe>()
     const computeCores = Math.max(2, availableParallelism() - 1)
+    // I-06：哈希/分析/编码共享同一个全局限额，不超过 cores-1；各池自己的容量只作为上限。
+    const computeBudget = new ComputeBudget(computeCores)
+    // HD-01：启动时按环境覆盖或一次小样本随机读延迟选择介质配置，
+    // 再据此收紧哈希/分析/缩略图并发；后续读路径与 PRAGMA 读取同一活动配置。
+    const deviceProfile = await initializeActiveDeviceProfile({ dataDir: options.dataDir })
     // 并发上限要为渲染进程留出核心：哈希与图像分析同时满载会把 IPC 与图片解码饿死，
     // 表现就是导入期间界面整体卡顿。哈希是纯 CPU 计算，4 路已能跑满磁盘读取。
     const hashPoolOptions = {
-        size: Math.min(4, computeCores),
+        size: Math.min(4, deviceProfile.importConcurrency, computeCores),
         workerFile: 'hash-worker.js',
         inline: (task: ComputeTask) => {
             const destinationPath = task.payload['destinationPath']
@@ -302,7 +330,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
     // 每个分析任务内部还有 sharp/libvips 的 4 条线程，因此这里限制为 2 路：
     // 2 × 4 = 8 线程，留出核心给渲染进程、缩略图协议与 IPC 请求。
     const analyzePoolOptions = {
-        size: Math.min(2, computeCores),
+        size: Math.min(2, deviceProfile.analysisConcurrency, computeCores),
         workerFile: 'analyze-worker.js',
         inline: (task: ComputeTask) =>
             analyzeAssetFile({
@@ -313,16 +341,22 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             }),
         label: '资产分析',
     }
-    const hashPool: ComputePoolLike =
+    const rawHashPool: ComputePoolLike =
         options.computePools?.hash ?? createComputePool(hashPoolOptions)
-    const analyzePool: ComputePoolLike =
+    const rawAnalyzePool: ComputePoolLike =
         options.computePools?.analyze ?? createComputePool(analyzePoolOptions)
+    const hashPool = withComputeBudget(rawHashPool, computeBudget)
+    const analyzePool = withComputeBudget(rawAnalyzePool, computeBudget)
     // 缩略图按需生成与预热统一进编码 worker：主线程只做调度与 pack 写入，
     // worker 不可用或测试未构建产物时由 ComputePool 自动内联回退。
-    const encodePool: ComputePoolLike =
+    const rawEncodePool: ComputePoolLike =
         options.computePools?.encode ??
         createComputePool({
-            size: Math.min(6, computeCores),
+            size: Math.min(
+                6,
+                computeCores,
+                deviceProfile.kind === 'ssd' ? 6 : Math.max(1, deviceProfile.analysisConcurrency),
+            ),
             workerFile: 'encode-worker.js',
             label: '缩略图编码',
             inline: async (task: ComputeTask) => {
@@ -334,6 +368,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 return { data: new Uint8Array(data) }
             },
         })
+    const encodePool = withComputeBudget(rawEncodePool, computeBudget)
     configureThumbRenderPool(encodePool)
     logger.info('app.db opened', { dbPath })
 
@@ -542,16 +577,36 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             albumId,
             tagRows.map((row) => row.name),
         )
+        const store = openAlbumStore(database, albumId)
         const assetRows = readAliveSeqs(albumId, seqs)
+        const localTagIds = resolvedTagIds
+            .map((id) => parseTagId(id, albumId))
+            .filter((ref): ref is { albumId: number; tagId: number } => ref?.albumId === albumId)
+            .map((ref) => ref.tagId)
+        const targetTagIds = new Set(localTagIds)
         let affected = 0
-        openAlbumStore(database, albumId).transaction(() => {
+        store.transaction(() => {
             for (const row of assetRows) {
                 if (mode === 'add') {
-                    mergeAssetTagIds(database, albumId, row.seq, resolvedTagIds)
+                    for (const tagId of localTagIds) {
+                        store.attachTag(row.seq, tagId, nowSeconds())
+                    }
                 } else if (mode === 'remove') {
-                    removeAssetTagIds(database, albumId, row.seq, resolvedTagIds)
+                    for (const tagId of localTagIds) {
+                        store.detachTag(row.seq, tagId)
+                    }
                 } else {
-                    applyAssetTagIds(database, albumId, row.seq, resolvedTagIds)
+                    const existing = new Set(store.listFileTagIds(row.seq))
+                    for (const tagId of existing) {
+                        if (!targetTagIds.has(tagId)) {
+                            store.detachTag(row.seq, tagId)
+                        }
+                    }
+                    for (const tagId of targetTagIds) {
+                        if (!existing.has(tagId)) {
+                            store.attachTag(row.seq, tagId, nowSeconds())
+                        }
+                    }
                 }
                 affected += 1
             }
@@ -593,10 +648,18 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             }
             let updated = 0
             const plan: { seq: number; oldPath: string; newPath: string; nextKey: string }[] = []
-            ordered.forEach((seq, index) => {
+            const pathExists = async (target: string): Promise<boolean> => {
+                try {
+                    await statFile(target)
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            for (const [index, seq] of ordered.entries()) {
                 const file = files.get(seq)
                 if (!file) {
-                    return
+                    continue
                 }
                 const rawExt = file.filename.includes('.')
                     ? file.filename.slice(file.filename.lastIndexOf('.'))
@@ -605,19 +668,23 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                 const nextKey = `${template.prefix}${serial}${rawExt}`
                 if (nextKey === file.storage_key) {
                     updated += 1
-                    return
+                    continue
                 }
                 const oldPath = join(record.path, file.storage_key)
                 const newPath = join(record.path, nextKey)
-                if (existsSync(newPath) || !existsSync(oldPath)) {
-                    return
+                const [targetExists, sourceExists] = await Promise.all([
+                    pathExists(newPath),
+                    pathExists(oldPath),
+                ])
+                if (targetExists || !sourceExists) {
+                    continue
                 }
                 plan.push({ seq, oldPath, newPath, nextKey })
-            })
+            }
             const moved: { oldPath: string; newPath: string }[] = []
             try {
                 for (const item of plan) {
-                    renameSync(item.oldPath, item.newPath)
+                    await renameFile(item.oldPath, item.newPath)
                     moved.push({ oldPath: item.oldPath, newPath: item.newPath })
                 }
                 store.transaction(() => {
@@ -629,7 +696,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             } catch (error) {
                 for (const item of moved.reverse()) {
                     try {
-                        renameSync(item.newPath, item.oldPath)
+                        await renameFile(item.newPath, item.oldPath)
                     } catch (rollbackError) {
                         logger.warn('Failed to roll back renamed asset file', {
                             albumId,
@@ -973,6 +1040,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         }
     >()
     let libraryFlushTimer: ReturnType<typeof setTimeout> | null = null
+    let resumeScheduleTimer: ReturnType<typeof setTimeout> | null = null
+    let linkedSweepTimer: ReturnType<typeof setTimeout> | null = null
+    let thumbGcTimer: ReturnType<typeof setTimeout> | null = null
     /** 启动后待分析相册调度定时器。 */
     let analysisScheduleTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -1019,7 +1089,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
             pending.seqs.add(seq)
         }
         if (libraryFlushTimer === null) {
-            libraryFlushTimer = setTimeout(flushLibraryChanges, 0)
+            // R-13：200ms 窗口合并同相册同类型事件，批量删除/恢复不会让渲染层反复整页刷新。
+            libraryFlushTimer = setTimeout(flushLibraryChanges, 200)
+            libraryFlushTimer.unref?.()
         }
     }
 
@@ -1070,6 +1142,14 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         stopAlbumAutoWatch = startAlbumAutoWatch({
             database,
             logger,
+            isBusy: () =>
+                taskCenter
+                    .list({ limit: 100 })
+                    .items.some(
+                        (item) =>
+                            item.status === 'running' &&
+                            (item.type === 'import' || item.type === 'analyze'),
+                    ),
             onChanged: (albumId, changed) => {
                 libraryEvents.albumUpdated(albumId)
                 const changedAlbum = getAlbumRecord(database, albumId)
@@ -1145,7 +1225,7 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         mediaCacheRoot,
         videoProbeCache,
         chromiumPlayableContainers,
-        getVideoEncoder: () => videoEncoder,
+        getVideoEncoder: detectVideoEncoderOnce,
         videoTranscodeQueue,
         resolveAssetFile,
         readCachedTotal,
@@ -1228,8 +1308,36 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
      * 自动续跑必须等 Pixiv 任务重启器登记完成：Pixiv 同步 / 补全等自有任务类型在注册阶段
      * 才登记重启器，提前续跑会因「引擎不认识该任务类型」而失败，用户的同步任务就再也接不上。
      */
-    resumeInterruptedTasks()
-    schedulePendingAlbumAnalysis()
+    // 自动续跑与分析补全延后到首屏空闲之后执行；默认关闭时 resumeInterruptedTasks 会立即返回。
+    resumeScheduleTimer = setTimeout(() => {
+        resumeScheduleTimer = null
+        if (closing) {
+            return
+        }
+        resumeInterruptedTasks()
+        schedulePendingAlbumAnalysis()
+    }, 3_000)
+    resumeScheduleTimer.unref?.()
+    // 关联相册失效清理移出首次图库请求：启动后空闲分片扫描，不阻塞首帧。
+    linkedSweepTimer = setTimeout(() => {
+        linkedSweepTimer = null
+        if (!closing) {
+            void reader.sweepLinkedAlbumsThrottled()
+        }
+    }, 5_000)
+    linkedSweepTimer.unref?.()
+    // 后台 GC 延迟到启动一分钟后，一次性按阈值回收删除留下的死字节，不在删除/首屏路径同步重写。
+    thumbGcTimer = setTimeout(() => {
+        thumbGcTimer = null
+        if (!closing) {
+            void compactThumbPacks(options.dataDir).catch((error: unknown) => {
+                logger.warn('Background thumb pack compaction failed', error)
+            })
+        }
+    }, 60_000)
+    thumbGcTimer.unref?.()
+    startThumbAccessFlush()
+    startVideoAccessFlush()
 
     return {
         dataDir: options.dataDir,
@@ -1245,7 +1353,9 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
                     return
                 }
                 // 成功请求记为 DEBUG：默认不落盘也不刷控制台，排查时用 PX_LOG_LEVEL=debug 打开。
-                logger.debug(`${envelope.command} ${cost.toFixed(1)}ms`)
+                if (debugRequestLogsEnabled) {
+                    logger.debug(`${envelope.command} ${cost.toFixed(1)}ms`)
+                }
             })
         },
         checkpoint: () => {
@@ -1298,6 +1408,18 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         if (libraryFlushTimer !== null) {
             clearTimeout(libraryFlushTimer)
             libraryFlushTimer = null
+        }
+        if (resumeScheduleTimer !== null) {
+            clearTimeout(resumeScheduleTimer)
+            resumeScheduleTimer = null
+        }
+        if (linkedSweepTimer !== null) {
+            clearTimeout(linkedSweepTimer)
+            linkedSweepTimer = null
+        }
+        if (thumbGcTimer !== null) {
+            clearTimeout(thumbGcTimer)
+            thumbGcTimer = null
         }
         flushLibraryChanges()
         // 先取消延迟扫描，再停任务与关库：否则后台 sweep 会在库关闭后触发未处理拒绝。
@@ -1360,8 +1482,13 @@ export async function createEngine(options: EngineOptions): Promise<Engine> {
         void hashPool.close()
         void analyzePool.close()
         void encodePool.close()
+        stopThumbAccessFlush()
+        stopVideoAccessFlush()
+        flushAlbumIndexJsonWrites()
+        void invalidateFdPool()
         closeAllAlbumStores()
         closeAllThumbsDatabases()
+        stopProfileImageAccessFlush()
         closeAllPixivCacheDatabases()
         closeAllVideoCacheConnections()
         database.close()

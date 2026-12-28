@@ -1,5 +1,5 @@
 import type { Settings } from '../../contracts'
-import { getSettingsRoute, updateSettingsRoute } from '../../contracts'
+import { getSettingsRoute, updateSettingsRoute } from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /**

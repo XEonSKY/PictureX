@@ -1,7 +1,7 @@
-import { statSync, existsSync } from 'node:fs'
-import { rename as renameFile } from 'node:fs/promises'
+import { statSync } from 'node:fs'
+import { rename as renameFile, stat as statFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { isAbsolute, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import {
     AppError,
     batchAssetsRoute,
@@ -31,13 +31,13 @@ import {
     assetIdOf,
     buildMediaUrl,
     getAssetRow,
-    invalidateMediaUrlCache,
+    invalidateMediaUrlCacheForAsset,
     needsPreviewTranscode,
     toAssetSummary,
 } from '../asset-rows'
 import { openAlbumStore, type AlbumFileRow } from '../data/album/album-store'
+import { listAssetRowFromSql, type AssetListRow } from './library-query'
 import { getAlbumRecord } from '../data/album/registry'
-import { probeImageSize } from '../data/import/probe'
 import { parseTagId } from '../data/tags/tags'
 import { resolveInsideRoot } from '../data/util'
 import { fromUnixSeconds } from '../data/util/time'
@@ -51,6 +51,12 @@ import {
 } from '../data/media/thumbs/read'
 import { putThumb } from '../data/media/thumbs/cache'
 import { clearThumbsForAsset } from '../data/media/thumbs/cache'
+import {
+    ThumbQueueAbortedError,
+    ThumbQueueBusyError,
+    ThumbSlotQueue,
+} from '../data/media/thumbs/slot-queue'
+import { preloadThumbIndex } from '../data/media/thumbs/thumb-index'
 import { ensureThumbnailCapacity, estimateThumbnailBytes } from '../data/media/thumbs/quota'
 import { getSettingsStore } from '../data/settings'
 import { renderThumbShared, renderThumbnailOffthread } from '../data/media/thumbs/render'
@@ -59,7 +65,9 @@ import { isLooseAlbum } from '../data/album/loose'
 import { withAlbumRecordWriteLock } from '../data/locks'
 import { copyAssetToAlbum, rewriteAsset } from '../data/media/asset-write'
 import { getOrCreateMachineId } from '../data/id'
-import { resolveFfmpegPath } from '../data/media'
+import { resolveFfprobePath } from '../data/media'
+import { probeImageMetadata } from '../data/media/image'
+import { scheduleDimensionProbe } from './dimension-queue'
 import type { ThumbSize } from '../data/media/thumbs/paths'
 import {
     getVideoSprite,
@@ -145,18 +153,32 @@ export interface AssetRouteDeps {
  * @param filePath 原图绝对路径
  * @returns 可读标签；无法判断时为 null
  */
+const colorSpaceCache = new Map<string, string | null>()
+
 async function readColorSpaceLabel(filePath: string): Promise<string | null> {
     try {
+        const info = await statFile(filePath).catch(() => null)
+        const key = info ? `${filePath}:${String(info.size)}:${String(info.mtimeMs)}` : filePath
+        if (colorSpaceCache.has(key)) {
+            return colorSpaceCache.get(key) ?? null
+        }
         const { default: sharp } = await import('sharp')
         const metadata = await sharp(filePath).metadata()
         const space = metadata.space ?? null
+        let label: string | null
         if (metadata.icc) {
-            return space === null ? 'ICC' : `ICC · ${space}`
+            label = space === null ? 'ICC' : `ICC · ${space}`
+        } else if (space === null) {
+            label = null
+        } else {
+            label = space === 'srgb' ? 'sRGB' : space
         }
-        if (space === null) {
-            return null
+        if (colorSpaceCache.size >= 512) {
+            const oldest = colorSpaceCache.keys().next().value
+            if (oldest !== undefined) colorSpaceCache.delete(oldest)
         }
-        return space === 'srgb' ? 'sRGB' : space
+        colorSpaceCache.set(key, label)
+        return label
     } catch {
         return null
     }
@@ -194,93 +216,14 @@ function extensionOf(filename: string): string {
     return dot >= 0 ? filename.slice(dot + 1) : ''
 }
 
-/**
- * 为尚未完成分析的相册占位资产补读真实尺寸。
- *
- * 关联大目录时只登记文件信息，尺寸由后台分析补齐；瀑布流首次展示当前页时
- * 先按需探测这一页的图片头，避免整页按 1×1 占位排版，同时把结果写回资产库。
- *
- * @param database 应用数据库
- * @param rows 当前页资产行（按返回顺序）
- * @returns 补齐尺寸后的资产行
- */
-async function resolvePlaceholderAssetSizes(
-    database: AppDatabase,
-    rows: readonly AlbumFileRow[],
-): Promise<AlbumFileRow[]> {
-    const placeholders = rows.filter((row) => row.width <= 1 || row.height <= 1)
-    if (placeholders.length === 0) {
-        return [...rows]
+/** 异步判断路径是否存在，避免重命名热路径做同步 fs。 */
+async function pathExists(target: string): Promise<boolean> {
+    try {
+        await statFile(target)
+        return true
+    } catch {
+        return false
     }
-    const byAlbum = new Map<number, AlbumFileRow[]>()
-    for (const row of placeholders) {
-        const list = byAlbum.get(row.album_id) ?? []
-        list.push(row)
-        byAlbum.set(row.album_id, list)
-    }
-    const resolved = new Map<string, { width: number; height: number }>()
-    /** 单页占位探测并发上限：避免为补齐尺寸瞬间拉起上百个 sharp/ffprobe 任务。 */
-    const probeConcurrency = 8
-    await Promise.all(
-        [...byAlbum].map(async ([albumId, items]) => {
-            const album = getAlbumRecord(database, albumId)
-            if (!album || (album.type !== 'link' && album.type !== 'normal') || album.path === '') {
-                return
-            }
-            const store = openAlbumStore(database, albumId)
-            const patches: Array<{ seq: number; width: number; height: number }> = []
-            let cursor = 0
-            const worker = async (): Promise<void> => {
-                while (cursor < items.length) {
-                    const row = items[cursor]
-                    cursor += 1
-                    if (!row) {
-                        continue
-                    }
-                    const path = isAbsolute(row.storage_key)
-                        ? row.storage_key
-                        : resolve(album.path, row.storage_key)
-                    let size: { width: number; height: number } | null = null
-                    try {
-                        if (row.kind === 'video') {
-                            const probe = await probeVideoFile(path)
-                            size = {
-                                width: Math.max(1, probe.width),
-                                height: Math.max(1, probe.height),
-                            }
-                        } else {
-                            size = await probeImageSize(path)
-                        }
-                    } catch {
-                        size = null
-                    }
-                    if (!size || size.width <= 0 || size.height <= 0) {
-                        continue
-                    }
-                    patches.push({ seq: row.file_id, width: size.width, height: size.height })
-                    resolved.set(`${String(row.album_id)}:${String(row.file_id)}`, size)
-                }
-            }
-            await Promise.all(
-                Array.from({ length: Math.min(probeConcurrency, items.length) }, () => worker()),
-            )
-            if (patches.length > 0) {
-                // 同页尺寸回写合并为一个事务，避免 200 次独立提交。
-                store.transaction(() => {
-                    for (const patch of patches) {
-                        store.updateFileExt(patch.seq, { width: patch.width, height: patch.height })
-                    }
-                })
-            }
-        }),
-    )
-    if (resolved.size === 0) {
-        return [...rows]
-    }
-    return rows.map((row) => {
-        const size = resolved.get(`${String(row.album_id)}:${String(row.file_id)}`)
-        return size ? { ...row, ...size } : row
-    })
 }
 
 /**
@@ -307,7 +250,8 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         videoTranscodeQueue,
         resolveAssetFile,
         invalidateTotalCache,
-        sweepLinkedAlbumsThrottled,
+        readCachedTotal,
+        rememberCachedTotal,
         refreshAlbumCounts,
         tagAssetsInBatch,
         renameAssetsInBatch,
@@ -317,6 +261,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         parseTagIds,
         escapeLike,
     } = deps
+    const thumbCacheRoot = join(options.dataDir, 'cache')
 
     /** 读取资产行并抛出 NOT_FOUND。 */
     const requireFile = (albumId: number, seq: number, activeOnly = false): AlbumFileRow => {
@@ -325,6 +270,49 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             throw new AppError('NOT_FOUND', '资产不存在或已移入回收站')
         }
         return row
+    }
+
+    /**
+     * 把列表里仍缺宽高的图片排入有界后台队列；首屏只返回占位，不阻塞探测。
+     *
+     * @param albumId 相册 ID
+     * @param rows 当前页资产行
+     * @returns 无
+     */
+    const scheduleMissingDimensions = (
+        albumId: number,
+        rows: readonly Pick<
+            AlbumFileRow,
+            'file_id' | 'storage_key' | 'kind' | 'width' | 'height'
+        >[],
+    ): void => {
+        let scheduled = 0
+        const location = albumLocation(database, albumId)
+        for (const row of rows) {
+            if (scheduled >= 32) break
+            if (row.kind !== 'image' || (row.width > 0 && row.height > 0)) continue
+            let resolved: { path: string }
+            try {
+                resolved = resolveAssetFile(location.rootPath, location.kind, row.storage_key)
+            } catch {
+                continue
+            }
+            const queued = scheduleDimensionProbe(
+                `${String(albumId)}:${String(row.file_id)}`,
+                async () => {
+                    const store = openAlbumStore(database, albumId)
+                    const current = store.getFile(row.file_id, false)
+                    if (!current) return
+                    const metadata = await probeImageMetadata(resolved.path).catch(() => null)
+                    if (!metadata || metadata.width <= 0 || metadata.height <= 0) return
+                    store.updateFileExt(row.file_id, {
+                        width: metadata.width,
+                        height: metadata.height,
+                    })
+                },
+            )
+            if (queued) scheduled += 1
+        }
     }
 
     router.on(listAssetsRoute, async (ctx) => {
@@ -348,7 +336,8 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         const store = openAlbumStore(database, albumId)
         const trash = ctx.query.trash === 'true'
         const tagRefs = parseTagIds(ctx.query.tagId, ctx.query.tagIds)
-        const keyword = (ctx.query.search ?? '').trim().toLowerCase()
+        const keywordRaw = (ctx.query.search ?? '').trim()
+        const keyword = keywordRaw.toLowerCase()
         const refs: number[] = []
         for (const raw of tagRefs) {
             const ref = parseTagId(raw, store.albumId)
@@ -364,11 +353,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         const directionSql = ascendingKeys ? 'ASC' : 'DESC'
         const operatorSql = ascendingKeys ? '>' : '<'
         const orderExpr =
-            sortKey === 'addedAt'
-                ? 'f.added_at'
-                : sortKey === 'seq'
-                  ? 'f.file_id'
-                  : 'COALESCE(e.taken_at, f.added_at)'
+            sortKey === 'addedAt' ? 'f.added_at' : sortKey === 'seq' ? 'f.file_id' : 'f.sort_at'
         const fromSql = `FROM album_files f
             LEFT JOIN album_file_exts e ON e.album_id = f.album_id AND e.file_id = f.file_id`
         const conditions = [
@@ -379,26 +364,42 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         if (ctx.query.favorite === 'true') {
             conditions.push('f.favorite = 1')
         }
-        for (const tagId of refs) {
-            conditions.push(`EXISTS (
-                SELECT 1 FROM album_file_tags ft
-                WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id AND ft.tag_id = ?
+        if (refs.length > 0) {
+            // 多标签 AND 用一次分组计数，避免每个标签一条相关 EXISTS 重复探测同一行。
+            const placeholders = refs.map(() => '?').join(', ')
+            conditions.push(`f.file_id IN (
+                SELECT ft.file_id FROM album_file_tags ft
+                WHERE ft.album_id = f.album_id AND ft.tag_id IN (${placeholders})
+                GROUP BY ft.file_id HAVING COUNT(DISTINCT ft.tag_id) = ?
             )`)
-            filterParams.push(tagId)
+            filterParams.push(...refs, refs.length)
         }
         if (keyword.length > 0) {
             const pattern = `%${escapeLike(keyword)}%`
-            conditions.push(`(LOWER(f.storage_key) LIKE ? ESCAPE '\\' OR EXISTS (
+            const ftsUsable = Array.from(keywordRaw).length >= 3
+            const nameCondition = ftsUsable
+                ? `f.file_rowid IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)`
+                : `f.storage_key LIKE ? ESCAPE '\\'`
+            conditions.push(`(${nameCondition} OR EXISTS (
                 SELECT 1 FROM album_file_tags ft
                 JOIN album_tags t ON t.album_id = ft.album_id AND t.tag_id = ft.tag_id
                 WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id
-                  AND (LOWER(t.name) LIKE ? ESCAPE '\\' OR LOWER(t.display_name) LIKE ? ESCAPE '\\')
+                  AND (t.name LIKE ? ESCAPE '\\' OR t.display_name LIKE ? ESCAPE '\\')
             ))`)
-            filterParams.push(pattern, pattern, pattern)
+            filterParams.push(
+                ftsUsable ? `"${keywordRaw.replaceAll('"', '""')}"` : pattern,
+                pattern,
+                pattern,
+            )
         }
-        const totalRow = store
-            .prepare(`SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`)
-            .get(...filterParams) as { total: number } | undefined
+        const totalKey = `${String(store.albumId)}:${conditions.join('|')}:${filterParams.join(',')}`
+        const total = readCachedTotal(totalKey, () => {
+            const row = store
+                .prepare(`SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`)
+                .get(...filterParams) as { total: number } | undefined
+            return Number(row?.total ?? 0)
+        })
+        rememberCachedTotal(totalKey, total)
         const pageConditions = [...conditions]
         const pageParams: Array<string | number> = [...filterParams]
         if (cursor) {
@@ -407,7 +408,12 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             )
             pageParams.push(cursor.time, cursor.time, cursorSeq)
         }
-        let pageSql = `SELECT f.file_id AS file_id ${fromSql}
+        // 列表只投影摘要所需列，不读取 meta_json/sha256/phash 等详情字段。
+        let pageSql = `SELECT f.album_id AS album_id, f.file_id AS file_id, f.storage_key AS storage_key,
+            f.kind AS kind, f.size AS size, f.added_at AS added_at,
+            f.favorite AS favorite, f.deleted_at AS deleted_at,
+            COALESCE(e.width, 0) AS width, COALESCE(e.height, 0) AS height,
+            e.taken_at AS taken_at ${fromSql}
             WHERE ${pageConditions.join(' AND ')}
             ORDER BY ${orderExpr} ${directionSql}, f.file_id ${directionSql}
             LIMIT ?`
@@ -416,28 +422,27 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             pageSql += ' OFFSET ?'
             pageParamsWithLimit.push(offset)
         }
-        const idRows = store.prepare(pageSql).all(...pageParamsWithLimit) as {
-            file_id: number
-        }[]
-        const page = idRows.slice(0, limit).flatMap((row) => {
-            const file = store.getFile(Number(row.file_id), true)
-            return file === undefined ? [] : [file]
-        })
+        const idRows = store.prepare(pageSql).all(...pageParamsWithLimit) as Record<
+            string,
+            unknown
+        >[]
+        const page = idRows.slice(0, limit).map(listAssetRowFromSql)
         const last = page.at(-1)
-        const sortValueOf = (file: AlbumFileRow): number =>
+        const sortValueOf = (file: AssetListRow): number =>
             sortKey === 'addedAt'
                 ? file.added_at
                 : sortKey === 'seq'
                   ? file.file_id
                   : (file.taken_at ?? file.added_at)
-        const visibleRows = await resolvePlaceholderAssetSizes(database, page)
+        preloadThumbIndex(thumbCacheRoot, store.albumId)
+        scheduleMissingDimensions(store.albumId, page)
         return {
-            items: visibleRows.map((row) => toAssetSummary(mediaSecret, row)),
+            items: page.map((row) => toAssetSummary(mediaSecret, row, thumbCacheRoot)),
             nextCursor:
                 idRows.length > limit && last
                     ? `${String(sortValueOf(last))}:${String(last.file_id)}`
                     : null,
-            total: Number(totalRow?.total ?? 0),
+            total,
         }
     })
 
@@ -445,7 +450,6 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         if (ctx.signal.aborted) {
             throw new AppError('UNAVAILABLE', '请求已取消')
         }
-        void sweepLinkedAlbumsThrottled()
         const limit = ctx.query.limit
         const cursor = ctx.query.cursor ? decodeLibraryCursor(ctx.query.cursor) : null
         if (ctx.query.cursor && cursor === null) {
@@ -464,9 +468,17 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             favoriteOnly,
             pixivOnly,
         })
-        const visibleRows = await resolvePlaceholderAssetSizes(database, result.rows)
+        for (const albumId of new Set(result.rows.map((row) => row.album_id))) {
+            preloadThumbIndex(thumbCacheRoot, albumId)
+        }
+        for (const albumId of new Set(result.rows.map((row) => row.album_id))) {
+            scheduleMissingDimensions(
+                albumId,
+                result.rows.filter((row) => row.album_id === albumId),
+            )
+        }
         return {
-            items: visibleRows.map((row) => toAssetSummary(mediaSecret, row)),
+            items: result.rows.map((row) => toAssetSummary(mediaSecret, row, thumbCacheRoot)),
             nextCursor: result.nextCursor,
             total: result.total,
         }
@@ -484,6 +496,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         return toAssetSummary(
             mediaSecret,
             getAssetRow(database, ctx.params.albumId, ctx.params.seq)!,
+            thumbCacheRoot,
         )
     })
 
@@ -528,7 +541,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             throw new AppError('NOT_FOUND', '资产不存在')
         }
         libraryEvents.assetRestored(ctx.params.albumId, ctx.params.seq)
-        return toAssetSummary(mediaSecret, row)
+        return toAssetSummary(mediaSecret, row, thumbCacheRoot)
     })
 
     router.on(purgeTrashRoute, async (ctx) => {
@@ -690,7 +703,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
     async function resolveVideoProbe(context: VideoAssetContext): Promise<VideoProbe | null> {
         let probe = videoProbeCache.get(context.probeKey)
         if (!probe) {
-            const detected = await probeVideoFile(context.filePath, resolveFfmpegPath()).catch(
+            const detected = await probeVideoFile(context.filePath, resolveFfprobePath()).catch(
                 (): VideoProbe | null => null,
             )
             if (detected) {
@@ -859,68 +872,10 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         }
     })
 
-    const MAX_CONCURRENT_THUMB_GEN = 6
-    /** 大档缩略图解码内存更高：单独限 2 路并发，避免多张大图同时打满内存。 */
-    const MAX_CONCURRENT_LARGE_THUMB_GEN = 2
-    let activeThumbGen = 0
-    let activeLargeThumbGen = 0
-    const thumbGenWaiters: Array<() => void> = []
-    const largeThumbGenWaiters: Array<() => void> = []
-    /** 等待队列上限：网格异常批量请求时宁可让新瓦片暂缺，也不能无限堆积几分钟的过期任务。 */
-    const maxPendingThumbGen = 1024
-    const maxPendingLargeThumbGen = 256
-
-    async function withThumbGenSlot<T>(task: () => Promise<T>): Promise<T> {
-        if (activeThumbGen >= MAX_CONCURRENT_THUMB_GEN) {
-            if (thumbGenWaiters.length >= maxPendingThumbGen) {
-                throw new AppError('UNAVAILABLE', '缩略图生成队列繁忙，请稍后重试')
-            }
-            await new Promise<void>((resolve) => {
-                thumbGenWaiters.push(resolve)
-            })
-        } else {
-            activeThumbGen += 1
-        }
-        try {
-            return await task()
-        } finally {
-            const next = thumbGenWaiters.shift()
-            if (next) {
-                next()
-            } else {
-                activeThumbGen -= 1
-            }
-        }
-    }
-
-    /**
-     * 限制 1024 及以上档位的并发解码数。
-     *
-     * @param task 生成任务
-     * @returns 任务结果
-     */
-    async function withLargeThumbGenSlot<T>(task: () => Promise<T>): Promise<T> {
-        if (activeLargeThumbGen >= MAX_CONCURRENT_LARGE_THUMB_GEN) {
-            if (largeThumbGenWaiters.length >= maxPendingLargeThumbGen) {
-                throw new AppError('UNAVAILABLE', '大图缩略图生成队列繁忙，请稍后重试')
-            }
-            await new Promise<void>((resolve) => {
-                largeThumbGenWaiters.push(resolve)
-            })
-        } else {
-            activeLargeThumbGen += 1
-        }
-        try {
-            return await task()
-        } finally {
-            const next = largeThumbGenWaiters.shift()
-            if (next) {
-                next()
-            } else {
-                activeLargeThumbGen -= 1
-            }
-        }
-    }
+    /** 小档缩略图并发：压低同时解码路数，避免整屏滚动把前台交互与磁盘挤满。 */
+    const thumbGenQueue = new ThumbSlotQueue(3, 1024)
+    /** 大档缩略图解码内存更高：单独限 1 路，避免多张大图同时打满内存。 */
+    const largeThumbGenQueue = new ThumbSlotQueue(1, 256)
 
     const smallThumbInflight = new Map<string, Promise<ProtocolThumbResult | null>>()
     async function generateSmallThumb(
@@ -946,57 +901,68 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                 return null
             }
             const cacheRoot = join(options.dataDir, 'cache')
-            const run = async (): Promise<ProtocolThumbResult | null> =>
-                withThumbGenSlot(async () => {
-                    try {
-                        if (isAborted()) {
-                            return null
-                        }
-                        const limitBytes =
-                            getSettingsStore(options.dataDir).get(
-                                'browsing.thumbnailCacheLimitGb',
-                            ) *
-                            1024 ** 3
-                        const allowed = await ensureThumbnailCapacity(
-                            cacheRoot,
-                            limitBytes,
-                            estimateThumbnailBytes(size),
-                        )
-                        if (!allowed) {
-                            return null
-                        }
-                        const resolved = resolveAssetFile(
-                            location.rootPath,
-                            location.kind,
-                            file.storage_key,
-                        )
-                        const fingerprint =
-                            file.sha256 ?? `${file.storage_key}:${String(file.size)}`
-                        // 任意档位都优先由已生成的更大档缩小，避免为了补档再完整解码一次原图。
-                        const larger = await readLargerThumbForScale(cacheRoot, albumId, seq, size)
-                        const source: string | Buffer =
-                            larger !== null && larger.length > 0 ? larger : resolved.path
-                        const { data } = await renderThumbShared(albumId, seq, size, async () => ({
-                            data: await renderThumbnailOffthread(source, size),
-                            fingerprint,
-                        }))
-                        if (isAborted()) {
-                            return null
-                        }
-                        await putThumb({
-                            cacheRoot,
-                            albumId,
-                            assetSeq: seq,
-                            size,
-                            data,
-                            fingerprint,
-                        })
-                        return await readThumbForProtocol(cacheRoot, albumId, seq, size)
-                    } catch {
+            const runTask = async (): Promise<ProtocolThumbResult | null> => {
+                try {
+                    if (isAborted()) {
                         return null
                     }
-                })
-            return size >= 1024 ? withLargeThumbGenSlot(run) : run()
+                    const limitBytes =
+                        getSettingsStore(options.dataDir).get('browsing.thumbnailCacheLimitGb') *
+                        1024 ** 3
+                    const allowed = await ensureThumbnailCapacity(
+                        cacheRoot,
+                        limitBytes,
+                        estimateThumbnailBytes(size),
+                    )
+                    if (!allowed) {
+                        return null
+                    }
+                    const resolved = resolveAssetFile(
+                        location.rootPath,
+                        location.kind,
+                        file.storage_key,
+                    )
+                    const fingerprint = file.sha256 ?? `${file.storage_key}:${String(file.size)}`
+                    // 任意档位都优先由已生成的更大档缩小，避免为了补档再完整解码一次原图。
+                    const larger = await readLargerThumbForScale(cacheRoot, albumId, seq, size)
+                    const source: string | Buffer =
+                        larger !== null && larger.length > 0 ? larger : resolved.path
+                    const { data } = await renderThumbShared(albumId, seq, size, async () => ({
+                        data: await renderThumbnailOffthread(source, size),
+                        fingerprint,
+                    }))
+                    if (isAborted()) {
+                        return null
+                    }
+                    await putThumb({
+                        cacheRoot,
+                        albumId,
+                        assetSeq: seq,
+                        size,
+                        data,
+                        fingerprint,
+                    })
+                    return await readThumbForProtocol(cacheRoot, albumId, seq, size)
+                } catch {
+                    return null
+                }
+            }
+            const run = async (): Promise<ProtocolThumbResult | null> => {
+                try {
+                    return size >= 1024
+                        ? await largeThumbGenQueue.run(runTask, signal)
+                        : await thumbGenQueue.run(runTask, signal)
+                } catch (error) {
+                    if (error instanceof ThumbQueueAbortedError) {
+                        return null
+                    }
+                    if (error instanceof ThumbQueueBusyError) {
+                        throw new AppError('UNAVAILABLE', error.message)
+                    }
+                    throw error
+                }
+            }
+            return run()
         })()
         smallThumbInflight.set(inflightKey, task)
         try {
@@ -1076,10 +1042,10 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             }
             const oldPath = join(record.path, file.storage_key)
             const newPath = join(record.path, nextKey)
-            if (existsSync(newPath)) {
+            if (await pathExists(newPath)) {
                 throw new AppError('CONFLICT', '同名文件已存在')
             }
-            if (!existsSync(oldPath)) {
+            if (!(await pathExists(oldPath))) {
                 throw new AppError('NOT_FOUND', '资产源文件不存在')
             }
             await renameFile(oldPath, newPath)
@@ -1091,12 +1057,13 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             }
         })
         clearThumbsForAsset(join(options.dataDir, 'cache'), record.album_id, ctx.params.seq)
-        invalidateMediaUrlCache()
+        invalidateMediaUrlCacheForAsset(record.album_id, ctx.params.seq)
         invalidateTotalCache()
         libraryEvents.assetField(ctx.params.albumId, ctx.params.seq)
         return toAssetSummary(
             mediaSecret,
             getAssetRow(database, ctx.params.albumId, ctx.params.seq)!,
+            thumbCacheRoot,
         )
     })
 
@@ -1108,7 +1075,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             seq: ctx.params.seq,
             dataUrl: ctx.body.dataUrl,
         })
-        invalidateMediaUrlCache()
+        invalidateMediaUrlCacheForAsset(ctx.params.albumId, ctx.params.seq)
         const row = getAssetRow(database, ctx.params.albumId, ctx.params.seq)
         if (!row) {
             throw new AppError('NOT_FOUND', '资产不存在')
@@ -1117,7 +1084,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         if (root) {
             refreshAlbumCounts(ctx.params.albumId, root)
         }
-        return toAssetSummary(mediaSecret, row)
+        return toAssetSummary(mediaSecret, row, thumbCacheRoot)
     })
 
     router.on(copyAssetToAlbumRoute, async (ctx) => {
@@ -1162,7 +1129,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
             refreshAlbumCounts(targetAlbumId, root)
         }
         invalidateTotalCache()
-        return toAssetSummary(mediaSecret, row)
+        return toAssetSummary(mediaSecret, row, thumbCacheRoot)
     })
 
     router.on(batchAssetsRoute, async (ctx) => {
@@ -1185,7 +1152,7 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
                 throw new AppError('BAD_REQUEST', '批量重命名需要提供模板')
             }
             const affected = await renameAssetsInBatch(ctx.params.albumId, ctx.body.seqs, template)
-            invalidateMediaUrlCache()
+            invalidateMediaUrlCacheForAsset(ctx.params.albumId)
             return { affected }
         }
         if (ctx.body.action === 'delete') {
@@ -1215,21 +1182,13 @@ export function registerAssetRoutes(router: Router, deps: AssetRouteDeps): void 
         }
         const favorite = ctx.body.action === 'favorite' ? 1 : 0
         const store = openAlbumStore(database, ctx.params.albumId)
-        // 只为选中的资产逐个按主键确认仍在库，不再为一次批量收藏读完整册资产。
-        const alive = [...new Set(ctx.body.seqs)]
-            .filter((seq) => store.getFile(seq, false) !== undefined)
-            .sort((left, right) => left - right)
-        store.transaction(() => {
-            for (const seq of alive) {
-                store.updateFile(seq, { favorite })
-            }
-        })
+        const affected = store.setFavoriteBatch(ctx.body.seqs, favorite)
         if (ctx.body.action === 'favorite' || ctx.body.action === 'unfavorite') {
-            for (const seq of alive) {
+            for (const seq of new Set(ctx.body.seqs)) {
                 libraryEvents.assetField(ctx.params.albumId, seq)
             }
         }
-        return { affected: alive.length }
+        return { affected }
     })
 
     router.on(getAssetTagsRoute, (ctx) => ({

@@ -99,7 +99,7 @@ afterEach(() => {
 /**
  * 挂载资产集合并模拟宿主的分页行为：收到 seek 时换成目标页，追加时延长窗口。
  */
-function mountCollection(layout: 'grid' | 'masonry') {
+function mountCollection(layout: 'grid' | 'masonry', all: AssetSummary[] = ALL) {
     let width = 1200
     let height = 900
     const callbacks: ResizeObserverCallback[] = []
@@ -136,7 +136,7 @@ function mountCollection(layout: 'grid' | 'masonry') {
         }
     })
 
-    let items = ALL.slice(0, PAGE)
+    let items = all.slice(0, PAGE)
     let startIndex = 0
     const wrapper = mount(AssetCollection, {
         attachTo: document.body,
@@ -144,7 +144,7 @@ function mountCollection(layout: 'grid' | 'masonry') {
             items,
             startIndex,
             layout,
-            total: TOTAL,
+            total: all.length,
             hasMore: true,
         },
         global: { directives: { pxScrollbar: {} }, stubs: { AssetTile: true } },
@@ -163,7 +163,7 @@ function mountCollection(layout: 'grid' | 'masonry') {
             const target = Math.max(0, Math.floor(raw))
             const offset = Math.floor(target / PAGE) * PAGE
             startIndex = offset
-            items = ALL.slice(offset, offset + PAGE)
+            items = all.slice(offset, offset + PAGE)
             void wrapper.setProps({ items, startIndex })
         }
     }
@@ -207,6 +207,61 @@ function mountCollection(layout: 'grid' | 'masonry') {
 }
 
 describe('资产集合窗口尺寸变化时保持视口锚点', () => {
+    it('矩阵：滚动时同一资产复用同一个 DOM 瓦片，不因槽位换人产生位置跳动', async () => {
+        const view = mountCollection('grid')
+        await view.settle()
+        const findTile = (index: number): HTMLElement | undefined =>
+            view.wrapper
+                .findAll('.asset-collection__tile')
+                .find((tile) => tile.find('asset-tile-stub').attributes('index') === String(index))
+                ?.element as HTMLElement | undefined
+
+        view.scroller.scrollTop = 1800
+        view.scroller.dispatchEvent(new Event('scroll'))
+        await view.settle()
+        const before = findTile(120)
+        expect(before).toBeDefined()
+        expect(readTiles(view.wrapper).some((tile) => tile.index === 120)).toBe(true)
+
+        view.scroller.scrollTop = 1900
+        view.scroller.dispatchEvent(new Event('scroll'))
+        await view.settle()
+        const after = findTile(120)
+        expect(after).toBeDefined()
+        expect(after).toBe(before)
+        expectNoOverlap(readTiles(view.wrapper))
+    })
+
+    it('矩阵：跨区等待新窗口时在可见区铺骨架占位，不出现整屏空白', async () => {
+        const view = mountCollection('grid')
+        await view.settle()
+
+        view.scroller.scrollTop = 60000
+        view.scroller.dispatchEvent(new Event('scroll'))
+        await nextTick()
+        await new Promise((resolve) => setTimeout(resolve, 70))
+        await nextTick()
+
+        const waiting = view.wrapper.findAll('.asset-collection__waiting')
+        expect(waiting.length).toBeGreaterThan(0)
+        const style = waiting[0]!.attributes('style') ?? ''
+        const y = Number(/translate3d\([-\d.]+px,\s*([-\d.]+)px/.exec(style)?.[1])
+        expect(y).toBeGreaterThanOrEqual(59000)
+        expect(y).toBeLessThan(61000)
+
+        await view.settle()
+        expect(view.wrapper.findAll('.asset-collection__waiting')).toHaveLength(0)
+    })
+
+    it('矩阵：加载下一页时不渲染加载中浮层', async () => {
+        const view = mountCollection('grid')
+        await view.settle()
+        await view.wrapper.setProps({ loadingMore: true })
+        await nextTick()
+        expect(view.wrapper.find('.asset-collection__filling').exists()).toBe(false)
+        expect(view.wrapper.find('.asset-collection__footer').exists()).toBe(false)
+    })
+
     it('矩阵：拖动到远处后再缩放窗口，视口仍停在原来的资产上而不是跳到别的页', async () => {
         const view = mountCollection('grid')
         await view.settle()
@@ -277,5 +332,33 @@ describe('资产集合窗口尺寸变化时保持视口锚点', () => {
         expect(movedAgain).toBeDefined()
         expect(movedAgain!.y).toBeLessThanOrEqual(view.scroller.scrollTop)
         expect(movedAgain!.y + movedAgain!.height).toBeGreaterThan(view.scroller.scrollTop)
+    })
+})
+
+describe('瀑布流跨区跳转', () => {
+    it('拖到远处后以到达位置为新窗口起点，不因平均高度估算反复换页', async () => {
+        const varied = Array.from({ length: TOTAL }, (_, index) => ({
+            ...item(index),
+            width: index < 400 ? 1000 : 1500,
+            height: index < 400 ? 1400 : 1000,
+        })) as AssetSummary[]
+        const view = mountCollection('masonry', varied)
+        await view.settle()
+
+        view.scroller.scrollTop = 50000
+        view.scroller.dispatchEvent(new Event('scroll'))
+        await view.settle()
+
+        expect(view.seekCount()).toBe(1)
+        const tiles = readTiles(view.wrapper)
+        expect(tiles.length).toBeGreaterThan(0)
+        const viewTop = view.scroller.scrollTop
+        expect(tiles.some((tile) => tile.y + tile.height > viewTop && tile.y < viewTop + 900)).toBe(
+            true,
+        )
+        const minY = Math.min(...tiles.map((tile) => tile.y))
+        expect(minY).toBeGreaterThan(viewTop - 1200)
+        expect(minY).toBeLessThanOrEqual(viewTop + 600)
+        expectNoOverlap(tiles)
     })
 })

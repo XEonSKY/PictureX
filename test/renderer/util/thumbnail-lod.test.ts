@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+    classifyThumbPriority,
     pickThumbnailSize,
     pickThumbUrl,
     type ThumbLodSize,
@@ -57,5 +58,35 @@ describe('pickThumbUrl', () => {
         expect(pickThumbUrl({ thumbUrl: 'base', thumbUrls: {} }, 256)).toBe('base')
         expect(pickThumbUrl({ thumbUrl: 'base', thumbUrls: null }, 256)).toBe('base')
         expect(pickThumbUrl({ thumbUrl: null, thumbUrls: { 64: 'u64' } }, 1024)).toBe('u64')
+    })
+})
+
+describe('classifyThumbPriority', () => {
+    const tile = (index: number, y: number, height = 200) => ({ index, y, height })
+
+    it('可见区优先 high、近屏 low、远屏 lazy', () => {
+        // 视口 0..800，瓦片高 200；近屏 = 视口外半屏（400px）内。
+        expect(classifyThumbPriority(tile(0, 0), 0, 800)).toBe('high')
+        expect(classifyThumbPriority(tile(3, 600), 0, 800)).toBe('high')
+        // 视口下方半屏内（800..1200）：近屏预热。
+        expect(classifyThumbPriority(tile(5, 1000), 0, 800)).toBe('low')
+        // 更远（虚拟窗口缓冲区深处）：交给浏览器延迟加载。
+        expect(classifyThumbPriority(tile(8, 1401), 0, 800)).toBe('lazy')
+        expect(classifyThumbPriority(tile(20, 2400), 0, 800)).toBe('lazy')
+        // 视口上方半屏内也属于近屏。
+        expect(classifyThumbPriority(tile(0, 1500), 2000, 800)).toBe('low')
+        expect(classifyThumbPriority(tile(0, 1100), 2000, 800)).toBe('lazy')
+        expect(classifyThumbPriority(tile(0, 0), 2400, 800)).toBe('lazy')
+    })
+
+    it('视口尚未测量时首屏 24 张为 high，其余 lazy', () => {
+        expect(classifyThumbPriority(tile(0, 0), 0, 0)).toBe('high')
+        expect(classifyThumbPriority(tile(23, 0), 0, 0)).toBe('high')
+        expect(classifyThumbPriority(tile(24, 0), 0, 0)).toBe('lazy')
+    })
+
+    it('滚动到深处时只按当前视口判定，不依赖下标', () => {
+        expect(classifyThumbPriority(tile(500, 40000), 39800, 800)).toBe('high')
+        expect(classifyThumbPriority(tile(0, 0), 39800, 800)).toBe('lazy')
     })
 })

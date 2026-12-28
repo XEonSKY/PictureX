@@ -1,6 +1,10 @@
 import { basename } from 'node:path'
 import type { AppDatabase } from '../data/database'
-import { openAlbumStore, type AlbumFileRow } from '../data/album/album-store'
+import {
+    getAlbumStoreRevision,
+    getAlbumTagRevision,
+    openAlbumStore,
+} from '../data/album/album-store'
 import { listAlbumRecords } from '../data/album/registry'
 import { parseTagId } from '../data/tags/tags'
 import { escapeLike } from '../data/util'
@@ -28,54 +32,146 @@ export interface LibraryQueryParams {
     readonly favoriteOnly: boolean
     /** 仅文件名带 Pixiv 作品号的资产（粗筛，渲染层再精确判定） */
     readonly pixivOnly: boolean
+    /**
+     * 主线程写代次令牌。
+     *
+     * 查询 worker 看不到主线程的写入代次，主线程派发任务时附带该令牌，
+     * 使 worker 侧的总数缓存可在主线程写入后精确失效；省略时按短 TTL 兜底。
+     */
+    readonly revision?: string
+}
+
+/**
+ * 资产列表行（列表精简 DTO）：单册与全库图库列表共用同一字段口径。
+ *
+ * 列表与详情字段分离：不携带 `meta_json`、`sha256`、`phash`、`mime`、`duration_ms`
+ * 等仅详情/分析需要的字段，减少跨线程传递与列表阶段的列读取。
+ */
+export interface AssetListRow {
+    /** 所属相册 ID */
+    readonly album_id: number
+    /** 相册内资产序号 */
+    readonly file_id: number
+    /** 相对存储键（维度探查等后台任务复用） */
+    readonly storage_key: string
+    /** 由 storage_key 推导的文件名 */
+    readonly filename: string
+    /** 媒体类型 */
+    readonly kind: 'image' | 'video'
+    /** 宽度 */
+    readonly width: number
+    /** 高度 */
+    readonly height: number
+    /** 拍摄时间（Unix 秒） */
+    readonly taken_at: number | null
+    /** 字节数 */
+    readonly size: number
+    /** 入库时间（Unix 秒） */
+    readonly added_at: number
+    /** 是否收藏（0/1） */
+    readonly favorite: number
+    /** 删除时间（Unix 秒）；图库列表只含活动资产，回收站列表才有值 */
+    readonly deleted_at: number | null
 }
 
 /** 全库图库单页查询结果。 */
 export interface LibraryQueryResult {
     /** 当前页资产行（已按全局排序） */
-    readonly rows: AlbumFileRow[]
+    readonly rows: AssetListRow[]
     /** 过滤后的总行数 */
     readonly total: number
     /** 下一页游标；没有更多时为 null */
     readonly nextCursor: string | null
 }
 
+/** 全库图库单册筛选总数缓存条目。 */
+interface LibraryTotalCacheEntry {
+    /** 写入代次签名：相册库代次 + 标签代次 + 主线程令牌 */
+    readonly signature: string
+    /** 写入缓存时间（毫秒） */
+    readonly at: number
+    /** 过滤后的总数 */
+    readonly total: number
+}
+
+/** 按数据库隔离的筛选总数缓存：键为相册与筛选条件指纹。 */
+const libraryTotalCaches = new WeakMap<AppDatabase, Map<string, LibraryTotalCacheEntry>>()
+
+/** 无主线程令牌时的总数缓存新鲜期（毫秒）。 */
+const libraryTotalCacheTtlMs = 3_000
+
+/** 单库总数缓存条目上限，超出时淘汰最早插入项。 */
+const libraryTotalCacheLimit = 512
+
 /**
- * 把 SQL 查询出的资产列还原为 AlbumFileRow，字段口径与 AlbumStore.listFiles 一致。
+ * 读取或计算单册筛选总数。
+ *
+ * @param database 应用数据库
+ * @param key 相册与筛选条件指纹
+ * @param signature 写入代次签名
+ * @param hasRevisionToken 是否携带主线程令牌（携带时仅按签名失效）
+ * @param compute 未命中时的 COUNT 计算
+ * @returns 总数
+ */
+function readLibraryTotal(
+    database: AppDatabase,
+    key: string,
+    signature: string,
+    hasRevisionToken: boolean,
+    compute: () => number,
+): number {
+    let cache = libraryTotalCaches.get(database)
+    if (cache === undefined) {
+        cache = new Map()
+        libraryTotalCaches.set(database, cache)
+    }
+    const now = Date.now()
+    const cached = cache.get(key)
+    if (
+        cached !== undefined &&
+        cached.signature === signature &&
+        (hasRevisionToken || now - cached.at < libraryTotalCacheTtlMs)
+    ) {
+        return cached.total
+    }
+    const total = compute()
+    if (cache.size >= libraryTotalCacheLimit) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) {
+            cache.delete(oldest)
+        }
+    }
+    cache.delete(key)
+    cache.set(key, { signature, at: now, total })
+    return total
+}
+
+/**
+ * 把列表 SQL 投影出的精简列直接构造为列表行（不经过完整资产行中间对象）。
+ *
+ * 单册与全库图库列表共用同一字段口径：只读取摘要所需列，详情字段在详情路由再查。
  *
  * @param row 查询行
- * @returns 资产行
+ * @returns 列表行
  */
-function albumFileRowFromSql(row: Record<string, unknown>): AlbumFileRow {
+export function listAssetRowFromSql(row: Record<string, unknown>): AssetListRow {
     const nullableNumber = (value: unknown): number | null =>
         value === null || value === undefined ? null : Number(value)
-    const textOf = (value: unknown, fallback: string): string =>
-        typeof value === 'string'
-            ? value
-            : typeof value === 'number' || typeof value === 'bigint'
-              ? String(value)
-              : fallback
-    const nullableString = (value: unknown): string | null =>
-        value === null || value === undefined ? null : textOf(value, '')
-    const storageKey = textOf(row['storage_key'], '')
+    const rawStorageKey = row['storage_key']
+    const storageKey = typeof rawStorageKey === 'string' ? rawStorageKey : ''
     return {
         album_id: Number(row['album_id']),
         file_id: Number(row['file_id']),
         storage_key: storageKey,
         filename: basename(storageKey.replaceAll('\\', '/')),
-        mime: textOf(row['mime'], ''),
         kind: row['kind'] === 'video' ? 'video' : 'image',
+        width: Number(row['width'] ?? 0),
+        height: Number(row['height'] ?? 0),
+        taken_at: nullableNumber(row['taken_at']),
         size: Number(row['size'] ?? 0),
         added_at: Number(row['added_at'] ?? 0),
         favorite: Number(row['favorite'] ?? 0),
         deleted_at: nullableNumber(row['deleted_at']),
-        width: Number(row['width'] ?? 0),
-        height: Number(row['height'] ?? 0),
-        duration_ms: nullableNumber(row['duration_ms']),
-        sha256: nullableString(row['sha256']),
-        phash: nullableString(row['phash']),
-        taken_at: nullableNumber(row['taken_at']),
-        meta_json: textOf(row['meta_json'], '{}'),
     }
 }
 
@@ -83,6 +179,7 @@ function albumFileRowFromSql(row: Record<string, unknown>): AlbumFileRow {
  * 执行全库图库分页查询：跨相册 SQL 分页，每册只取自己的前 limit+1 条候选，
  * 再在内存里归并排序；关键词、Pixiv 文件名粗筛、标签与收藏全部下推 SQL。
  *
+ * 结果直接是精简列表 DTO；单册总数按写入代次缓存，同一筛选条件下翻页不再重复 COUNT。
  * 该函数只读：可在主线程内联调用，也可在查询 worker 中执行。
  *
  * @param database 应用数据库（只读使用）
@@ -93,9 +190,9 @@ export function queryLibraryAssets(
     database: AppDatabase,
     params: LibraryQueryParams,
 ): LibraryQueryResult {
-    const { limit, cursor, tagRefs, keyword, favoriteOnly, pixivOnly } = params
+    const { limit, cursor, tagRefs, keyword, favoriteOnly, pixivOnly, revision } = params
     interface LibraryEntry {
-        readonly file: AlbumFileRow
+        readonly row: AssetListRow
         readonly value: number
     }
     let total = 0
@@ -127,35 +224,57 @@ export function queryLibraryAssets(
         if (favoriteOnly) {
             conditions.push('f.favorite = 1')
         }
-        for (const tagId of refs) {
-            conditions.push(`EXISTS (
-                SELECT 1 FROM album_file_tags ft
-                WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id AND ft.tag_id = ?
+        if (refs.length > 0) {
+            const placeholders = refs.map(() => '?').join(', ')
+            conditions.push(`f.file_id IN (
+                SELECT ft.file_id FROM album_file_tags ft
+                WHERE ft.album_id = f.album_id AND ft.tag_id IN (${placeholders})
+                GROUP BY ft.file_id HAVING COUNT(DISTINCT ft.tag_id) = ?
             )`)
-            filterParams.push(tagId)
+            filterParams.push(...refs, refs.length)
         }
         if (keyword.length > 0) {
             const pattern = `%${escapeLike(keyword)}%`
-            conditions.push(`(LOWER(f.storage_key) LIKE ? ESCAPE '\\' OR EXISTS (
+            const ftsUsable = Array.from(keyword).length >= 3
+            const nameCondition = ftsUsable
+                ? `f.file_rowid IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)`
+                : `f.storage_key LIKE ? ESCAPE '\\'`
+            conditions.push(`(${nameCondition} OR EXISTS (
                 SELECT 1 FROM album_file_tags ft
                 JOIN album_tags t ON t.album_id = ft.album_id AND t.tag_id = ft.tag_id
                 WHERE ft.album_id = f.album_id AND ft.file_id = f.file_id
-                  AND (LOWER(t.name) LIKE ? ESCAPE '\\' OR LOWER(t.display_name) LIKE ? ESCAPE '\\')
+                  AND (t.name LIKE ? ESCAPE '\\' OR t.display_name LIKE ? ESCAPE '\\')
             ))`)
-            filterParams.push(pattern, pattern, pattern)
+            filterParams.push(
+                ftsUsable ? `"${keyword.replaceAll('"', '""')}"` : pattern,
+                pattern,
+                pattern,
+            )
         }
         if (pixivOnly) {
             conditions.push("f.storage_key GLOB '*[0-9]_p[0-9]*'")
         }
-        const totalRow = store
-            .prepare(`SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`)
-            .get(...filterParams) as { total: number } | undefined
-        total += Number(totalRow?.total ?? 0)
+        const totalKey = `${String(album.album_id)}|${conditions.join(';')}|${filterParams.join(',')}`
+        const totalSignature = `${String(getAlbumStoreRevision(album.album_id))}:${String(getAlbumTagRevision(album.album_id))}:${revision ?? ''}`
+        total += readLibraryTotal(
+            database,
+            totalKey,
+            totalSignature,
+            revision !== undefined,
+            () => {
+                const totalRow = store
+                    .prepare(
+                        `SELECT COUNT(*) AS total ${fromSql} WHERE ${conditions.join(' AND ')}`,
+                    )
+                    .get(...filterParams) as { total: number } | undefined
+                return Number(totalRow?.total ?? 0)
+            },
+        )
         const pageConditions = [...conditions]
         const pageParams: Array<string | number> = [...filterParams]
         if (cursor) {
             pageConditions.push(
-                `(COALESCE(e.taken_at, f.added_at) < ? OR (COALESCE(e.taken_at, f.added_at) = ? AND (? < ? OR (? = ? AND f.file_id < ?))))`,
+                `(f.sort_at < ? OR (f.sort_at = ? AND (? < ? OR (? = ? AND f.file_id < ?))))`,
             )
             pageParams.push(
                 cursor.value,
@@ -170,37 +289,36 @@ export function queryLibraryAssets(
         const rows = store
             .prepare(
                 `SELECT f.album_id AS album_id, f.file_id AS file_id, f.storage_key AS storage_key,
-                        f.mime AS mime, f.kind AS kind, f.size AS size, f.added_at AS added_at,
+                        f.kind AS kind, f.size AS size, f.added_at AS added_at,
                         f.favorite AS favorite, f.deleted_at AS deleted_at,
                         COALESCE(e.width, 0) AS width, COALESCE(e.height, 0) AS height,
-                        e.duration_ms AS duration_ms, e.sha256 AS sha256, e.phash AS phash,
-                        e.taken_at AS taken_at, COALESCE(e.meta_json, '{}') AS meta_json
+                        e.taken_at AS taken_at
                  ${fromSql}
                  WHERE ${pageConditions.join(' AND ')}
-                 ORDER BY COALESCE(e.taken_at, f.added_at) DESC, f.file_id DESC
+                 ORDER BY f.sort_at DESC, f.file_id DESC
                  LIMIT ?`,
             )
             .all(...pageParams, limit + 1) as Record<string, unknown>[]
         for (const row of rows) {
-            const file = albumFileRowFromSql(row)
-            candidates.push({ file, value: file.taken_at ?? file.added_at })
+            const asset = listAssetRowFromSql(row)
+            candidates.push({ row: asset, value: asset.taken_at ?? asset.added_at })
         }
     }
     candidates.sort(
         (left, right) =>
             right.value - left.value ||
-            right.file.album_id - left.file.album_id ||
-            right.file.file_id - left.file.file_id,
+            right.row.album_id - left.row.album_id ||
+            right.row.file_id - left.row.file_id,
     )
     const sliced = candidates.slice(0, limit + 1)
     const page = sliced.slice(0, limit)
     const last = page.at(-1)
     return {
-        rows: page.map((entry) => entry.file),
+        rows: page.map((entry) => entry.row),
         total,
         nextCursor:
             sliced.length > limit && last
-                ? `${LIBRARY_CURSOR_VERSION}:${String(last.value)}:${String(last.file.album_id)}:${String(last.file.file_id)}`
+                ? `${LIBRARY_CURSOR_VERSION}:${String(last.value)}:${String(last.row.album_id)}:${String(last.row.file_id)}`
                 : null,
     }
 }

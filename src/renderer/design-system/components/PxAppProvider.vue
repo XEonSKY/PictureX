@@ -9,7 +9,8 @@ import {
     ref,
     watchEffect,
 } from 'vue'
-import { ConfigProvider, message as antdvMessage } from 'antdv-next'
+import ConfigProvider from 'antdv-next/dist/config-provider/index'
+import { useMessage as useAntdvMessage } from 'antdv-next/dist/message/index'
 import { setNotifyMessageApi } from '../../util/notify'
 import {
     createPxTheme,
@@ -57,7 +58,7 @@ function onSchemeChange(event: MediaQueryListEvent): void {
 const NotifyHost = defineComponent({
     name: 'PxNotifyHost',
     setup(_props, { slots }) {
-        const [messageApi, contextHolder] = antdvMessage.useMessage()
+        const [messageApi, contextHolder] = useAntdvMessage()
         onMounted(() => {
             setNotifyMessageApi(messageApi as unknown as Parameters<typeof setNotifyMessageApi>[0])
         })

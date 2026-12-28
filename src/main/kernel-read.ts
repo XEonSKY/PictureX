@@ -6,6 +6,7 @@ import { unlinkMissingAssetsAsync } from './data/album/linked'
 import { getAlbumStoreRevision, openAlbumStore, type AlbumStore } from './data/album/album-store'
 import { getAlbumRegistryRevision, listAlbumRecords, type AlbumRecord } from './data/album/registry'
 import { readAlbumMeta } from './data/album/album-meta'
+import type { AlbumIndexJson } from '../renderer/contracts'
 import {
     assetIdOf,
     buildMediaUrl,
@@ -74,8 +75,14 @@ export interface AlbumSummaryView {
 
 /** 相册读取器。 */
 export interface EngineReader {
-    /** 读取单个相册摘要 */
-    readAlbumSummary(albumId: number): AlbumSummaryView
+    /**
+     * 读取单个相册摘要。
+     *
+     * @param albumId 相册 ID
+     * @param revision 主线程写代次令牌（跨线程调用时用于缓存失效）
+     * @returns 相册摘要
+     */
+    readAlbumSummary(albumId: number, revision?: string): AlbumSummaryView
     /** 计算关联相册的生效状态 */
     linkedStatusOf: (
         albumId: number,
@@ -132,7 +139,7 @@ function readAlbumAssetStats(store: AlbumStore): AlbumAssetStats {
              LEFT JOIN album_file_exts e
                ON e.album_id = f.album_id AND e.file_id = f.file_id
              WHERE f.album_id = ? AND f.deleted_at IS NULL
-             ORDER BY sort_at DESC, f.album_id DESC, f.file_id DESC
+             ORDER BY f.sort_at DESC, f.album_id DESC, f.file_id DESC
              LIMIT 1`,
         )
         .get(store.albumId) as { album_id: number; file_id: number; sort_at: number } | undefined
@@ -163,45 +170,42 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
         number,
         { readonly at: number; readonly signature: string; readonly value: AlbumSummaryView }
     >()
-    const summaryCacheTtlMs = 1_500
 
     /**
-     * 计算相册摘要缓存签名：登记代次 + 相关相册库写入代次。
+     * 计算相册摘要缓存签名：登记代次 + 相关相册库写入代次 + 主线程令牌。
      *
      * @param record 相册登记
+     * @param revision 主线程写代次令牌；worker 内本线程代次不会变化，靠该令牌失效
      * @returns 签名
      */
-    function summarySignature(record: AlbumRecord): string {
+    function summarySignature(record: AlbumRecord, revision?: string): string {
         const registry = getAlbumRegistryRevision()
         if (isLooseAlbum(record.type, record.path)) {
             const parts = listAlbumRecords(database).map(
                 (album) =>
                     `${String(album.album_id)}:${String(getAlbumStoreRevision(album.album_id))}`,
             )
-            return `${String(registry)}|loose|${parts.join(',')}`
+            return `${String(registry)}|loose|${parts.join(',')}|${revision ?? ''}`
         }
-        return `${String(registry)}|${String(record.album_id)}|${String(getAlbumStoreRevision(record.album_id))}|${record.path}`
+        return `${String(registry)}|${String(record.album_id)}|${String(getAlbumStoreRevision(record.album_id))}|${record.path}|${revision ?? ''}`
     }
 
     /**
      * 读取单个相册摘要。
      *
      * @param albumId 相册 ID
+     * @param revision 主线程写代次令牌（跨线程调用时用于缓存失效）
      * @returns 相册摘要
      * @throws {AppError} 相册不存在时抛出
      */
-    function readAlbumSummary(albumId: number): AlbumSummaryView {
+    function readAlbumSummary(albumId: number, revision?: string): AlbumSummaryView {
         const record = listAlbumRecords(database).find((item) => item.album_id === albumId)
         if (!record) {
             throw new Error(`相册不存在：${String(albumId)}`)
         }
-        const signature = summarySignature(record)
+        const signature = summarySignature(record, revision)
         const cached = summaryCache.get(albumId)
-        if (
-            cached !== undefined &&
-            cached.signature === signature &&
-            Date.now() - cached.at < summaryCacheTtlMs
-        ) {
+        if (cached !== undefined && cached.signature === signature) {
             return cached.value
         }
         const remember = (value: AlbumSummaryView): AlbumSummaryView => {
@@ -274,12 +278,16 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
             }
         }
         return remember(
-            buildSummary(record, {
-                assetCount: stats.assetCount,
-                imageCount: stats.imageCount,
-                videoCount: stats.videoCount,
-                cover,
-            }),
+            buildSummary(
+                record,
+                {
+                    assetCount: stats.assetCount,
+                    imageCount: stats.imageCount,
+                    videoCount: stats.videoCount,
+                    cover,
+                },
+                meta,
+            ),
         )
     }
 
@@ -298,6 +306,7 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
             videoCount: number
             cover: AlbumAssetRef | null
         },
+        knownMeta?: AlbumIndexJson | null,
     ): AlbumSummaryView {
         const kind: 'owned' | 'linked' = record.type === 'link' ? 'linked' : 'owned'
         const loose = isLooseAlbum(record.type, record.path)
@@ -309,9 +318,11 @@ export function createEngineReader(deps: EngineReaderDeps): EngineReader {
                   : 'offline'
         const status = loose ? 'online' : storedStatus
         const meta =
-            record.type === 'normal' || record.type === 'link'
-                ? readAlbumMeta(database, record.album_id)
-                : null
+            knownMeta !== undefined
+                ? knownMeta
+                : record.type === 'normal' || record.type === 'link'
+                  ? readAlbumMeta(database, record.album_id)
+                  : null
         const cover = stats.cover
         return {
             id: record.album_id,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxPopover, PxSlider } from '../../../design-system'
+import PxPopover from '../../../design-system/components/PxPopover.vue'
+import PxSlider from '../../../design-system/components/PxSlider.vue'
 import { mosaicSizeRange } from '../../../util/editor-core'
 import type { CropAspect } from '../../../util/crop-geometry'
 import type { EraserMode } from '../../../util/editor-core'

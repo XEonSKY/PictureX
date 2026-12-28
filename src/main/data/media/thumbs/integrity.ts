@@ -5,9 +5,15 @@
  */
 import { statSync, unlinkSync } from 'node:fs'
 import { openThumbsCacheDatabase } from '../../database/thumbs'
-import { inspectLocalFile, logLocalFileIssueOnce, type LocalFileState } from '../local-file'
-import { isThumbPackStructureValid, thumbPackMagic } from './pack'
+import {
+    inspectLocalFile,
+    invalidateLocalFileInspectionCache,
+    logLocalFileIssueOnce,
+    type LocalFileState,
+} from '../local-file'
+import { repairThumbPackTail, thumbPackMagic } from './pack'
 import { thumbPackPath, type ThumbSize } from './paths'
+import { invalidateThumbIndex } from './thumb-index'
 
 /** 缩略图 pack 健康状态。 */
 export interface ThumbPackHealth {
@@ -159,15 +165,46 @@ async function validateThumbPack(
         }
     }
     const inspected = inspectThumbPack(cacheRoot, size)
-    const structurallyValid = inspected.usable && (await isThumbPackStructureValid(inspected.path))
-    const health: ThumbPackHealth = structurallyValid
-        ? inspected
-        : {
-              ...inspected,
-              usable: false,
-              state: inspected.usable ? 'invalid' : inspected.state,
-              revision: 'missing',
-          }
+    let health: ThumbPackHealth = inspected
+    if (inspected.usable) {
+        const repair = await repairThumbPackTail(inspected.path)
+        if (!repair.valid) {
+            health = {
+                ...inspected,
+                usable: false,
+                state: 'invalid',
+                revision: 'missing',
+            }
+        } else if (repair.trimmed || repair.size !== inspected.size) {
+            // 只删除指向被截掉尾部的索引行，保留同一 pack 中前缀条目的缩略图。
+            const db = openThumbsCacheDatabase(cacheRoot)
+            db.prepare(
+                `DELETE FROM thumbs
+                 WHERE size = ? AND state = 'ready'
+                   AND (offset IS NULL OR length IS NULL OR offset < ? OR offset + length > ?)`,
+            ).run(size, thumbPackMagic.length, repair.size)
+            invalidateThumbIndex(cacheRoot, undefined, size)
+            try {
+                const info = statSync(inspected.path)
+                health = {
+                    usable: true,
+                    state: 'ready',
+                    path: inspected.path,
+                    size: repair.size,
+                    revision: `${String(repair.size)}-${String(info.mtimeMs)}`,
+                }
+            } catch {
+                health = { ...inspected, usable: false, state: 'invalid', revision: 'missing' }
+            }
+        }
+    } else {
+        health = {
+            ...inspected,
+            usable: false,
+            state: inspected.state,
+            revision: 'missing',
+        }
+    }
     const stat = (() => {
         try {
             return statSync(health.path)
@@ -190,6 +227,7 @@ async function validateThumbPack(
         packEpoch.set(key, 'invalid')
         const db = openThumbsCacheDatabase(cacheRoot)
         const result = db.prepare("DELETE FROM thumbs WHERE size = ? AND state = 'ready'").run(size)
+        invalidateThumbIndex(cacheRoot, undefined, size)
         logLocalFileIssueOnce(
             `thumbs:${key}`,
             '缩略图 pack 缺失或损坏，已标记待重建',
@@ -259,6 +297,7 @@ export function removeCorruptThumbPack(cacheRoot: string, size: ThumbSize): bool
     }
     try {
         unlinkSync(health.path)
+        invalidateLocalFileInspectionCache(health.path)
         invalidateThumbPackHealth(cacheRoot, size)
         return true
     } catch {

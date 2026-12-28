@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { defaultKeybindings } from './defaults'
 
 /** 相册 ID：本地自增正整数。 */
 export const albumIdSchema = z.coerce.number().int().positive()
@@ -359,12 +360,8 @@ export const keybindingsSchema = z.preprocess(
     }),
 )
 
-/** 按键绑定设置的默认值。 */
-export const defaultKeybindings: KeybindingsSettings = {
-    version: KEYBINDINGS_VERSION,
-    overrides: {},
-    wsadHotzone: defaultKeybindingsHotzone,
-}
+/** 按键绑定默认值（从轻量默认值模块转出，供契约层继续使用）。 */
+export { defaultKeybindings } from './defaults'
 
 /** 可绑定键位的动作 id。 */
 export type KeybindingActionId = z.infer<typeof keybindingActionSchema>
@@ -377,6 +374,9 @@ type WsadHotzoneSettings = z.infer<typeof wsadHotzoneSchema>
 
 /** 按键绑定设置。 */
 export type KeybindingsSettings = z.infer<typeof keybindingsSchema>
+
+/** 设备类型覆盖：auto 表示按启动探测（或 PX_DEVICE_PROFILE）选，其它值强制对应介质配置。 */
+export const deviceProfileSettingSchema = z.enum(['auto', 'ssd', 'hdd', 'usb', 'network'])
 
 /** 应用设置。 */
 export const settingsSchema = z.object({
@@ -391,6 +391,16 @@ export const settingsSchema = z.object({
      * 关闭后改为「先给便宜的档位、停留一会儿再升档」，弱机或超大图库可以省解码。
      */
     strictThumbnails: z.boolean().default(true),
+    /**
+     * 低资源模式：并发降到 1、关闭 mmap 并收敛预读与视觉效果。
+     *
+     * 适合低配设备、省电或远程桌面；覆盖设备类型与并发上限的宽松取值。
+     */
+    lowResourceMode: z.boolean().default(false),
+    /** 并发上限：0 表示按设备配置自动；大于 0 时限制分析/导入/读取并发不超过该值。 */
+    concurrencyLimit: z.number().int().min(0).max(16).default(0),
+    /** 设备类型覆盖：持久化覆盖启动探测结果（等价于 PX_DEVICE_PROFILE，但可随时切换）。 */
+    deviceProfile: deviceProfileSettingSchema.default('auto'),
     advancedVisuals: z.boolean().default(true),
     hardwareAcceleration: z.boolean().default(true),
     followSystemScale: z.boolean().default(true),
@@ -450,7 +460,7 @@ export const settingsSchema = z.object({
     developerMode: z.boolean().default(false),
     debugApiPort: z.number().int().min(1024).max(65535).nullable().default(null),
     /** 启动后自动续跑上次未完成的任务 */
-    autoResumeTasks: z.boolean().default(true),
+    autoResumeTasks: z.boolean().default(false),
     /** 引擎文件日志级别；调整后下次启动生效 */
     logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('warn'),
     /** 日志保留天数，1–365 */
@@ -2244,6 +2254,57 @@ export const batchAssetsResultSchema = z.object({
     failed: z.array(z.object({ seq: z.number().int(), reason: z.string() })).optional(),
 })
 
+/** 单模块写放大/I/O 计数。 */
+const moduleWriteMetricsSchema = z.object({
+    opens: z.number().int().nonnegative(),
+    closes: z.number().int().nonnegative(),
+    schemaApplied: z.number().int().nonnegative(),
+    statements: z.number().int().nonnegative(),
+    writeStatements: z.number().int().nonnegative(),
+    rowsChanged: z.number().int().nonnegative(),
+    commits: z.number().int().nonnegative(),
+    rollbacks: z.number().int().nonnegative(),
+})
+
+/** 单模块近 60 秒写预算状态。 */
+const writeBudgetStatusSchema = z.object({
+    commitsLastMinute: z.number().int().nonnegative(),
+    limitPerMinute: z.number().int().nonnegative(),
+    exceeded: z.boolean(),
+})
+
+/** 当前生效的存储介质配置。 */
+const deviceProfileSchema = z.object({
+    kind: z.enum(['ssd', 'hdd', 'usb', 'network']),
+    analysisConcurrency: z.number().int().positive(),
+    importConcurrency: z.number().int().positive(),
+    readConcurrency: z.number().int().positive(),
+    readAheadBytes: z.number().int().nonnegative(),
+    writeBatchRows: z.number().int().positive(),
+    mmapEnabled: z.boolean(),
+})
+
+/**
+ * 性能诊断快照：启动分段、I/O 计数与设备配置。
+ *
+ * 只包含耗时、计数与枚举，不含任何路径、账号或输入内容（无 PII）。
+ */
+const performanceDiagnosticsSchema = z.object({
+    /** 主进程启动分段（相对毫秒） */
+    startupMarks: z.record(z.string(), z.number().nonnegative()),
+    /** 写放大与 I/O 计数 */
+    io: z.object({
+        /** 是否启用了写放大计数（PX_PERF_COUNTERS=1） */
+        enabled: z.boolean(),
+        totals: moduleWriteMetricsSchema,
+        modules: z.record(z.string(), moduleWriteMetricsSchema),
+        budgets: z.record(z.string(), writeBudgetStatusSchema),
+        limitations: z.string(),
+    }),
+    /** 当前生效的介质配置 */
+    deviceProfile: deviceProfileSchema,
+})
+
 /** 运行诊断快照：数据库、缩略图、日志与任务分布。 */
 export const systemDiagnosticsSchema = z.object({
     /** 引擎启动时间戳 */
@@ -2281,6 +2342,8 @@ export const systemDiagnosticsSchema = z.object({
         cancelled: z.number().int().nonnegative(),
         interrupted: z.number().int().nonnegative(),
     }),
+    /** 性能诊断（分段耗时/I/O 计数/设备配置，无 PII） */
+    performance: performanceDiagnosticsSchema,
 })
 
 /** 单个引擎日志文件的元信息。 */
@@ -2792,10 +2855,5 @@ export type SystemDiagnostics = z.infer<typeof systemDiagnosticsSchema>
 /** 相册文件夹探测结果类型。 */
 export type ProbeAlbumFolder = z.infer<typeof probeAlbumFolderSchema>
 
-/**
- * 设置默认值。
- *
- * 由契约唯一生成：渲染层与引擎都从这里取，不再各自手写一份字段表
- * （新增字段时漏改一处会出现启动早期 `undefined` 或保存丢字段）。
- */
-export const defaultSettings: Settings = settingsSchema.parse({})
+/** 设置默认值（纯数据字面量；与 settingsSchema 的解析结果由单测锁定一致）。 */
+export { defaultSettings } from './defaults'

@@ -8,7 +8,11 @@ import {
     type StorageInfo,
     type TagSummary,
 } from '../contracts'
-import { PxDialog, PxIcon, PxIconButton, PxPageHeader, PxSwitch } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPageHeader from '../design-system/components/PxPageHeader.vue'
+import PxSwitch from '../design-system/components/PxSwitch.vue'
 import { localizeMessageText } from '../util/system-message'
 import {
     pixivDashboardShortcuts,

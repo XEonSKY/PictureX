@@ -3,6 +3,7 @@ import { APP_EVENTS, appEventDetail, dispatchAppEvent } from './util/app-events'
 import {
     computed,
     defineAsyncComponent,
+    defineComponent,
     nextTick,
     onBeforeUnmount,
     onMounted,
@@ -10,22 +11,23 @@ import {
     shallowRef,
     watch,
 } from 'vue'
-import type { Component } from 'vue'
+import type { Component, ShallowRef } from 'vue'
 import type { OpenFileRequest, Settings } from './contracts'
-import { defaultSettings } from './contracts'
-import { PxAppProvider, PxIcon } from './design-system'
+import { defaultSettings } from './contracts/defaults'
+import PxIcon from './design-system/components/PxIcon.vue'
 import { AppShell } from './shell'
 import type { AppNavItem, AppViewContribution } from './shell'
 import DebugLockOverlay from './components/DebugLockOverlay.vue'
 import PxTitleBar from './components/PxTitleBar.vue'
-import DashboardView from './views/DashboardView.vue'
+const DashboardView = defineAsyncComponent(() => import('./views/DashboardView.vue'))
 // 非首屏页面（首页、任务、消息、许可证、设置）按需加载：静态导入会让它们的代码与词条进入首屏包。
 const HomeView = defineAsyncComponent(() => import('./views/HomeView.vue'))
 const LicenseView = defineAsyncComponent(() => import('./views/LicenseView.vue'))
 const MessagesView = defineAsyncComponent(() => import('./views/MessagesView.vue'))
 const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'))
 const TasksView = defineAsyncComponent(() => import('./views/TasksView.vue'))
-import { getSettings } from './util/engine'
+import { beginRendererBootstrap, type RendererBootstrapOutcome } from './util/bootstrap'
+import { markBoot } from './util/boot-timing'
 import { ensureGlobalTags } from './util/global-tags'
 import { describeRuntimeError, RUNTIME_ERROR_EVENT, type RuntimeErrorRecord } from './util/errors'
 import { notifyError, notifyInfo, notifySuccess } from './util/notify'
@@ -53,12 +55,16 @@ import { taskTypeLabel } from './components/tasks/task-format'
 import { installTooltipDelegate } from './util/tooltip-delegate'
 import { invalidateResource } from './util/resource'
 import { resetPageScroll } from './util/use-nav-home'
+import { readLastView, saveLastView } from './util/last-view'
 
 /** 全局提示层的卸载函数。 */
 let teardownTooltip: (() => void) | null = null
 
 const kernelReady = ref(false)
-const view = ref<ShellView>('dashboard')
+const view = ref<ShellView>(readLastView(window.localStorage, isShellView))
+watch(view, (next) => {
+    saveLastView(window.localStorage, next, isShellView)
+})
 
 /** 当前视图贡献；视图未注册时回退到相册页。 */
 const activeViewEntry = computed(
@@ -154,15 +160,16 @@ function ensureViewerRenderer(): void {
         })
 }
 
-// 独立查看器是常驻功能：主窗口挂载拖放层，独立窗口立即加载查看器组件。
-ensureViewerRenderer()
+// 独立查看器窗口必须立即加载查看器组件；主窗口的拖放层等外壳就绪后再加载，避免与首屏争抢。
+if (standaloneFile) {
+    ensureViewerRenderer()
+}
 
 let unsubscribeOpenFile: (() => void) | undefined
 let unsubscribeNavigate: (() => void) | undefined
 let unsubscribeResume: (() => void) | undefined
 let unsubscribeEngineEvents: (() => void) | undefined
 let unsubscribeKernelGap: (() => void) | undefined
-let settingsLoaded = false
 
 /** 任务悬浮入口与消息角标共用的数据。 */
 const { activeTasks } = useTaskIndicator()
@@ -227,6 +234,11 @@ function scheduleUnreadRefresh(): void {
 const compactQuery = window.matchMedia('(width < 600px)')
 const compact = ref(compactQuery.matches)
 const ready = computed(() => kernelReady.value)
+
+/** 生效的高级视觉：低资源模式等价于关闭材质与重效果。 */
+const effectiveAdvancedVisuals = computed(
+    () => settings.value.advancedVisuals && !settings.value.lowResourceMode,
+)
 
 /** 相册详情是否打开；窄屏时用来隐藏底栏。 */
 const albumOpen = ref(false)
@@ -316,23 +328,62 @@ const navItems = computed<readonly AppNavItem[]>(() =>
 )
 
 /**
- * Load settings and apply locale.
+ * 初始语言包、设置与主题的并行引导。
  *
- * @returns Nothing
+ * main.ts 在创建应用前已启动同一实例；这里只消费结果，不再串行等待。
  */
-async function loadSettings(): Promise<void> {
-    if (settingsLoaded) {
-        return
+const bootstrap = beginRendererBootstrap()
+
+/** Theme/antdv Provider 加载失败时的透传壳：仍渲染插槽，避免整窗空白。 */
+const ProviderPassthrough = defineComponent({
+    name: 'PxProviderPassthrough',
+    inheritAttrs: false,
+    setup(_props, { slots }) {
+        return () => slots.default?.()
+    },
+})
+
+/** 主题 Provider 组件：与语言包、设置并行按需加载，避免把 antdv 主题运行时压进首屏静态包。 */
+const appProvider: ShallowRef<Component | null> = shallowRef(null)
+
+/** 主题 Provider 的加载任务；失败时退回透传壳。 */
+const themeProviderReady: Promise<void> = import('./design-system/components/PxAppProvider.vue')
+    .then((module) => {
+        appProvider.value = module.default
+        markBoot('theme.ready')
+    })
+    .catch((error: unknown) => {
+        console.error('[app] theme provider failed to load', error)
+        appProvider.value = ProviderPassthrough
+        markBoot('theme.failed')
+    })
+
+/**
+ * 引导完成：应用主题/语言/设置并放行真实外壳与首批视图数据。
+ *
+ * @param outcome 引导结果（设置读取失败时为默认值）
+ * @returns 无
+ */
+function finishBootstrap(outcome: RendererBootstrapOutcome<Settings>): void {
+    if (outcome.settingsLoaded) {
+        seedAssetSort(outcome.settings.defaultSort, outcome.settings.defaultDirection)
+        applySettings(outcome.settings, { initial: true })
     }
-    try {
-        const loaded = await getSettings()
-        settingsLoaded = true
-        seedAssetSort(loaded.defaultSort, loaded.defaultDirection)
-        applySettings(loaded)
-    } catch {
-        settingsLoaded = false
-    }
+    // 等主题 Provider 也落地后再替换骨架，保证首帧外壳主题正确且无 antdv 默认样式闪烁。
+    void themeProviderReady.then(() => {
+        if (appProvider.value === null) {
+            appProvider.value = ProviderPassthrough
+        }
+        markBoot('shell.ready')
+        kernelReady.value = true
+    })
 }
+
+void bootstrap.ready.then(finishBootstrap).catch((error: unknown) => {
+    // 引导任务内部已吞掉语言/设置失败；这里只兜底未知异常，仍放行默认外壳避免卡在骨架。
+    console.error('[app] renderer bootstrap failed', error)
+    kernelReady.value = true
+})
 
 /** 主题过渡类名。 */
 const themeTransitionClass = 'px-theme-transition'
@@ -534,15 +585,23 @@ watch(
 /**
  * 应用一份新设置到运行期。
  *
+ * 首次应用（启动引导）直接落到目标状态：材质与视觉档位一次性同步，
+ * 不铺切换遮罩、不等动画帧；后续用户修改才播放过渡。
+ *
  * @param next 新设置
+ * @param options initial 表示启动首次应用
  * @returns 无
  */
-function applySettings(next: Settings): void {
+function applySettings(next: Settings, options: { initial?: boolean } = {}): void {
     const previous = settings.value
+    const initial = options.initial === true || !settingsAppliedOnce
     const themeChanged = next.theme !== previous.theme
-    const advancedChanged = next.advancedVisuals !== previous.advancedVisuals
+    // 低资源模式与关闭高级视觉等价：都强制走性能档（无亚克力/重效果，查看器降档）。
+    const previousAdvanced = previous.advancedVisuals && !previous.lowResourceMode
+    const nextAdvanced = next.advancedVisuals && !next.lowResourceMode
+    const advancedChanged = nextAdvanced !== previousAdvanced
     // 只有明暗主题真的变化才播全屏遮罩；材质切换由 switchAdvancedVisuals 的遮罩负责，避免两层叠加。
-    themeTransitionPending = settingsAppliedOnce && themeChanged
+    themeTransitionPending = !initial && themeChanged
     settings.value = next
     settingsAppliedOnce = true
 
@@ -563,14 +622,26 @@ function applySettings(next: Settings): void {
         })
     }
 
-    setVisualsMode(next.advancedVisuals ? 'full' : 'performance')
+    setVisualsMode(nextAdvanced ? 'full' : 'performance')
     if (advancedChanged) {
-        // 材质切换先铺纯色底再改窗口属性，避免亚克力 ↔ 不透明之间闪一帧。
-        void switchAdvancedVisuals(next.advancedVisuals, next.followSystemScale)
+        if (initial) {
+            // 启动首次应用：外壳尚未显示，直接同步目标材质，省掉两层遮罩与 4 帧等待。
+            void window.picturex.app
+                .applyAppearanceSettings({
+                    followSystemScale: next.followSystemScale,
+                    advancedVisuals: nextAdvanced,
+                })
+                .catch((error: unknown) => {
+                    console.error('[app] apply appearance settings failed', error)
+                })
+        } else {
+            // 材质切换先铺纯色底再改窗口属性，避免亚克力 ↔ 不透明之间闪一帧。
+            void switchAdvancedVisuals(nextAdvanced, next.followSystemScale)
+        }
     } else if (next.followSystemScale !== previous.followSystemScale) {
         void window.picturex.app.applyAppearanceSettings({
             followSystemScale: next.followSystemScale,
-            advancedVisuals: next.advancedVisuals,
+            advancedVisuals: nextAdvanced,
         })
     }
 
@@ -606,17 +677,28 @@ function applySettings(next: Settings): void {
 }
 
 /**
- * 首屏进入就绪：主进程已在建窗前完成内核引导，这里直接发起首批数据加载。
+ * 首屏进入就绪：引导已完成，这里发起首批数据加载与非关键预热。
  *
  * @returns 无
  */
 function onKernelReady(): void {
-    kernelReady.value = true
-    void loadSettings()
     refreshIndicators()
-    // 图库标签页在用户首次进入前先取回首屏，切过去直接有内容。
-    void ensureGlobalTags()
+    // CS-08：非当前视图必需的数据与查看器拖放层放到首帧之后，避免和首批资产查询争抢启动窗口。
+    window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+            void ensureGlobalTags()
+            ensureViewerRenderer()
+        }, 0)
+    })
 }
+
+// 引导完成（语言包 + 设置并行就绪）后放行视图；骨架期间不发起任何数据请求。
+watch(ready, (value, previous) => {
+    if (value && previous === false) {
+        markBoot('views.start')
+        onKernelReady()
+    }
+})
 
 /**
  * 侧边栏选择视图：切换后通知目标页回到自己的首页。
@@ -763,8 +845,9 @@ onMounted(() => {
     configureHistory(applyHistoryView)
     initHistory(view.value)
     teardownHistory = installHistoryNavigation()
-    onKernelReady()
     unsubscribeOpenFile = window.picturex.app.onOpenFile((file) => {
+        // 用户可能在外壳就绪前就拖入文件：确保查看器渲染层已经开始加载。
+        ensureViewerRenderer()
         openedFile.value = file
     })
     unsubscribeNavigate = window.picturex.app.onNavigate((target) => {
@@ -888,7 +971,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <PxAppProvider :mode="settings.theme" :accent-color="settings.accentColor">
+    <!-- 引导完成前保持与 index.html 同款静态外壳骨架：不渲染任何业务组件，也不发数据请求。 -->
+    <div v-if="!ready" class="px-boot-shell" aria-hidden="true">
+        <div class="px-boot-side"><div class="px-boot-bar"></div></div>
+        <div class="px-boot-main"><div class="px-boot-card"></div></div>
+    </div>
+    <component
+        :is="appProvider"
+        v-else-if="appProvider"
+        :mode="settings.theme"
+        :accent-color="settings.accentColor"
+    >
         <!-- 主题切换遮罩：切换瞬间盖住「新底色 + 旧文字」的那一帧，随后淡出。 -->
         <div
             v-if="themeScrim"
@@ -912,7 +1005,7 @@ onBeforeUnmount(() => {
         <div v-else-if="standaloneFile" class="viewer-boot" />
         <AppShell
             v-else
-            :class="{ 'app-glow-vars': settings.advancedVisuals }"
+            :class="{ 'app-glow-vars': effectiveAdvancedVisuals }"
             :view="view"
             :view-component="activeView"
             :view-props="activeViewProps"
@@ -922,7 +1015,7 @@ onBeforeUnmount(() => {
             :compact="compact"
             :nav-concealed="albumOpen"
             :slide-direction="slideDirection"
-            :glow="settings.advancedVisuals"
+            :glow="effectiveAdvancedVisuals"
             @select="selectView"
         >
             <template #titlebar>
@@ -975,7 +1068,7 @@ onBeforeUnmount(() => {
         </AppShell>
 
         <DebugLockOverlay v-if="debugLocked" @unlock="debugLocked = false" />
-    </PxAppProvider>
+    </component>
 </template>
 
 <style scoped>

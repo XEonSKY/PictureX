@@ -25,7 +25,10 @@ import { configurePixivOnlineCache } from './online-cache'
 import { registerPixivRoutes } from './route/pixiv.route.ts'
 import { dirname, join } from 'node:path'
 import { openSqliteDatabase } from '../../data/database/sqlite'
-import { pixivDatabaseSchemaSql } from '../../data/database/pixiv-schema'
+import {
+    pixivDatabaseSchemaSql,
+    pixivDatabaseSchemaVersion,
+} from '../../data/database/pixiv-schema'
 import { attachPixivAppViews } from './database-views'
 import type { QueryPool } from '../../query/query-pool'
 /** 媒体签名有效期：7 天，与引擎媒体地址一致。 */
@@ -199,6 +202,7 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
 
     const pixivConnection = openSqliteDatabase(join(dirname(coreDatabase.path), 'pixiv.db'), {
         schema: pixivDatabaseSchemaSql,
+        schemaVersion: pixivDatabaseSchemaVersion,
         foreignKeys: false,
     })
     attachPixivAppViews(pixivConnection.handle, coreDatabase.path)
@@ -251,6 +255,11 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         imageHost: () => settingsStore.get('pixiv.imageHost'),
         events: (event) => {
             emit(event)
+        },
+        onError: (error) => {
+            logger.debug('Pixiv image index flush failed', {
+                error: error instanceof Error ? error.message : String(error),
+            })
         },
     })
 
@@ -322,11 +331,14 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
             })
     }
 
-    // 登录状态下启动即补一轮：之前同步过作品但图片还没落盘的记录会在这里补齐。
-    if (readPixivStatus(dataDir).configured) {
-        // 启动先让首屏与在线列表跑起来，再在后台慢慢补图。
-        setTimeout(syncProfileImages, 5_000).unref()
-    }
+    // 凭据解密与补图延后到启动稳定后：不在引擎创建路径触发 DPAPI，也不抢首屏 I/O。
+    const startupImageSyncTimer = setTimeout(() => {
+        if (readPixivStatus(dataDir).configured) {
+            syncProfileImages()
+        }
+    }, 8_000)
+    startupImageSyncTimer.unref?.()
+    effects.push(() => () => clearTimeout(startupImageSyncTimer))
     effects.push(() => () => {
         resetPixivClient(dataDir)
     })

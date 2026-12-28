@@ -32,7 +32,7 @@ import {
     restoreAssetRoute,
     rewriteAssetRoute,
     setAssetTagsRoute,
-} from '../../contracts'
+} from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /**

@@ -7,6 +7,12 @@ import {
     renameSync,
     writeFileSync,
 } from 'node:fs'
+import {
+    mkdir as mkdirAsync,
+    readFile as readFileAsync,
+    rm as rmAsync,
+    writeFile as writeFileAsync,
+} from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { parseSettings, settingsSchema, type Settings } from '../../../renderer/contracts'
@@ -163,6 +169,10 @@ export class ConfigStore {
     private pendingChanged = new Set<ConfigPath>()
     /** 合并写定时器。 */
     private flushTimer: ReturnType<typeof setTimeout> | null = null
+    /** 内存变更代次：每次 queuePersist 递增，异步写盘只在代次未变时提交。 */
+    private generation = 0
+    /** 正在进行的异步写盘；串行化同一 store 的多次保存。 */
+    private persistInFlight: Promise<void> | null = null
 
     /**
      * 创建配置存储并立即读取磁盘。
@@ -257,10 +267,40 @@ export class ConfigStore {
     /**
      * 异步冲刷当前配置的合并写入。
      *
+     * 临时文件写入走异步 fs；跨进程锁与字段级合并只在提交前极短的临界区内同步执行，
+     * 因此后台去抖保存不会长时间阻塞主线程，同时保持与其它进程的字段级合并语义。
+     *
      * @returns 写盘完成时 resolve
      */
     async flush(): Promise<void> {
-        this.flushSync()
+        if (this.flushTimer !== null) {
+            clearTimeout(this.flushTimer)
+            this.flushTimer = null
+        }
+        if (this.persistInFlight !== null) {
+            // 前一次异步写盘失败由它的调用方处理；本次继续尝试冲刷剩余待写字段。
+            await this.persistInFlight.catch(() => undefined)
+        }
+        while (this.pendingChanged.size > 0 || this.dataDirDirty) {
+            const gen = this.generation
+            const changed = [...this.pendingChanged]
+            const dataDirDirty = this.dataDirDirty
+            const changedKeys = new Set<keyof Settings>(
+                changed.map((path) => configPathToKey[path] as keyof Settings),
+            )
+            const task = this.persistAsync(changed, gen, changedKeys, dataDirDirty)
+            this.persistInFlight = task
+            try {
+                await task
+            } finally {
+                if (this.persistInFlight === task) {
+                    this.persistInFlight = null
+                }
+            }
+            if (this.generation === gen) {
+                break
+            }
+        }
     }
 
     /**
@@ -424,6 +464,7 @@ export class ConfigStore {
      * @returns 无
      */
     private queuePersist(changed: readonly ConfigPath[]): void {
+        this.generation += 1
         for (const path of changed) {
             this.pendingChanged.add(path)
         }
@@ -438,11 +479,10 @@ export class ConfigStore {
         if (this.flushTimer === null) {
             this.flushTimer = setTimeout(() => {
                 this.flushTimer = null
-                try {
-                    this.flushSync()
-                } catch (error) {
+                // 去抖到期后走异步写盘：临时文件写入不占主线程，退出/显式写入仍由 flushSync 兜底。
+                void this.flush().catch((error: unknown) => {
                     runtimeLogger.warn('Config persist failed; change kept pending', { error })
-                }
+                })
             }, 10)
             this.flushTimer.unref?.()
         }
@@ -464,42 +504,134 @@ export class ConfigStore {
         )
         withConfigFileLock(`${this.filePath}.lock`, () => {
             const disk = this.readForMerge()
-            const merged: Record<string, unknown> = { ...this.settingsValue }
-            const payload: Record<string, unknown> = { version: configVersion }
-            payload['dataDir'] =
-                this.dataDirDirty || disk === null ? this.dataDirValue : disk.dataDir
-            for (const group of configGroupNames) {
-                const section: Record<string, unknown> = {}
-                for (const [field, key] of Object.entries(
-                    configGroups[group] as Record<string, keyof Settings>,
-                )) {
-                    const value =
-                        disk === null || changedKeys.has(key)
-                            ? this.settingsValue[key]
-                            : disk.settings[key]
-                    section[field] = value
-                    merged[key] = value
-                }
-                payload[group] = section
-            }
-            // 合并结果回灌内存：下次写其它字段时，不会又把磁盘上的新值覆盖回旧快照。
-            this.settingsValue = merged as unknown as Settings
-            this.dataDirValue = payload['dataDir'] as string | null
-            // 临时文件名带进程号与随机串：固定 `.tmp` 在多进程下会互相截断。
-            if (existsSync(this.filePath)) {
-                try {
-                    copyFileSync(this.filePath, `${this.filePath}.bak`)
-                } catch {
-                    // 备份失败不阻断本次写入；下次仍可重试。
-                }
-            }
-            const temporary = `${this.filePath}.${String(process.pid)}-${randomBytes(4).toString('hex')}.tmp`
-            writeFileSync(temporary, `${JSON.stringify(payload, null, 4)}\n`, 'utf8')
-            // Windows 上目标文件可能被瞬时占用，改名短暂重试（ENG-21）。
-            renameWithRetry(temporary, this.filePath)
+            const payload = this.buildPayload(disk, changedKeys, this.dataDirDirty)
+            this.writePayloadSync(payload)
             // 落盘成功后才清脏标记：写盘失败时保留待写状态。
             this.dataDirDirty = false
         })
+    }
+
+    /**
+     * 异步写盘：先在锁外异步写临时文件，再在短临界区内校验并原子改名。
+     *
+     * 若临界区内检测到内存又有新变更（代次前进）则放弃本次提交，由后续冲刷写出最新值；
+     * 若其它进程在锁外期间修改了未触及字段，则在锁内重新合并并重写临时文件。
+     *
+     * @param changed 本次尝试提交的变更路径
+     * @param generation 开始时的内存变更代次
+     * @param changedKeys 本次覆盖的扁平设置键
+     * @param dataDirDirty 本次是否覆盖数据目录指针
+     * @returns 写盘完成时 resolve
+     */
+    private async persistAsync(
+        changed: readonly ConfigPath[],
+        generation: number,
+        changedKeys: ReadonlySet<keyof Settings>,
+        dataDirDirty: boolean,
+    ): Promise<void> {
+        const temporary = `${this.filePath}.${String(process.pid)}-${randomBytes(4).toString('hex')}.tmp`
+        await mkdirAsync(dirname(this.filePath), { recursive: true })
+        let committed = false
+        try {
+            const disk = await this.readForMergeAsync()
+            const previewText = `${JSON.stringify(
+                this.buildPayload(disk, changedKeys, dataDirDirty),
+                null,
+                4,
+            )}\n`
+            await writeFileAsync(temporary, previewText, 'utf8')
+            withConfigFileLock(`${this.filePath}.lock`, () => {
+                if (this.generation !== generation) {
+                    return
+                }
+                const latestDisk = this.readForMerge()
+                const payload = this.buildPayload(latestDisk, changedKeys, dataDirDirty)
+                const text = `${JSON.stringify(payload, null, 4)}\n`
+                if (text !== previewText) {
+                    writeFileSync(temporary, text, 'utf8')
+                }
+                this.backupCurrentFile()
+                renameWithRetry(temporary, this.filePath)
+                committed = true
+            })
+            if (committed && this.generation === generation) {
+                for (const path of changed) {
+                    this.pendingChanged.delete(path)
+                }
+                if (dataDirDirty) {
+                    this.dataDirDirty = false
+                }
+            }
+        } finally {
+            if (!committed) {
+                await rmAsync(temporary, { force: true }).catch(() => undefined)
+            }
+        }
+    }
+
+    /**
+     * 合并磁盘最新内容与内存变更，生成待写 payload 并回灌内存。
+     *
+     * @param disk 磁盘上可用的配置内容；不存在或损坏时为 null
+     * @param changedKeys 本次覆盖的扁平设置键
+     * @param dataDirDirty 本次是否覆盖数据目录指针
+     * @returns 分组结构的配置对象
+     */
+    private buildPayload(
+        disk: ConfigFileContent | null,
+        changedKeys: ReadonlySet<keyof Settings>,
+        dataDirDirty: boolean,
+    ): Record<string, unknown> {
+        const merged: Record<string, unknown> = { ...this.settingsValue }
+        const payload: Record<string, unknown> = { version: configVersion }
+        payload['dataDir'] = dataDirDirty || disk === null ? this.dataDirValue : disk.dataDir
+        for (const group of configGroupNames) {
+            const section: Record<string, unknown> = {}
+            for (const [field, key] of Object.entries(
+                configGroups[group] as Record<string, keyof Settings>,
+            )) {
+                const value =
+                    disk === null || changedKeys.has(key)
+                        ? this.settingsValue[key]
+                        : disk.settings[key]
+                section[field] = value
+                merged[key] = value
+            }
+            payload[group] = section
+        }
+        // 合并结果回灌内存：下次写其它字段时，不会又把磁盘上的新值覆盖回旧快照。
+        this.settingsValue = merged as unknown as Settings
+        this.dataDirValue = payload['dataDir'] as string | null
+        return payload
+    }
+
+    /**
+     * 同步写入 payload：备份现有文件，写临时文件后原子改名（带 Windows 占用重试）。
+     *
+     * @param payload 待写配置对象
+     * @returns 无
+     */
+    private writePayloadSync(payload: Record<string, unknown>): void {
+        this.backupCurrentFile()
+        const temporary = `${this.filePath}.${String(process.pid)}-${randomBytes(4).toString('hex')}.tmp`
+        writeFileSync(temporary, `${JSON.stringify(payload, null, 4)}\n`, 'utf8')
+        renameWithRetry(temporary, this.filePath)
+    }
+
+    /**
+     * 备份现有配置文件到 `.bak`；配置尚不存在或备份失败时静默跳过。
+     *
+     * @returns 无
+     */
+    private backupCurrentFile(): void {
+        if (!existsSync(this.filePath)) {
+            return
+        }
+        try {
+            copyFileSync(this.filePath, `${this.filePath}.bak`)
+        } catch {
+            // 备份失败不阻断本次写入；下次仍可重试。
+        }
     }
 
     /**
@@ -536,21 +668,23 @@ export class ConfigStore {
             return null
         }
         try {
-            const raw: unknown = JSON.parse(readFileSync(this.filePath, 'utf8'))
-            if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-                return null
-            }
-            const record = raw as Record<string, unknown>
-            if (record['version'] !== configVersion) {
-                return null
-            }
-            const parsed = parseSettings(flattenRecord(record))
-            return {
-                version: configVersion,
-                dataDir: typeof record['dataDir'] === 'string' ? record['dataDir'] : null,
-                settings: parsed.settings,
-            }
+            return parseMergedConfig(JSON.parse(readFileSync(this.filePath, 'utf8')))
         } catch {
+            return null
+        }
+    }
+
+    /**
+     * 异步读取磁盘配置用于字段级合并，语义与 {@link readForMerge} 相同但不阻塞事件循环。
+     *
+     * @returns 磁盘内容；不可用时返回 null
+     */
+    private async readForMergeAsync(): Promise<ConfigFileContent | null> {
+        try {
+            const raw: string = await readFileAsync(this.filePath, 'utf8')
+            return parseMergedConfig(JSON.parse(raw))
+        } catch {
+            // 文件缺失、损坏或不可读：按磁盘没有可用内容处理，整份写回内存快照。
             return null
         }
     }
@@ -600,6 +734,28 @@ function renameWithRetry(from: string, to: string): void {
             // 配置写入低频，同步短退避即可。
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1))
         }
+    }
+}
+
+/**
+ * 把磁盘 JSON 对象解析为字段级合并所需的配置内容。
+ *
+ * @param raw 已解析的磁盘 JSON
+ * @returns 配置内容；形状非法或结构版本不匹配时为 null
+ */
+function parseMergedConfig(raw: unknown): ConfigFileContent | null {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        return null
+    }
+    const record = raw as Record<string, unknown>
+    if (record['version'] !== configVersion) {
+        return null
+    }
+    const parsed = parseSettings(flattenRecord(record))
+    return {
+        version: configVersion,
+        dataDir: typeof record['dataDir'] === 'string' ? record['dataDir'] : null,
+        settings: parsed.settings,
     }
 }
 

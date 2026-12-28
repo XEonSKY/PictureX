@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxFeedState, PxFeedTail, PxIcon, PxLoadBar, type PxMenuItem } from '../../design-system'
+import PxFeedState from '../../design-system/components/PxFeedState.vue'
+import PxFeedTail from '../../design-system/components/PxFeedTail.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxLoadBar from '../../design-system/components/PxLoadBar.vue'
+import type { PxMenuItem } from '../../design-system/components/types.ts'
 import type { AssetSummary } from '../../contracts'
 import type { AssetLayout } from '../../util/asset-layout'
 import type { AssetListColumn } from '../../util/asset-grid/list-columns'

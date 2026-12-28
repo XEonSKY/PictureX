@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '../../contracts'
-import { PxButton, PxSelect, PxSwitch, pxAccentPresets } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
+import { pxAccentPresets } from '../../design-system/theme.ts'
 import { t } from '../../util/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'

@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import {
-    PxButton,
-    PxDialog,
-    PxIcon,
-    PxIconButton,
-    PxInput,
-    PxPageHeader,
-    PxStatePanel,
-} from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxPageHeader from '../../design-system/components/PxPageHeader.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
 import PixivAccountCard from '../components/PixivAccountCard.vue'
 import PixivAuthorPage from '../components/PixivAuthorPage.vue'
 import PixivAuthorsPage from '../components/PixivAuthorsPage.vue'

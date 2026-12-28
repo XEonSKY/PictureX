@@ -12,7 +12,7 @@ import {
     localAuthorName,
 } from './author-key'
 import type { PixivIllustSearchPage, PixivTagDetailInfo, PixivUserDetail } from './client'
-import type { PixivImageCache } from './image-cache'
+import type { PixivImageCache, PixivImageFetchPriority } from './image-cache'
 import { fromUnixSeconds, toUnixSeconds } from '../../data/util/time'
 import { coreLogger } from '../../data/util/logger'
 import { cacheKeyOfUrl, resolveTagIcon, type PixivTagCoverOptions } from './works'
@@ -111,6 +111,8 @@ export interface RefreshAuthorProfileOptions {
     readonly view?: PixivAuthorViewOptions
     /** 图片缓存；省略时只记录上游封面地址，不落盘 */
     readonly cache?: PixivImageCache
+    /** 下载头像/封面时的调度优先级；后台补图传 background */
+    readonly priority?: PixivImageFetchPriority
 }
 
 /** 标签资料补全选项。 */
@@ -129,6 +131,8 @@ export interface RefreshTagProfileOptions {
     readonly view?: PixivTagCoverOptions
     /** 图片缓存；省略时只记录推荐图地址，不落盘 */
     readonly cache?: PixivImageCache
+    /** 下载标签图标时的调度优先级；后台补图传 background */
+    readonly priority?: PixivImageFetchPriority
 }
 
 /** 关注状态写入选项。 */
@@ -393,7 +397,11 @@ export async function refreshAuthorProfile(
     // 头像顺手落到 avatar 分区：之后离线也能直接用本地签名地址。
     if (detail.avatarUrl !== null && options.cache) {
         try {
-            await options.cache.ensure({ partition: 'avatar', url: detail.avatarUrl })
+            await options.cache.ensure({
+                partition: 'avatar',
+                url: detail.avatarUrl,
+                ...(options.priority === undefined ? {} : { priority: options.priority }),
+            })
         } catch {
             // 头像落盘失败不影响资料补全。
         }
@@ -477,7 +485,11 @@ async function resolveAuthorCover(
         return { coverUrl, coverLocalKey, coverFetchedAt }
     }
     try {
-        const entry = await options.cache.ensure({ partition: 'cover', url: coverUrl })
+        const entry = await options.cache.ensure({
+            partition: 'cover',
+            url: coverUrl,
+            ...(options.priority === undefined ? {} : { priority: options.priority }),
+        })
         return {
             coverUrl,
             coverLocalKey: entry.cacheKey,
@@ -644,7 +656,11 @@ export async function refreshTagProfile(
     let coverLocalKey: string | null = null
     if (icon !== null && options.cache) {
         try {
-            const entry = await options.cache.ensure({ partition: 'cover', url: icon })
+            const entry = await options.cache.ensure({
+                partition: 'cover',
+                url: icon,
+                ...(options.priority === undefined ? {} : { priority: options.priority }),
+            })
             coverLocalKey = entry.cacheKey
         } catch {
             // 落盘失败保留上游地址，列表仍可走 /pixiv/image 代理展示。

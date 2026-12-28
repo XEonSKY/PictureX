@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '../../contracts'
-import { PxSwitch } from '../../design-system'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
 import { t } from '../../util/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'

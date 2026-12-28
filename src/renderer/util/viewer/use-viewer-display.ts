@@ -1,7 +1,7 @@
 /**
  * 查看器媒体显示：解码后换 src 防闪白、相邻缩略图预热、默认缩放与缩略图档位预热。
  */
-import { ref, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
 import { naturalWidthOf } from './media-size'
 
@@ -134,6 +134,12 @@ export function useViewerDisplay(options: ViewerDisplayOptions) {
         },
         { immediate: true },
     )
+
+    // 长会话/频繁开关查看器时释放仍在解码的大图引用，避免离屏 Image 持续占用内存。
+    onScopeDispose(() => {
+        displayToken += 1
+        cancelDecode()
+    })
 
     return { displayUrl, imageLoaded, showImage, onImageLoad }
 }

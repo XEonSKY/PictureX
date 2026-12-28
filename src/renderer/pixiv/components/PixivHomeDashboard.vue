@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
-import { Button, Card } from 'antdv-next'
+import Button from 'antdv-next/dist/button/index'
+import Card from 'antdv-next/dist/card/index'
 import type {
     PixivOnlineWork,
     PixivOverview,
     PixivUserBrief,
     PixivWorkSummary,
 } from '../../contracts'
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import {

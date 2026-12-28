@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { PxButton, PxSelect } from '../../../design-system'
+import PxButton from '../../../design-system/components/PxButton.vue'
+import PxSelect from '../../../design-system/components/PxSelect.vue'
 import { exportPixivData, importPixivData } from '../../api/pixiv'
 import { getSettings, saveSettings } from '../../../util/engine'
 import { t } from '../../../util/i18n'

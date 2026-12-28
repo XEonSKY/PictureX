@@ -223,6 +223,9 @@ interface Registration {
     readonly handler: (ctx: RequestContext) => unknown
 }
 
+/** 未传入取消信号时复用的只读信号，避免每请求创建一个不会被触发的 AbortController。 */
+const neverAbortedSignal = new AbortController().signal
+
 /**
  * 创建命令路由器。
  *
@@ -278,7 +281,7 @@ export function createRouter(options: RouterOptions = {}): Router {
                 query: { ...request.query },
                 body: request.body,
                 state: {},
-                signal: requestOptions?.signal ?? new AbortController().signal,
+                signal: requestOptions?.signal ?? neverAbortedSignal,
                 route,
             }
 

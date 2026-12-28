@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button } from 'antdv-next'
+import Button from 'antdv-next/dist/button/index'
 import type { ButtonProps } from 'antdv-next'
 
 /** Button props forwarded to AntdvNext. */

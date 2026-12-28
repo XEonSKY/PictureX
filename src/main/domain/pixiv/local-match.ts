@@ -35,6 +35,8 @@ interface AlbumLocalState {
     revision: number
     extRevision: number
     pages: readonly (LocalPageMatch & { illustId: string; pageIndex: number })[]
+    /** 资产序号 → 作品与页号：打开本地作品的详情/查看器时按资产定位，必须 O(1) */
+    bySeq: ReadonlyMap<number, { illustId: string; pageIndex: number }>
 }
 
 /** 每个应用库对应的本地匹配索引。 */
@@ -232,10 +234,16 @@ function localStateOf(database: AppDatabase): LocalMatchState {
         } else {
             extChanged = true
         }
+        const pages = scanAlbumPages(core, album.album_id)
+        const bySeq = new Map<number, { illustId: string; pageIndex: number }>()
+        for (const page of pages) {
+            bySeq.set(page.seq, { illustId: page.illustId, pageIndex: page.pageIndex })
+        }
         state.albums.set(album.album_id, {
             revision,
             extRevision,
-            pages: scanAlbumPages(core, album.album_id),
+            pages,
+            bySeq,
         })
     }
     state.scannedMatchSignal = matchSignal
@@ -332,10 +340,5 @@ export function localPixivOfAsset(
     if (album === undefined) {
         return null
     }
-    for (const page of album.pages) {
-        if (page.seq === seq) {
-            return { illustId: page.illustId, pageIndex: page.pageIndex }
-        }
-    }
-    return null
+    return album.bySeq.get(seq) ?? null
 }

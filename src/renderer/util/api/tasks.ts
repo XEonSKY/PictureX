@@ -10,7 +10,7 @@ import {
     resumeTaskRoute,
     retryTaskRoute,
     startTaskRoute,
-} from '../../contracts'
+} from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /**

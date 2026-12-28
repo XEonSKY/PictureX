@@ -645,6 +645,121 @@ function checkPerformanceInvariants(): void {
     if (!readText('src/main/bootstrap/host.ts').includes('queryWorkers: true')) {
         problems.push('src/main/bootstrap/host.ts：Electron 宿主必须启用同进程查询 worker')
     }
+
+    // 5. 缩略图热读：读取路径不得回退到 SQL/健康扫描/读时 CRC，协议层必须条件直读。
+    const thumbRead = readText('src/main/data/media/thumbs/read.ts')
+    if (
+        thumbRead.includes('ensureThumbPackIndex') ||
+        thumbRead.includes('UPDATE thumbs') ||
+        thumbRead.includes('crc32(')
+    ) {
+        problems.push('thumbs/read.ts：热读路径禁止健康扫描、同步写 last_access 或读时重算 CRC')
+    }
+    if (!thumbRead.includes('getThumbIndexEntry') || !thumbRead.includes('ifNoneMatch')) {
+        problems.push('thumbs/read.ts：必须经内存索引查询并在读取字节前做 ETag 比较')
+    }
+    const mediaProtocol = readText('src/main/protocols/media.ts')
+    if (!mediaProtocol.includes('readThumbForProtocolConditional')) {
+        problems.push('protocols/media.ts：缩略图协议必须在协议层直读，不经过内核信封')
+    }
+    if (
+        !mediaProtocol.includes('getAssetThumbnailRoute') ||
+        !mediaProtocol.includes('thumbRecoveryInflight') ||
+        !mediaProtocol.includes('recentlyMissed')
+    ) {
+        problems.push('protocols/media.ts：缩略图 miss 必须合并并发后走有界按需生成，失败走负缓存')
+    }
+    const sqliteSource = readText('src/main/data/database/sqlite.ts')
+    if (!sqliteSource.includes('journalMode') || !sqliteSource.includes('仅 *.cache.db 允许 WAL')) {
+        problems.push('database/sqlite.ts：WAL 只能显式用于 *.cache.db，其它库保持回滚日志')
+    }
+    if (!sqliteSource.includes('使用 schema 时必须显式提供 schemaVersion')) {
+        problems.push('database/sqlite.ts：使用 schema 的连接必须显式声明版本，禁止默认 1 静默跳过')
+    }
+    const byteLru = readText('src/main/data/media/thumbs/byte-lru.ts')
+    if (
+        !byteLru.includes('maxBytes') ||
+        !byteLru.includes('invalidateThumbBytes') ||
+        !mediaProtocol.includes('getCachedThumbBytes')
+    ) {
+        problems.push('thumbs/byte-lru.ts：缩略图内存兜底必须同时有字节上限与失效入口')
+    }
+    const assetThumb = readText('src/renderer/components/asset-view/AssetThumb.vue')
+    if (!assetThumb.includes('decodeImageElement')) {
+        problems.push('AssetThumb.vue：图片 load 后必须等待 decode() 再交换上屏')
+    }
+
+    // 6. 列表/搜索查询：禁止每行 getFile、列表内占位探测与 LOWER 包裹列。
+    const assetRoute = readText('src/main/domain/assets.route.ts')
+    if (
+        assetRoute.includes('resolvePlaceholderAssetSizes') ||
+        assetRoute.includes('LOWER(f.storage_key)') ||
+        assetRoute.includes('.flatMap((row) => store.getFile')
+    ) {
+        problems.push('assets.route.ts：列表禁止占位探测、LOWER(列) 关键词扫描或逐行 getFile')
+    }
+    if (readText('src/main/domain/library-query.ts').includes('LOWER(')) {
+        problems.push('library-query.ts：关键词查询不得使用 LOWER() 包裹列')
+    }
+    if (
+        !assetRoute.includes('scheduleDimensionProbe') ||
+        !readText('src/main/domain/dimension-queue.ts').includes('scheduleDimensionProbe')
+    ) {
+        problems.push('assets.route.ts：未知尺寸只能排入有界后台队列，不得回到列表同步探测')
+    }
+    if (
+        !readText('src/main/index.ts').includes('scheduleAfterFirstFrame') ||
+        !readText('src/main/background-schedule.ts').includes('ready-to-show')
+    ) {
+        problems.push('main/index.ts：后台装配与更新初始化必须等主窗口首帧后 idle 执行')
+    }
+
+    // 7. 回收站按主键批量读取；删除不触发同步整包重写。
+    const trash = readText('src/main/data/media/trash.ts')
+    if (
+        !trash.includes('listFilesByIds') ||
+        !trash.includes('clearThumbsForAssets') ||
+        trash.includes('compactThumbPacks(options.dataDir)')
+    ) {
+        problems.push('media/trash.ts：回收站必须按主键批量取行，且删除后不得同步压缩整包')
+    }
+
+    // 8. 输入路径：资产滚轮不做全局非 passive 监听，框选不在 pointermove 读取布局。
+    const assetCollection = readText('src/renderer/components/asset-view/AssetCollection.vue')
+    if (assetCollection.includes('@wheel=')) {
+        problems.push('AssetCollection.vue：普通滚动必须 passive；Ctrl+滚轮用按键生命周期按需挂载')
+    }
+    if (!readText('src/renderer/util/asset-grid/use-asset-zoom.ts').includes('attachZoomWheel')) {
+        problems.push('use-asset-zoom.ts：必须仅在按住 Ctrl 时挂载非 passive wheel 监听')
+    }
+    const assetZoom = readText('src/renderer/util/asset-grid/use-asset-zoom.ts')
+    if (
+        assetZoom.includes('requestAnimationFrame(step)') ||
+        !assetZoom.includes('一次性提交目标档位')
+    ) {
+        problems.push('use-asset-zoom.ts：缩放必须一次提交目标档位，禁止逐帧 reflow')
+    }
+
+    // 9. 输入延迟与慢盘：采样入口/设备配置/锁心跳/后台监听降频必须保留。
+    if (
+        !readText('src/renderer/main.ts').includes('installInputLatencyMonitor') ||
+        !readText('src/renderer/util/input-latency.ts').includes('__PX_INPUT_METRICS__')
+    ) {
+        problems.push('renderer：必须保留输入延迟采样入口（默认关闭，按需开启）')
+    }
+    if (
+        !readText('src/main/kernel.ts').includes('initializeActiveDeviceProfile') ||
+        !readText('src/main/data/io/device-profile.ts').includes('getActiveDeviceProfile') ||
+        !readText('src/main/data/io/device-profile.ts').includes('PX_DEVICE_PROFILE')
+    ) {
+        problems.push('main：计算并发必须读取统一设备介质配置，HDD/USB 不得按 SSD 参数满载')
+    }
+    if (!readText('src/main/data/locks/file-lock.ts').includes('refreshIntervalSeconds')) {
+        problems.push('file-lock.ts：锁心跳必须按陈旧阈值节流，内容未变不重复改写')
+    }
+    if (readText('src/main/data/album/auto-watch.ts').includes('15_000')) {
+        problems.push('auto-watch.ts：后台兜底轮询不得回到 15 秒级全量 reconcile')
+    }
 }
 
 checkTsconfigs()

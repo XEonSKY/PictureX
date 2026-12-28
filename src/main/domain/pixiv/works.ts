@@ -19,8 +19,9 @@ import { authorKeyFilter, authorKeySql, isOnlineAuthorKey } from './author-key'
 import { cachedAggregate } from './query-version'
 import { localIllustIds, localPagesOf, localPageCount, type LocalPageMatch } from './local-match'
 import type { PixivTagDetailInfo } from './client'
-import type { PixivImageCache } from './image-cache'
+import type { PixivImageCache, PixivImageFetchPriority } from './image-cache'
 import { pixivImageCacheKey } from './image-key'
+import { fixedInPlaceholders, paddedIdChunks } from './sql-chunk'
 
 /**
  * 推导远程图片地址在新版图片缓存里的键；无地址或地址不合法时返回 null。
@@ -39,8 +40,36 @@ export function cacheKeyOfUrl(url: string | null): string | null {
     }
 }
 
-/** 未关联作品回查 `pixiv_illusts` 的单批大小，避免撞上 SQLite 的绑定变量上限。 */
-const UNLINKED_WORK_QUERY_CHUNK = 400
+/** 固定块大小的 `IN` 占位符：所有批量读取共用同一条预编译 SQL，不随尾块大小膨胀。 */
+const fixedInClause = fixedInPlaceholders()
+
+/** 作品标签批量查询：SQL 文本恒定，命中连接级预编译缓存。 */
+const workTagsSql = `SELECT it.illust_id AS illust_id, t.tag AS tag,
+        t.translated_name AS translated_name
+ FROM main.pixiv_illust_tags AS it
+ JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
+ WHERE it.illust_id IN (${fixedInClause})
+ ORDER BY it.illust_id ASC, it.position ASC`
+
+/** 按作品 ID 批量取作者键的 SQL：SQL 文本恒定。 */
+const workAuthorKeysSql = `SELECT illust_id, user_id, user_name FROM main.pixiv_illusts
+ WHERE illust_id IN (${fixedInClause})`
+
+/** 按作品 ID 批量取原文标签的 SQL：SQL 文本恒定。 */
+const workIllustTagsSql = `SELECT DISTINCT it.illust_id AS illust_id, t.tag AS tag
+ FROM main.pixiv_illust_tags AS it
+ JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
+ WHERE it.illust_id IN (${fixedInClause})`
+
+/** 判断作品是否存在资料行的 SQL：SQL 文本恒定。 */
+const knownWorksSql = `SELECT illust_id FROM main.pixiv_illusts WHERE illust_id IN (${fixedInClause})`
+
+/** 标签图标批量查询：SQL 文本恒定。 */
+const tagIconsSql = `SELECT tag, cover_local_key, cover_url, cover_fetched_at, cover_source
+ FROM pixiv_tags WHERE tag IN (${fixedInClause})`
+
+/** 详情缓存条数上限：足够覆盖来回切换的查看器/抽屉，又不至于长期占满内存。 */
+const WORK_DETAIL_CACHE_ENTRIES = 128
 
 /** 总览计数 SQL：作品缓存整表行数。 */
 const overviewWorksSql = 'SELECT COUNT(*) AS total FROM main.pixiv_illusts'
@@ -262,6 +291,8 @@ export interface RefreshTagCoversOptions {
     readonly freshMs?: number
     /** 为 true 时忽略新鲜窗口强制重新抓取 */
     readonly refresh?: boolean
+    /** 下载图标时的调度优先级；后台补图传 background，避免抢列表缩略图的下载槽 */
+    readonly priority?: PixivImageFetchPriority
     /** 注入时钟，默认当前时间 */
     readonly now?: () => number
     /**
@@ -334,8 +365,7 @@ const workColumns = `SELECT
     w.sanity_level AS sanity_level, w.stats_json AS stats_json,
     w.series_id AS series_id, w.series_title AS series_title, w.series_order AS series_order,
     w.description AS description, w.width AS width, w.height AS height,
-    w.origin AS origin, w.has_local_ever AS has_local_ever
-FROM main.pixiv_illusts AS w`
+    w.origin AS origin, w.has_local_ever AS has_local_ever`
 
 /**
  * 批量读取一批作品的本地命中统计。
@@ -392,22 +422,12 @@ function readWorkStats(
  */
 function readWorkTags(database: AppDatabase, illustIds: readonly string[]): Map<string, WorkTags> {
     const result = new Map<string, { tags: string[]; translatedTags: string[] }>()
-    for (let start = 0; start < illustIds.length; start += UNLINKED_WORK_QUERY_CHUNK) {
-        const chunk = illustIds.slice(start, start + UNLINKED_WORK_QUERY_CHUNK)
-        if (chunk.length === 0) {
-            continue
-        }
-        const placeholders = chunk.map(() => '?').join(', ')
-        const rows = database
-            .prepare(
-                `SELECT it.illust_id AS illust_id, t.tag AS tag,
-                        t.translated_name AS translated_name
-                 FROM main.pixiv_illust_tags AS it
-                 JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
-                 WHERE it.illust_id IN (${placeholders})
-                 ORDER BY it.illust_id ASC, it.position ASC`,
-            )
-            .all(...chunk) as {
+    if (illustIds.length === 0) {
+        return result
+    }
+    const statement = database.prepare(workTagsSql)
+    for (const chunk of paddedIdChunks(illustIds)) {
+        const rows = statement.all(...chunk) as {
             illust_id: string
             tag: string
             translated_name: string | null
@@ -830,18 +850,53 @@ function queryWorks(
         limit === null
             ? ''
             : `LIMIT ${String(limit + 1)}${offset > 0 ? ` OFFSET ${String(offset)}` : ''}`
+    // 条件索引化：没有统计信息时 SQLite 会误判 x_restrict = 0 的选择率，退化成
+    // “走默认索引再临时排序/过滤”。按排序键或等值过滤显式指定最贴合的有序索引：
+    // 标题/页数排序 → 排序键索引；系列 → (series_id, fetched_at, illust_id)；
+    // 数字作者 → (user_id, fetched_at, illust_id)；仅本地 → has_local_ever 部分索引。
+    // 标签筛选仍交给规划器走半连接 + 覆盖索引。
+    const sortIndex =
+        sort === 'title'
+            ? view.allowR18 === true
+                ? 'pixiv_illusts_title_idx'
+                : 'pixiv_illusts_visible_title_idx'
+            : sort === 'pages'
+              ? view.allowR18 === true
+                  ? 'pixiv_illusts_page_count_idx'
+                  : 'pixiv_illusts_visible_pages_idx'
+              : null
+    const filterIndex = query.seriesId
+        ? 'pixiv_illusts_series_fetched_idx'
+        : query.authorId && isOnlineAuthorKey(query.authorId)
+          ? 'pixiv_illusts_user_fetched_idx'
+          : query.localOnly === true
+            ? 'pixiv_illusts_local_fetched_idx'
+            : null
+    const forcedIndex = sortIndex ?? filterIndex
+    const fromClause =
+        forcedIndex === null
+            ? 'FROM main.pixiv_illusts AS w'
+            : `FROM main.pixiv_illusts AS w INDEXED BY ${forcedIndex}`
     // 第一段：只查 pixiv_illusts 本表，不带任何关联统计子查询。
     const rows = database
         .prepare(
-            `${workColumns} ${where} ORDER BY ${orderColumn} ${direction === 'desc' ? 'DESC' : 'ASC'}, w.illust_id ${direction === 'desc' ? 'DESC' : 'ASC'} ${pagination}`,
+            `${workColumns} ${fromClause} ${where} ORDER BY ${orderColumn} ${direction === 'desc' ? 'DESC' : 'ASC'}, w.illust_id ${direction === 'desc' ? 'DESC' : 'ASC'} ${pagination}`,
         )
         .all(...params) as unknown as WorkBaseRow[]
     const page = limit === null ? rows : rows.slice(0, limit)
-    // 总数与列表共用同一份筛选谓词（不含游标），避免筛选条件在两处漂移。
+    // 总数与列表共用同一份筛选谓词（不含游标），避免筛选条件在两处漂移；
+    // 结果是整表 COUNT（带 LIKE 搜索时尤其贵），按写入代次缓存，翻页不再重算。
     const filterWhere = filterConditions.length > 0 ? `WHERE ${filterConditions.join(' AND ')}` : ''
-    const totalRow = database
-        .prepare(`SELECT COUNT(*) AS total FROM main.pixiv_illusts AS w ${filterWhere}`)
-        .get(...filterParams) as { total: number } | undefined
+    const total = cachedAggregate(
+        database,
+        `works-total|${filterWhere}|${JSON.stringify(filterParams)}`,
+        () => {
+            const totalRow = database
+                .prepare(`SELECT COUNT(*) AS total FROM main.pixiv_illusts AS w ${filterWhere}`)
+                .get(...filterParams) as { total: number } | undefined
+            return totalRow?.total ?? 0
+        },
+    )
     // 第二段：只对本页作品做一次批量聚合，再按插画 ID 合并。
     const stats = readWorkStats(
         database,
@@ -870,8 +925,57 @@ function queryWorks(
     return {
         items: merged.map((row) => toWorkSummary(row, view)),
         nextCursor,
-        total: totalRow?.total ?? 0,
+        total,
     }
+}
+
+/** 作品详情的纯数据主体：不含依赖签名器的缩略图地址，可跨请求缓存。 */
+interface WorkDetailCore {
+    /** 合并统计与标签后的作品行 */
+    readonly row: WorkRow
+    /** 本地页映射，按页序号升序 */
+    readonly links: readonly WorkLinkRow[]
+    /** 分页原图地址 */
+    readonly pageUrls: readonly string[]
+}
+
+/**
+ * 读取作品详情的纯数据主体，按写入代次缓存。
+ *
+ * 详情抽屉与查看器会反复读取同一件作品；缓存行、本地页与分页地址，
+ * 每次请求只按当前展示选项重新拼装签名地址。
+ *
+ * @param database 应用数据库
+ * @param illustId 插画 ID
+ * @returns 详情主体；本地没有该作品时为 null
+ */
+function readWorkDetailCore(database: AppDatabase, illustId: string): WorkDetailCore | null {
+    return cachedAggregate(
+        database,
+        `work-detail|${illustId}`,
+        () => {
+            const base = database
+                .prepare(`${workColumns} FROM main.pixiv_illusts AS w WHERE w.illust_id = ?`)
+                .get(illustId) as WorkBaseRow | undefined
+            if (!base) {
+                return null
+            }
+            const row: WorkRow = {
+                ...mergeWorkStats(base, readWorkStats(database, [illustId]).get(illustId)),
+                ...(readWorkTags(database, [illustId]).get(illustId) ?? EMPTY_WORK_TAGS),
+            }
+            const links: WorkLinkRow[] = [...localPagesOf(database, illustId).entries()]
+                .sort(([left], [right]) => left - right)
+                .map(([pageIndex, match]) => ({
+                    album_id: match.albumId,
+                    asset_seq: match.seq,
+                    page_index: pageIndex,
+                    global_id: `${String(match.albumId)}:${String(match.seq)}`,
+                }))
+            return { row, links, pageUrls: readPageUrls(database, illustId) }
+        },
+        { maxEntries: WORK_DETAIL_CACHE_ENTRIES },
+    )
 }
 
 /**
@@ -890,25 +994,12 @@ export function readPixivWorkDetail(
     illustId: string,
     view: PixivWorkViewOptions = {},
 ): PixivWorkDetail | null {
-    const base = database.prepare(`${workColumns} WHERE w.illust_id = ?`).get(illustId) as
-        WorkBaseRow | undefined
-    if (!base) {
+    const core = readWorkDetailCore(database, illustId)
+    if (!core) {
         return null
     }
-    const row: WorkRow = {
-        ...mergeWorkStats(base, readWorkStats(database, [illustId]).get(illustId)),
-        ...(readWorkTags(database, [illustId]).get(illustId) ?? EMPTY_WORK_TAGS),
-    }
+    const { row, links, pageUrls } = core
     const summary = toWorkSummary(row, view)
-    const links: WorkLinkRow[] = [...localPagesOf(database, illustId).entries()]
-        .sort(([left], [right]) => left - right)
-        .map(([pageIndex, match]) => ({
-            album_id: match.albumId,
-            asset_seq: match.seq,
-            page_index: pageIndex,
-            global_id: `${String(match.albumId)}:${String(match.seq)}`,
-        }))
-    const pageUrls = readPageUrls(database, illustId)
     const byPage = new Map<number, WorkLinkRow>()
     for (const link of links) {
         if (!byPage.has(link.page_index)) {
@@ -990,18 +1081,12 @@ function localStatsByAuthor(
     return cachedAggregate(database, 'local-author-stats', () => {
         const stats = new Map<string, { local_pages: number; asset_count: number }>()
         const ids = [...localIllustIds(database)]
-        for (let start = 0; start < ids.length; start += UNLINKED_WORK_QUERY_CHUNK) {
-            const chunk = ids.slice(start, start + UNLINKED_WORK_QUERY_CHUNK)
-            if (chunk.length === 0) {
-                continue
-            }
-            const placeholders = chunk.map(() => '?').join(', ')
-            const rows = database
-                .prepare(
-                    `SELECT illust_id, user_id, user_name FROM main.pixiv_illusts
-                     WHERE illust_id IN (${placeholders})`,
-                )
-                .all(...chunk) as unknown as {
+        if (ids.length === 0) {
+            return stats
+        }
+        const statement = database.prepare(workAuthorKeysSql)
+        for (const chunk of paddedIdChunks(ids)) {
+            const rows = statement.all(...chunk) as unknown as {
                 illust_id: string
                 user_id: string | null
                 user_name: string
@@ -1035,22 +1120,20 @@ function localPagesByTag(database: AppDatabase): Map<string, number> {
     return cachedAggregate(database, 'local-tag-stats', () => {
         const stats = new Map<string, number>()
         const ids = [...localIllustIds(database)]
-        for (let start = 0; start < ids.length; start += UNLINKED_WORK_QUERY_CHUNK) {
-            const chunk = ids.slice(start, start + UNLINKED_WORK_QUERY_CHUNK)
-            if (chunk.length === 0) {
-                continue
-            }
-            const placeholders = chunk.map(() => '?').join(', ')
-            const rows = database
-                .prepare(
-                    `SELECT DISTINCT it.illust_id AS illust_id, t.tag AS tag
-                     FROM main.pixiv_illust_tags AS it
-                     JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
-                     WHERE it.illust_id IN (${placeholders})`,
-                )
-                .all(...chunk) as unknown as { illust_id: string; tag: string }[]
+        if (ids.length === 0) {
+            return stats
+        }
+        // 同一作品会命中多个标签，页数只算一次再累加，避免逐 (作品, 标签) 重复查索引。
+        const pageCountByIllust = new Map<string, number>()
+        const statement = database.prepare(workIllustTagsSql)
+        for (const chunk of paddedIdChunks(ids)) {
+            const rows = statement.all(...chunk) as unknown as { illust_id: string; tag: string }[]
             for (const row of rows) {
-                const pageCount = localPagesOf(database, row.illust_id).size
+                let pageCount = pageCountByIllust.get(row.illust_id)
+                if (pageCount === undefined) {
+                    pageCount = localPagesOf(database, row.illust_id).size
+                    pageCountByIllust.set(row.illust_id, pageCount)
+                }
                 if (pageCount === 0) {
                     continue
                 }
@@ -1448,14 +1531,9 @@ function countUnlinkedWorks(database: AppDatabase): number {
         return 0
     }
     let known = 0
-    for (let start = 0; start < ids.length; start += UNLINKED_WORK_QUERY_CHUNK) {
-        const chunk = ids.slice(start, start + UNLINKED_WORK_QUERY_CHUNK)
-        const placeholders = chunk.map(() => '?').join(', ')
-        const found = database
-            .prepare(
-                `SELECT illust_id FROM main.pixiv_illusts WHERE illust_id IN (${placeholders})`,
-            )
-            .all(...chunk) as unknown as { id: string }[]
+    const statement = database.prepare(knownWorksSql)
+    for (const chunk of paddedIdChunks(ids)) {
+        const found = statement.all(...chunk) as unknown as { illust_id: string }[]
         known += found.length
     }
     return Math.max(0, ids.length - known)
@@ -1465,7 +1543,7 @@ function countUnlinkedWorks(database: AppDatabase): number {
  * 读取 Pixiv 总览计数。
  *
  * 本地口径按本地库里的全部记录统计：作品为 `pixiv_illusts` 整表行数、作者按作者键
- * 去重、标签按 `json_each` 的原文去重——不要求这些记录已经下载了本地文件。
+ * 去重、标签按规范化关系表去重——不要求这些记录已经下载了本地文件。
  * “全部”口径的作品额外计入相册里尚未关联、能解析出作品号的资产。
  * 不复用列表查询拼计数，避免分页与排序影响“全部”口径。
  *
@@ -1564,7 +1642,11 @@ export async function refreshTagCovers(
             let localKey: string | null = null
             if (remote !== null && options.cache) {
                 try {
-                    const entry = await options.cache.ensure({ partition: 'cover', url: remote })
+                    const entry = await options.cache.ensure({
+                        partition: 'cover',
+                        url: remote,
+                        ...(options.priority === undefined ? {} : { priority: options.priority }),
+                    })
                     localKey = entry.cacheKey
                 } catch {
                     // 落盘失败保留上游地址，列表仍可走代理展示。
@@ -1604,13 +1686,13 @@ export function readPixivTagIcons(
     if (unique.length === 0) {
         return []
     }
-    const placeholders = unique.map(() => '?').join(', ')
-    const rows = database
-        .prepare(
-            `SELECT tag, cover_local_key, cover_url, cover_fetched_at, cover_source
-             FROM pixiv_tags WHERE tag IN (${placeholders})`,
+    const statement = database.prepare(tagIconsSql)
+    const rows: (TagIconRow & { readonly tag: string })[] = []
+    for (const chunk of paddedIdChunks(unique)) {
+        rows.push(
+            ...(statement.all(...chunk) as unknown as (TagIconRow & { readonly tag: string })[]),
         )
-        .all(...unique) as unknown as (TagIconRow & { readonly tag: string })[]
+    }
     const byTag = new Map(rows.map((row) => [row.tag, row]))
     return unique.map((tag) => {
         const row = byTag.get(tag)

@@ -6,7 +6,7 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '../../contracts'
-import type { PxSegmentedItem } from '../../design-system'
+import type { PxSegmentedItem } from '../../design-system/components/types.ts'
 import type { AlbumTab } from '../../components/home/types'
 import { useAssetPages, type AssetLayout } from '../asset-layout'
 import { useAssetSort } from '../asset-sort'
@@ -30,6 +30,7 @@ import { describeIpcError } from '../ipc-error'
 import { notifyError, notifySuccess } from '../notify'
 import { usePreferences } from '../preferences'
 import { resetScrollTop, useNavHome } from '../use-nav-home'
+import { hasActiveTask, refreshTaskIndicator } from '../task-indicator'
 
 /** 工作区宿主回调。 */
 export interface HomeWorkspaceOptions {
@@ -459,6 +460,9 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         if (!album) {
             return
         }
+        if (hasActiveTask('import', album.id)) {
+            return
+        }
         try {
             let sources: string[] = []
             if (mode === 'folder') {
@@ -476,7 +480,11 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
             if (!primary) {
                 return
             }
+            if (hasActiveTask('import', album.id)) {
+                return
+            }
             await startImport(album.id, primary, rest, { onDuplicate: 'auto' })
+            await refreshTaskIndicator()
             onImportStarted()
         } catch (caught) {
             notifyError(describeIpcError(caught, t('common.error')))

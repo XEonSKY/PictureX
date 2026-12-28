@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { GlobalTag, TagSummary } from '../contracts'
-import { PxButton, PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxTag from '../design-system/components/PxTag.vue'
 import { deleteTag, getAssetTags, listGlobalTags, setAssetTags } from '../util/engine'
 import { invalidateGlobalTags } from '../util/global-tags'
 import { APP_EVENTS, dispatchAppEvent } from '../util/app-events'

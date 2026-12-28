@@ -75,7 +75,11 @@ export async function syncPixivProfileImages(options: {
         const batch = authors.slice(start, start + AVATAR_BATCH)
         for (const row of batch) {
             try {
-                const entry = await cache.ensure({ partition: 'avatar', url: row.url })
+                const entry = await cache.ensure({
+                    partition: 'avatar',
+                    url: row.url,
+                    priority: 'background',
+                })
                 if (!entry.hit) {
                     cachedAuthors += 1
                 }
@@ -90,7 +94,11 @@ export async function syncPixivProfileImages(options: {
         const batch = tags.slice(start, start + COVER_BATCH)
         for (const row of batch) {
             try {
-                const entry = await cache.ensure({ partition: 'cover', url: row.url })
+                const entry = await cache.ensure({
+                    partition: 'cover',
+                    url: row.url,
+                    priority: 'background',
+                })
                 if (!entry.hit) {
                     cachedTags += 1
                 }
@@ -146,6 +154,7 @@ export async function refreshMissingPixivTagCovers(options: {
                 tag: row.tag,
                 client: options.client,
                 cache: options.cache,
+                priority: 'background',
                 // 新鲜数据直接复用本地缓存，只有本地缺失或过期才回源。
                 refresh: false,
             })

@@ -49,6 +49,12 @@ function aggregateSignature(database: AppDatabase): string {
     return `${String(getPixivDataRevision())}|${String(getLocalMatchRevision())}|${String(getAlbumRegistryRevision())}|${String(row?.['works'] ?? 0)}|${String(row?.['illust_tags'] ?? 0)}|${String(row?.['tags'] ?? 0)}|${String(row?.['pages'] ?? 0)}|${String(row?.['authors'] ?? 0)}`
 }
 
+/** 聚合缓存选项。 */
+export interface CachedAggregateOptions {
+    /** 该缓存键最多保留的条目数，默认 64；超出时淘汰最早写入的条目 */
+    readonly maxEntries?: number
+}
+
 /**
  * 读取或计算一个按版本失效的聚合结果。
  *
@@ -56,9 +62,15 @@ function aggregateSignature(database: AppDatabase): string {
  * @param database Pixiv 资料库连接
  * @param key 查询键（须包含全部查询参数）
  * @param compute 未命中时的计算函数
+ * @param options 缓存容量选项
  * @returns 聚合结果
  */
-export function cachedAggregate<T>(database: AppDatabase, key: string, compute: () => T): T {
+export function cachedAggregate<T>(
+    database: AppDatabase,
+    key: string,
+    compute: () => T,
+    options: CachedAggregateOptions = {},
+): T {
     const sig = aggregateSignature(database)
     let cache = aggregateCaches.get(database)
     if (cache === undefined || cache.sig !== sig) {
@@ -69,8 +81,13 @@ export function cachedAggregate<T>(database: AppDatabase, key: string, compute: 
         return cache.entries.get(key) as T
     }
     const value = compute()
-    if (cache.entries.size >= 64) {
-        cache.entries.clear()
+    const maxEntries = options.maxEntries ?? 64
+    while (cache.entries.size >= maxEntries) {
+        const oldest = cache.entries.keys().next().value
+        if (oldest === undefined) {
+            break
+        }
+        cache.entries.delete(oldest)
     }
     cache.entries.set(key, value)
     return value

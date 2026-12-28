@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
-import { PxDialog, PxEmpty } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
 import { purgeTrash } from '../../util/engine'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'

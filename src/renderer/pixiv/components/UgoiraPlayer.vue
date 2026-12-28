@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { UgoiraMeta, UgoiraResult } from '../../contracts'
-import { PxButton } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
 import { convertUgoira, getUgoiraMeta } from '../api/pixiv'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'

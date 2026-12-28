@@ -81,8 +81,8 @@ import {
     setPixivFollowRoute,
     setPixivWorkTagsRoute,
     testPixivConnectionRoute,
-} from '../../contracts'
-import { buildQueryObject } from '../../contracts'
+} from '../../contracts/commands'
+import { buildQueryObject } from '../../contracts/commands'
 import { createRequest, requestData } from '../../util/api/core'
 
 /**

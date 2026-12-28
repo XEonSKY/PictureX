@@ -11,8 +11,8 @@ export const baselineVersion = 4
 /**
  * 当前 `app.db` 完整结构。
  *
- * 全部语句幂等（`CREATE ... IF NOT EXISTS`），每次打开都会执行；结构指纹变化时
- * 由打开入口备份旧库并重建，不在运行期静默补列。
+ * 全部语句幂等（`CREATE ... IF NOT EXISTS`），仅在首次建库时执行；版本与结构指纹
+ * 匹配时走零 DDL 快路径，不匹配时由打开入口备份旧库并重建。
  */
 export const baselineSql = `
 CREATE TABLE IF NOT EXISTS albums (

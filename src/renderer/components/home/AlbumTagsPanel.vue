@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { TagSummary } from '../../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxInput,
-    PxTag,
-} from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
 import { deleteAlbumTag, renameAlbumTag } from '../../util/api/tags'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'

@@ -1,6 +1,11 @@
 import { computeThumbnailAverageHash, renderSmallThumbnail } from './analyze-decode'
 import { isLocalFileReady, logLocalFileIssueOnce } from './local-file'
-import { probeImageMetadata, renderThumbnail, renderVideoFrame } from './image'
+import {
+    probeImageMetadata,
+    renderThumbnail,
+    renderThumbnailWithMetadata,
+    renderVideoFrame,
+} from './image'
 import { resolveFfmpegPath } from './ffmpeg'
 import { coreLogger } from '../util/logger'
 
@@ -81,17 +86,6 @@ export async function analyzeAssetFile(input: AnalyzeAssetInput): Promise<Analyz
     let thumbSmall: Uint8Array | null = null
     let phash: string | null = null
 
-    if (input.kind === 'image') {
-        try {
-            const metadata = await probeImageMetadata(input.path)
-            width = metadata.width > 0 ? metadata.width : width
-            height = metadata.height > 0 ? metadata.height : height
-            orientation = metadata.orientation
-        } catch (error) {
-            reportStepFailure('元数据', error)
-        }
-    }
-
     let source: string | Buffer = input.path
     if (input.kind === 'video') {
         try {
@@ -111,11 +105,38 @@ export async function analyzeAssetFile(input: AnalyzeAssetInput): Promise<Analyz
 
     // 唯一一次完整解码：原图或视频帧 → 256 档 WebP（HEIC 由 renderThumbnail 兜底）。
     let baseThumbnail: Buffer | null = null
-    try {
-        baseThumbnail = await renderThumbnail(source, analyzeThumbSize, analyzeQuality)
-        thumb = new Uint8Array(baseThumbnail)
-    } catch (error) {
-        reportStepFailure(input.kind === 'video' ? '视频缩略图' : '缩略图', error)
+    if (input.kind === 'image') {
+        try {
+            // 一次打开同时拿元数据与 256 档缩略图，少一次 sharp open/头解析。
+            const rendered = await renderThumbnailWithMetadata(
+                source,
+                analyzeThumbSize,
+                analyzeQuality,
+            )
+            baseThumbnail = rendered.data
+            thumb = new Uint8Array(baseThumbnail)
+            width = rendered.metadata.width > 0 ? rendered.metadata.width : width
+            height = rendered.metadata.height > 0 ? rendered.metadata.height : height
+            orientation = rendered.metadata.orientation
+        } catch (error) {
+            reportStepFailure('缩略图', error)
+            // 缩略图失败时仍尽量保留尺寸，供列表占位使用。
+            try {
+                const metadata = await probeImageMetadata(input.path)
+                width = metadata.width > 0 ? metadata.width : width
+                height = metadata.height > 0 ? metadata.height : height
+                orientation = metadata.orientation
+            } catch (metadataError) {
+                reportStepFailure('元数据', metadataError)
+            }
+        }
+    } else {
+        try {
+            baseThumbnail = await renderThumbnail(source, analyzeThumbSize, analyzeQuality)
+            thumb = new Uint8Array(baseThumbnail)
+        } catch (error) {
+            reportStepFailure('视频缩略图', error)
+        }
     }
 
     if (baseThumbnail !== null) {

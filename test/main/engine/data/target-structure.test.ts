@@ -98,7 +98,13 @@ describe('0.4.0 目标数据结构', () => {
     it('普通相册库与 link.db 使用目标表结构', () => {
         const dir = tempDir()
         const normal = tablesOf(join(dir, 'normal.db'), normalAlbumSchemaSql)
-        expect(normal).toEqual(['file_exts', 'file_tags', 'files', 'tags'])
+        expect(normal).toContain('files_fts')
+        expect(normal.filter((name) => !name.startsWith('files_fts'))).toEqual([
+            'file_exts',
+            'file_tags',
+            'files',
+            'tags',
+        ])
         const link = tablesOf(join(dir, 'link.db'), linkAlbumSchemaSql)
         expect(link).toContain('album_meta')
         expect(link).toContain('files')
@@ -126,6 +132,7 @@ describe('0.4.0 目标数据结构', () => {
                 'kind',
                 'size',
                 'added_at',
+                'sort_at',
                 'favorite',
                 'deleted_at',
             ])

@@ -94,4 +94,46 @@ describe('本地文件名匹配 Pixiv 索引', () => {
         expect([...localIllustIds(database)].sort()).toEqual(['123456', '987654'])
         expect(localPageCount(database)).toBe(3)
     })
+
+    it('资产定位按序号 O(1) 命中，混合普通文件名与缺失序号时返回正确结果', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'picturex-pixiv-local-match-seq-'))
+        dirs.push(dir)
+        const database = openAppDatabase(join(dir, 'app.db'))
+        databases.push(database)
+        const albumPath = join(dir, 'albums', 'mixed')
+        const albumId = insertAlbumRecord(database, {
+            path: albumPath,
+            type: 'normal',
+            name: 'Mixed',
+        })
+        createAlbumPackage(albumPath, { name: 'Mixed', albumId })
+        const store = openAlbumStore(database, albumId)
+        for (let seq = 1; seq <= 60; seq += 1) {
+            store.insertFile({
+                file_id: seq,
+                storage_key:
+                    seq % 2 === 0
+                        ? `123456_p${String(seq / 2 - 1)}.jpg`
+                        : `plain-${String(seq)}.jpg`,
+                mime: 'image/jpeg',
+                kind: 'image',
+                size: 10,
+                added_at: 100,
+            })
+        }
+        // 普通文件名不在索引里，Pixiv 文件名按 seq 精确定位到作品与页号。
+        expect(localPixivOfAsset(database, albumId, 1)).toBeNull()
+        expect(localPixivOfAsset(database, albumId, 2)).toEqual({
+            illustId: '123456',
+            pageIndex: 0,
+        })
+        expect(localPixivOfAsset(database, albumId, 60)).toEqual({
+            illustId: '123456',
+            pageIndex: 29,
+        })
+        expect(localPixivOfAsset(database, albumId, 61)).toBeNull()
+        expect(localPagesOf(database, '123456').size).toBe(30)
+        // 未知相册直接未命中。
+        expect(localPixivOfAsset(database, albumId + 999, 2)).toBeNull()
+    })
 })

@@ -38,30 +38,43 @@ function ensureSchema(db: DatabaseSync): void {
     const { user_version: version } = db.prepare('PRAGMA user_version').get() as {
         user_version: number
     }
-    const tableCount = db
-        .prepare(
-            "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-        )
-        .get() as { n: number }
-    if (tableCount.n === 0 && version === 0) {
-        db.exec(baselineSql)
-        db.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run(
-            SCHEMA_FINGERPRINT_KEY,
-            baselineFingerprint,
-        )
-        db.exec(`PRAGMA user_version = ${String(baselineVersion)}`)
+    if (version === baselineVersion) {
+        let fingerprint: { value: string } | undefined
+        try {
+            fingerprint = db
+                .prepare('SELECT value FROM kv WHERE key = ?')
+                .get(SCHEMA_FINGERPRINT_KEY) as { value: string } | undefined
+        } catch (error) {
+            if (error instanceof Error && error.message.includes('no such table: kv')) {
+                throw new IncompatibleSchemaError()
+            }
+            throw error
+        }
+        if (fingerprint?.value !== baselineFingerprint) {
+            throw new IncompatibleSchemaError()
+        }
         return
     }
     if (version !== baselineVersion) {
+        if (version !== 0) {
+            throw new IncompatibleSchemaError()
+        }
+        const tableCount = db
+            .prepare(
+                "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .get() as { n: number }
+        if (tableCount.n === 0) {
+            db.exec(baselineSql)
+            db.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run(
+                SCHEMA_FINGERPRINT_KEY,
+                baselineFingerprint,
+            )
+            db.exec(`PRAGMA user_version = ${String(baselineVersion)}`)
+            return
+        }
         throw new IncompatibleSchemaError()
     }
-    const fingerprint = db
-        .prepare('SELECT value FROM kv WHERE key = ?')
-        .get(SCHEMA_FINGERPRINT_KEY) as { value: string } | undefined
-    if (fingerprint?.value !== baselineFingerprint) {
-        throw new IncompatibleSchemaError()
-    }
-    db.exec(baselineSql)
 }
 
 /**

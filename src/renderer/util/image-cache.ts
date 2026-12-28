@@ -7,14 +7,42 @@ const decodedLimit = 20000
 const decodedSources = new Set<string>()
 
 /**
+ * 在换档/上屏前等待浏览器完成图片解码，避免只触发 load 后仍占用主线程解码。
+ *
+ * @param target 图片元素或带 decode 的最小接口；不支持时直接视为成功
+ * @returns 解码成功为 true
+ */
+export async function decodeImageElement(
+    target: { decode?: () => Promise<void> } | null | undefined,
+): Promise<boolean> {
+    if (!target || typeof target.decode !== 'function') {
+        return true
+    }
+    try {
+        await target.decode()
+        return true
+    } catch {
+        return false
+    }
+}
+
+/**
  * 记录一张图已解码。
  *
  * @param src 图片地址
  * @returns 无
  */
 function rememberDecoded(src: string): void {
-    if (decodedSources.size >= decodedLimit) {
-        decodedSources.clear()
+    if (decodedSources.has(src)) {
+        decodedSources.delete(src)
+    }
+    // LRU 淘汰最久未访问的一条，避免满 2 万条时整体清空导致整屏重复淡入/解码。
+    while (decodedSources.size >= decodedLimit) {
+        const oldest = decodedSources.values().next().value
+        if (oldest === undefined) {
+            break
+        }
+        decodedSources.delete(oldest)
     }
     decodedSources.add(src)
 }
@@ -39,6 +67,8 @@ export interface StableImage {
     readonly onError: (src: string | null) => void
     /** 清除进入动画标记，避免同一实例重复播放 */
     readonly acknowledgeReveal: () => void
+    /** 瞬时失败后重置状态，让同一地址重新发起加载 */
+    readonly retry: () => void
 }
 
 /**
@@ -121,6 +151,17 @@ export function useStableImage(source: () => string | null): StableImage {
     }
 
     /**
+     * 重置失败与解码状态，供宿主在瞬时错误后重试同一地址。
+     *
+     * @returns 无
+     */
+    function retry(): void {
+        failed.value = false
+        loaded.value = false
+        revealed.value = false
+    }
+
+    /**
      * 标记加载失败；高分辨率换档失败时保留旧图，不退回空白。
      *
      * @param src 失败的地址
@@ -144,5 +185,6 @@ export function useStableImage(source: () => string | null): StableImage {
         onLoad,
         onError,
         acknowledgeReveal,
+        retry,
     }
 }

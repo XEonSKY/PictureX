@@ -112,7 +112,7 @@ export async function renderThumbnailOffthread(
                       payload: { input: new Uint8Array(filePath), size, quality },
                   }),
         )
-        return Buffer.from(result.data)
+        return Buffer.from(result.data.buffer, result.data.byteOffset, result.data.byteLength)
     } catch (error) {
         if (error instanceof ThumbnailEncodeTimeoutError) {
             throw error
@@ -145,7 +145,11 @@ export async function encodeProfileImageOffthread(
             kind: 'encode-profile',
             payload: { imageKind: kind, input: new Uint8Array(input) },
         })
-        return { data: Buffer.from(result.data), width: result.width, height: result.height }
+        return {
+            data: Buffer.from(result.data.buffer, result.data.byteOffset, result.data.byteLength),
+            width: result.width,
+            height: result.height,
+        }
     } catch {
         return encodeProfileImage(kind, input)
     }
