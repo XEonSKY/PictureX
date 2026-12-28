@@ -67,7 +67,7 @@
         "@vitejs/plugin-vue": "^6.1.2",
         "@vue/compiler-sfc": "^3.5.48",
         "@vue/test-utils": "^2.6.0",
-        "antdv-next": "^1.8.6",
+        "antdv-next": "^1.8.7",
         "electron": "^45.8.2",
         "electron-builder": "^26.18.0",
         "electron-vite": "^6.0.0",
@@ -85,7 +85,7 @@
         "vitepress": "^2.0.0-alpha.21",
         "vitest": "^5.1.2",
         "vue": "^3.5.48",
-        "vue-tsc": "^3.4.3",
+        "vue-tsc": "^3.4.4",
         "zod": "^4.6.7"
     },
     "knip": {
