@@ -75,7 +75,7 @@
         "gifenc": "^1.0.3",
         "happy-dom": "^21.0.4",
         "knip": "6.57.0",
-        "oxc-parser": "^0.163.0",
+        "oxc-parser": "^0.164.0",
         "oxlint": "^1.98.0",
         "oxlint-tsgolint": "^7.1.2000",
         "prettier": "^3.10.3",
