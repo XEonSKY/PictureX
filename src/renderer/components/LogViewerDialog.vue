@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { LogFileContent, LogFileEntry, Settings } from '../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxInput,
-    PxSelect,
-    PxStatePanel,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
 import { clearEngineLogs, exportEngineLogs, listLogFiles, readLogFile } from '../util/engine'
 import { formatBytes } from '../util/format'
 import { describeIpcError } from '../util/ipc-error'
@@ -857,6 +855,7 @@ onBeforeUnmount(() => {
     overflow: hidden;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -888,17 +887,20 @@ onBeforeUnmount(() => {
 .log-viewer__setting-label {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .log-viewer__setting-hint {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .log-viewer__notice,
 .log-viewer__error {
     margin: 0;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .log-viewer__notice {
@@ -959,6 +961,7 @@ onBeforeUnmount(() => {
     overflow: hidden;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -969,6 +972,7 @@ onBeforeUnmount(() => {
     gap: var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -1003,6 +1007,7 @@ onBeforeUnmount(() => {
     flex: 0 0 42px;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: var(--px-font-weight-medium);
     letter-spacing: var(--px-tracking-wide);
 }
@@ -1049,6 +1054,7 @@ onBeforeUnmount(() => {
     width: 36px;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     text-align: end;
 }
@@ -1056,6 +1062,7 @@ onBeforeUnmount(() => {
 .log-viewer__stat-empty {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .log-viewer__filters {
@@ -1073,6 +1080,7 @@ onBeforeUnmount(() => {
     margin-inline-start: auto;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .log-viewer__banner {
@@ -1083,6 +1091,7 @@ onBeforeUnmount(() => {
     background: var(--px-color-bg-2);
     color: var(--px-color-warning-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .log-viewer__empty {
@@ -1134,6 +1143,7 @@ onBeforeUnmount(() => {
     flex: 0 0 48px;
     color: var(--px-color-text-4);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: var(--px-font-weight-medium);
     letter-spacing: var(--px-tracking-wide);
 }
@@ -1168,12 +1178,14 @@ onBeforeUnmount(() => {
     margin-inline-start: var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-11);
+    line-height: 16px;
 }
 
 .log-viewer__filter-empty {
     margin: var(--px-space-16) 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-align: center;
 }
 

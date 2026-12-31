@@ -33,6 +33,55 @@ export function useAssetZoomAnimation(options: AssetZoomAnimationOptions) {
     const { scroller, tierWidth, zoom, zooming, scrollTop } = options
     /** 矩阵缩放动画帧。 */
     let zoomFrame: number | null = null
+    let controlPressed = false
+    let wheelAttached = false
+
+    /**
+     * 仅在按住 Ctrl 时挂载非 passive 的 wheel 监听：普通滚动保持浏览器 passive 快路径，
+     * 不会因为整块区域存在非 passive 监听而拖慢合成线程滚动。
+     *
+     * @returns 无
+     */
+    function syncWheelListener(): void {
+        const element = scroller.value
+        if (!element) {
+            return
+        }
+        if (controlPressed && !wheelAttached) {
+            element.addEventListener('wheel', onWheel, { passive: false })
+            wheelAttached = true
+        } else if (!controlPressed && wheelAttached) {
+            element.removeEventListener('wheel', onWheel)
+            wheelAttached = false
+        }
+    }
+
+    function onControlKeyDown(event: KeyboardEvent): void {
+        if (event.key === 'Control') {
+            controlPressed = true
+            syncWheelListener()
+        }
+    }
+
+    function onControlKeyUp(event: KeyboardEvent): void {
+        if (event.key === 'Control') {
+            controlPressed = false
+            syncWheelListener()
+        }
+    }
+
+    function onWindowBlur(): void {
+        controlPressed = false
+        syncWheelListener()
+    }
+
+    /** 绑定 Ctrl 键生命周期监听；组件挂载时调用。 */
+    function attachZoomWheel(): void {
+        syncWheelListener()
+        window.addEventListener('keydown', onControlKeyDown)
+        window.addEventListener('keyup', onControlKeyUp)
+        window.addEventListener('blur', onWindowBlur)
+    }
 
     /**
      * 切到指定缩放档并保持窗口中心锚点。
@@ -58,27 +107,17 @@ export function useAssetZoomAnimation(options: AssetZoomAnimationOptions) {
         const before = options.contentHeight()
         const anchor = element.scrollTop + options.viewportHeight() / 2
         const ratio = anchor / Math.max(1, before)
-        const from = zoom.value
-        const startedAt = performance.now()
-        const durationMs = 180
-        const step = (now: number): void => {
-            const progress = Math.min(1, (now - startedAt) / durationMs)
-            const eased = 1 - Math.pow(1 - progress, 3)
-            zoom.value = from + (target - from) * eased
+        // 一次性提交目标档位，下一帧只读一次新高度并修正滚动锚点；
+        // 不再逐帧改写 zoom/scrollTop 触发整页 reflow。
+        zoom.value = target
+        tierWidth.value = options.displayWidth()
+        zoomFrame = requestAnimationFrame(() => {
+            zoomFrame = null
             const after = options.contentHeight()
             element.scrollTop = Math.max(0, ratio * after - options.viewportHeight() / 2)
             scrollTop.value = element.scrollTop
-            if (progress < 1) {
-                zoomFrame = requestAnimationFrame(step)
-                return
-            }
-            zoom.value = target
-            // 缩放结束后立刻提交目标档位，缩略图尽快换成清晰版本，避免长时间糊图。
-            tierWidth.value = options.displayWidth()
             zooming.value = false
-            zoomFrame = null
-        }
-        zoomFrame = requestAnimationFrame(step)
+        })
     }
 
     /**
@@ -97,11 +136,18 @@ export function useAssetZoomAnimation(options: AssetZoomAnimationOptions) {
 
     /** 组件卸载时取消动画帧。 */
     function disposeZoom(): void {
+        window.removeEventListener('keydown', onControlKeyDown)
+        window.removeEventListener('keyup', onControlKeyUp)
+        window.removeEventListener('blur', onWindowBlur)
+        if (wheelAttached) {
+            scroller.value?.removeEventListener('wheel', onWheel)
+            wheelAttached = false
+        }
         if (zoomFrame !== null) {
             cancelAnimationFrame(zoomFrame)
             zoomFrame = null
         }
     }
 
-    return { setZoom, onWheel, disposeZoom }
+    return { setZoom, attachZoomWheel, disposeZoom }
 }

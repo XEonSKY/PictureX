@@ -16,8 +16,10 @@ const props = withDefaults(
         label: string
         /** 图高（像素） */
         height?: number
+        /** 深色媒体面板语气：使用 media 组描边与底色 */
+        media?: boolean
     }>(),
-    { height: 96 },
+    { height: 96, media: false },
 )
 
 /** 通道定义：亮度先画，RGB 叠在上层。 */
@@ -52,6 +54,7 @@ function toPoints(values: readonly number[]): string {
 <template>
     <div
         class="histogram"
+        :class="{ 'histogram--media': props.media }"
         :style="{ height: `${String(props.height)}px` }"
         role="img"
         :aria-label="props.label"
@@ -77,8 +80,14 @@ function toPoints(values: readonly number[]): string {
 .histogram {
     overflow: hidden;
     border: 1px solid var(--px-color-border-subtle);
-    border-radius: var(--px-radius-8);
+    border-radius: var(--px-radius-12);
     background: var(--px-color-bg-2);
+}
+
+/* 详情抽屉是深色玻璃：图表底色与描边切到 media 组，避免亮底卡片突兀。 */
+.histogram--media {
+    border-color: var(--px-color-media-line);
+    background: var(--px-color-media-veil-flat);
 }
 
 .histogram__plot {

@@ -1,11 +1,13 @@
 /**
- * 查看器媒体显示：解码后换 src 防闪白、相邻缩略图预热、默认缩放与缩略图档位预热。
+ * 查看器媒体显示：本地图片按中图 → 大图 → 原图渐进上屏，
+ * 解码后换 src 防闪白，并预热相邻缩略图。
  */
-import { ref, watch, type Ref } from 'vue'
+import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
-import { warmThumbnails } from '../engine'
-import { viewerMediaTier } from '../visuals'
+import { thumbLargeSize, thumbMediumSize } from '../../contracts/thumbnail-sizes'
+import { pickThumbUrl } from '../thumbnail-lod'
 import { naturalWidthOf } from './media-size'
+import { resolveLocalImageStages } from './local-image-stages'
 
 /** 显示组合式依赖。 */
 export interface ViewerDisplayOptions {
@@ -40,13 +42,33 @@ export function useViewerDisplay(options: ViewerDisplayOptions) {
     /** 换图令牌：解码较慢的旧请求返回时直接丢弃，不会把画面拉回上一张。 */
     let displayToken = 0
     /** 当前在途解码器：换图时主动释放，避免快速翻页堆积全分辨率解码。 */
-    let activeLoader: HTMLImageElement | null = null
+    const activeLoaders = new Set<HTMLImageElement>()
 
     /** 取消在途解码。 */
     function cancelDecode(): void {
-        if (activeLoader !== null) {
-            activeLoader.src = ''
-            activeLoader = null
+        for (const loader of activeLoaders) {
+            loader.src = ''
+        }
+        activeLoaders.clear()
+    }
+
+    /**
+     * 解码一个图片地址；失败时返回 false，由调用方决定回退。
+     *
+     * @param loader 解码用图片节点
+     * @param url 图片地址
+     * @returns 是否解码成功
+     */
+    async function decodeImage(loader: HTMLImageElement, url: string): Promise<boolean> {
+        activeLoaders.add(loader)
+        try {
+            loader.src = url
+            await loader.decode()
+            return true
+        } catch {
+            return false
+        } finally {
+            activeLoaders.delete(loader)
         }
     }
 
@@ -64,24 +86,76 @@ export function useViewerDisplay(options: ViewerDisplayOptions) {
             imageLoaded.value = false
             return
         }
-        if (url === displayUrl.value) {
+        if (url === displayUrl.value && imageLoaded.value) {
             return
         }
+        imageLoaded.value = false
         const loader = new Image()
-        activeLoader = loader
-        try {
-            loader.src = url
-            await loader.decode()
-        } catch {
-            // 解码失败也照样挂上，交给浏览器显示错误占位，比一直空着更可诊断。
-        }
+        // 解码失败也照样挂上，交给浏览器显示错误占位，比一直空着更可诊断。
+        await decodeImage(loader, url)
         if (token !== displayToken) {
             return
         }
-        if (activeLoader === loader) {
-            activeLoader = null
-        }
         displayUrl.value = url
+        imageLoaded.value = true
+    }
+
+    /**
+     * 本地大图：先上大图，再无缝替换为原图。
+     *
+     * 与原图并行解码，谁先完成谁先上屏；原图先完成时直接跳过过渡，
+     * 避免为了展示大图拖慢正常图片。大图失败时自动等待原图或保留原图错误。
+     *
+     * @param largeUrl 大图地址
+     * @param originalUrl 原图地址
+     * @returns 无
+     */
+    async function showStagedImage(largeUrl: string, originalUrl: string): Promise<void> {
+        const token = (displayToken += 1)
+        cancelDecode()
+        imageLoaded.value = false
+        const largeLoader = new Image()
+        const originalLoader = new Image()
+        const largeTask = decodeImage(largeLoader, largeUrl)
+        const originalTask = decodeImage(originalLoader, originalUrl)
+        const first = await Promise.race([
+            largeTask.then((ok) => ({ kind: 'large' as const, ok })),
+            originalTask.then((ok) => ({ kind: 'original' as const, ok })),
+        ])
+        if (token !== displayToken) {
+            return
+        }
+        if (first.kind === 'original' && first.ok) {
+            largeLoader.src = ''
+            displayUrl.value = originalUrl
+            imageLoaded.value = true
+            return
+        }
+        if (first.kind === 'large' && first.ok) {
+            displayUrl.value = largeUrl
+            imageLoaded.value = true
+            const originalOk = await originalTask
+            if (token !== displayToken) {
+                return
+            }
+            if (originalOk) {
+                displayUrl.value = originalUrl
+                imageLoaded.value = true
+            }
+            return
+        }
+        const [largeOk, originalOk] = await Promise.all([largeTask, originalTask])
+        if (token !== displayToken) {
+            return
+        }
+        if (largeOk) {
+            displayUrl.value = largeUrl
+            imageLoaded.value = true
+        }
+        if (originalOk || !largeOk) {
+            displayUrl.value = originalUrl
+            imageLoaded.value = true
+        }
     }
 
     /** 预加载相邻缩略图；到达列表末尾时请求宿主续页。 */
@@ -93,11 +167,12 @@ export function useViewerDisplay(options: ViewerDisplayOptions) {
         if (count > 0 && index + 1 >= count) {
             options.onRequestMore()
         }
-        // 预热前后相邻两张，并压到 1024 档：连续翻页方向可预测，大档留给当前图解码。
-        const tier = viewerMediaTier(1024)
+        // 只预取中图：大图在原图解码前按需加载，翻页时预取避免抢占大档生成槽位。
         for (const offset of [1, -1]) {
             const neighbor = items[index + offset]
-            const url = neighbor?.thumbUrls?.[tier] ?? neighbor?.thumbUrl
+            const url = neighbor
+                ? (pickThumbUrl(neighbor, thumbMediumSize) ?? neighbor.thumbUrl)
+                : null
             if (url) {
                 const image = new Image()
                 image.src = url
@@ -130,30 +205,33 @@ export function useViewerDisplay(options: ViewerDisplayOptions) {
         () => {
             options.onAssetChanged()
             // 只有真正换图才更换地址；列表刷新带来的新签名地址不会让当前图重新解码。
-            // 没有签名原图时（分P 覆盖项）退回缩略图，至少能看清这一页。
+            // 没有签名原图时退回大图或中图，至少能看清这一页。
             const asset = options.current()
-            void showImage(asset?.previewUrl ?? asset?.originalUrl ?? asset?.thumbUrl ?? null)
+            if (!asset) {
+                void showImage(null)
+                return
+            }
+            const stages = resolveLocalImageStages(asset)
+            const needsLargeStage =
+                asset.kind !== 'video' &&
+                stages.original !== null &&
+                stages.large !== null &&
+                (asset.previewUrl !== null || Math.max(asset.width, asset.height) > thumbLargeSize)
+            if (needsLargeStage && stages.large !== null && stages.original !== null) {
+                void showStagedImage(stages.large, stages.original)
+            } else {
+                void showImage(stages.original ?? stages.large ?? stages.medium)
+            }
             prefetchNeighbors()
         },
         { immediate: true },
     )
 
-    watch(
-        () => options.current(),
-        (asset) => {
-            if (!asset || asset.kind !== 'image') {
-                return
-            }
-            // 只在展示地址落到缩略图档时才预热该档：有签名原图/预览地址时
-            // 解码直接来自它们，再预热大档只会白白占内存（与实际取图去重）。
-            if (asset.previewUrl || asset.originalUrl) {
-                return
-            }
-            const tier = viewerMediaTier(options.devicePixelRatio.value > 1.5 ? 4096 : 2048)
-            void warmThumbnails(asset.albumId, tier, [asset.seq]).catch(() => undefined)
-        },
-        { immediate: true },
-    )
+    // 长会话/频繁开关查看器时释放仍在解码的大图引用，避免离屏 Image 持续占用内存。
+    onScopeDispose(() => {
+        displayToken += 1
+        cancelDecode()
+    })
 
     return { displayUrl, imageLoaded, showImage, onImageLoad }
 }

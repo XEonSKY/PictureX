@@ -1,4 +1,4 @@
-import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, type Ref } from 'vue'
 import type { AlbumSummary, AssetSummary } from '../../contracts'
 import type { AlbumTab } from '../../components/home/types'
 import { appEventDetail } from '../app-events'
@@ -99,6 +99,8 @@ export interface UseHomeAssets {
     loadMoreFavorites: () => void
     /** 刷新当前相册资产并保留已加载页数 */
     refreshAssets: () => Promise<void>
+    /** 后台任务/图库事件后的轻量刷新：只重取当前窗口一页，不重放全部已加载页 */
+    refreshAssetsWindow: () => Promise<void>
     /** 应用工具栏筛选 */
     applyFilters: (next: {
         tagIds: string[]
@@ -149,8 +151,9 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         closeViewer,
         clearSelection,
     } = options
-    const assets = ref<AssetSummary[]>([])
-    const favorites = ref<AssetSummary[]>([])
+    // 资产数组只做整页替换/尾部追加，浅响应避免为每条摘要建立深层 Proxy。
+    const assets = shallowRef<AssetSummary[]>([])
+    const favorites = shallowRef<AssetSummary[]>([])
     const assetCursor = ref<string | null>(null)
     const favoritesCursor = ref<string | null>(null)
     const assetStart = ref(0)
@@ -288,6 +291,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
      * @param append 是否追加下一页
      * @param quiet 静默刷新，不切换加载态
      * @param offset 直接加载的起始下标；省略时从 0 或游标开始
+     * @param prepend 是否把按 offset 取回的一页拼接到当前窗口前面（向上续页）
      * @returns 无
      */
     async function loadList(
@@ -296,6 +300,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         append = false,
         quiet = false,
         offset?: number,
+        prepend = false,
     ): Promise<void> {
         if (
             kind === 'favorites' &&
@@ -352,7 +357,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             }
             if (!append && offset !== undefined) {
                 state.start.value = offset
-                state.items.value = page.items
+                state.items.value = prepend ? [...page.items, ...state.items.value] : page.items
             } else {
                 state.items.value = nextAssetPageItems(state.items.value, page.items, append)
                 if (!append) {
@@ -475,7 +480,14 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
             return
         }
         // 按页对齐：拖到列表底部时也能取到完整一页，而不是只剩最后一条。
-        void loadList(kind, album, false, false, Math.floor(target / assetSeekPage) * assetSeekPage)
+        const pageStart = Math.floor(target / assetSeekPage) * assetSeekPage
+        // 向上滚动到窗口顶部时只把上一页拼到窗口前面，保留当前窗口的瓦片与已解码缩略图；
+        // 只有真正跨区跳转（例如拖动滚动条）才整窗替换。
+        const prepend =
+            target < state.start.value &&
+            target >= Math.max(0, state.start.value - assetSeekPage) &&
+            pageStart < state.start.value
+        void loadList(kind, album, false, false, pageStart, prepend)
     }
 
     /**
@@ -498,25 +510,36 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         seekList('favorites', index)
     }
 
+    /** 正在进行的资产刷新；同一时刻只允许一轮，避免任务事件叠加出请求风暴。 */
+    let refreshInFlight: Promise<void> | null = null
+    /** 在途刷新期间又收到刷新：结束后最多补跑一轮轻量窗口刷新。 */
+    let refreshQueued = false
+    /** 排队中的刷新是否需要保留已加载页（显式用户动作）。 */
+    let refreshQueuedPreserve = false
+
     /**
-     * 刷新当前相册资产并保留已加载页数。
+     * 执行一轮资产刷新。
      *
-     * 保留筛选条件与已加载页数，刷新后分页与滚动位置不丢失。
-     *
+     * @param preserveLoaded 是否重放并保留全部已加载页；后台任务事件只取当前窗口一页
      * @returns 无
      */
-    async function refreshAssets(): Promise<void> {
+    async function runAssetRefresh(preserveLoaded: boolean): Promise<void> {
         const album = activeAlbum.value
         if (!album) {
             return
         }
-        const loadedCount = assets.value.length
-        await loadAssets(album, false, false, assetStart.value)
+        const loadedCount = preserveLoaded ? assets.value.length : 0
+        await loadAssets(album, false, !preserveLoaded, assetStart.value)
         // 追加补页时若某轮无新增（请求失败只置 error，或空页仍回游标），条件会持续成立而以
         // 微任务速度死循环重发同一 IPC 请求；这里用「无新增即退出 + 轮次上限」兜底（UI-03）。
         let previousLength = assets.value.length
         let rounds = 0
-        while (assets.value.length < loadedCount && assetCursor.value && !loadingMore.value) {
+        while (
+            preserveLoaded &&
+            assets.value.length < loadedCount &&
+            assetCursor.value &&
+            !loadingMore.value
+        ) {
             await loadAssets(album, true)
             if (assets.value.length === previousLength) {
                 break
@@ -527,11 +550,66 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
                 break
             }
         }
-        await loadAlbums()
-        const current = albums.value.find((item) => item.id === album.id)
-        if (current) {
-            activeAlbum.value = current
+        // 后台窗口刷新不再无条件重拉整张相册列表；仅用户显式全量刷新时同步摘要。
+        if (preserveLoaded) {
+            await loadAlbums()
+            const current = albums.value.find((item) => item.id === album.id)
+            if (current) {
+                activeAlbum.value = current
+            }
         }
+    }
+
+    /**
+     * 刷新当前相册资产并保留已加载页数。
+     *
+     * 保留筛选条件与已加载页数，刷新后分页与滚动位置不丢失。
+     *
+     * @returns 无
+     */
+    function refreshAssets(): Promise<void> {
+        if (refreshInFlight !== null) {
+            refreshQueued = true
+            refreshQueuedPreserve = true
+            return refreshInFlight
+        }
+        const task = runAssetRefresh(true).finally(() => {
+            refreshInFlight = null
+            if (refreshQueued) {
+                const preserve = refreshQueuedPreserve
+                refreshQueued = false
+                refreshQueuedPreserve = false
+                void (preserve ? refreshAssets() : refreshAssetsWindow())
+            }
+        })
+        refreshInFlight = task
+        return task
+    }
+
+    /**
+     * 后台任务/图库事件后的轻量刷新：只重取当前窗口一页。
+     *
+     * 大相册上已加载几十页时，逐页重放会被任务完成事件反复触发（实测数千次 listAssets），
+     * 因此自动刷新只替换当前窗口，把完整重放留给显式用户动作。
+     *
+     * @returns 无
+     */
+    function refreshAssetsWindow(): Promise<void> {
+        if (refreshInFlight !== null) {
+            refreshQueued = true
+            return refreshInFlight
+        }
+        const task = runAssetRefresh(false).finally(() => {
+            refreshInFlight = null
+            if (refreshQueued) {
+                const preserve = refreshQueuedPreserve
+                refreshQueued = false
+                refreshQueuedPreserve = false
+                void (preserve ? refreshAssets() : refreshAssetsWindow())
+            }
+        })
+        refreshInFlight = task
+        return task
     }
 
     /**
@@ -824,6 +902,7 @@ export function useHomeAssets(options: UseHomeAssetsOptions): UseHomeAssets {
         loadMoreAssets,
         loadMoreFavorites,
         refreshAssets,
+        refreshAssetsWindow,
         applyFilters,
         onSearchQuery,
         filterByTag,

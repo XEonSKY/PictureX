@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PixivComment, PixivOnlineWork } from '../../contracts'
-import { Descriptions, DescriptionsItem } from 'antdv-next'
-import { PxButton, PxIcon, PxTag } from '../../design-system'
+import Descriptions, { DescriptionsItem } from 'antdv-next/dist/descriptions/index'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
 import { t } from '../../util/i18n'
 import ViewerDetailPanel from '../../components/viewer/ViewerDetailPanel.vue'
 import ViewerDetailSection from '../../components/viewer/ViewerDetailSection.vue'
 import PixivAuthorCard from './PixivAuthorCard.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
+import { resizePixivThumbUrl } from './pixiv-card'
 import PixivWorkComments from './PixivWorkComments.vue'
 
 /**
@@ -52,7 +55,7 @@ const props = withDefaults(
         /** 本地库命中信息 */
         localSource: { localPages: number; assetCount: number } | null
         /** 本地资产定位 */
-        localTarget: { albumId: string; seq: number } | null
+        localTarget: { albumId: number; seq: number } | null
         /** 当前是否只拿到缩略图 */
         thumbOnly: boolean
         /** 相关作品 */
@@ -438,9 +441,19 @@ onBeforeUnmount(() => {
                 media
                 :title="t('pixiv.related.title')"
             >
-                <p v-if="props.relatedLoading" class="pixiv-drawer__hint">
-                    {{ t('common.loading') }}
-                </p>
+                <div
+                    v-if="props.relatedLoading"
+                    class="pixiv-drawer__related"
+                    role="status"
+                    :aria-label="t('common.loading')"
+                >
+                    <span
+                        v-for="slot in 9"
+                        :key="slot"
+                        class="pixiv-drawer__related-skeleton"
+                        aria-hidden="true"
+                    />
+                </div>
                 <div v-else class="pixiv-drawer__related">
                     <button
                         v-for="item in props.related"
@@ -452,7 +465,7 @@ onBeforeUnmount(() => {
                     >
                         <span class="pixiv-drawer__related-thumb">
                             <PixivRemoteThumb
-                                :remote-url="item.thumbUrl"
+                                :remote-url="resizePixivThumbUrl(item.thumbUrl, 'medium')"
                                 usage="thumb"
                                 eager
                                 :show-ring="false"
@@ -509,6 +522,7 @@ html[data-visuals='performance'] .pixiv-viewer__drawer {
     cursor: pointer;
     font: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     transition:
         background var(--px-motion-fast) var(--px-ease-standard),
         color var(--px-motion-fast) var(--px-ease-standard);
@@ -654,6 +668,7 @@ html[data-visuals='performance'] .pixiv-viewer__drawer {
     background: var(--px-color-media-fill);
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     box-shadow: none;
     transition:
         border-color var(--px-motion-fast) var(--px-ease-standard),
@@ -746,6 +761,7 @@ html[data-visuals='performance']
     cursor: pointer;
     font-family: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     transition:
         border-color var(--px-motion-fast) var(--px-ease-standard),
         color var(--px-motion-fast) var(--px-ease-standard);
@@ -801,6 +817,7 @@ html[data-visuals='performance']
 .pixiv-drawer__comments-label {
     flex: 1 1 auto;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -808,6 +825,7 @@ html[data-visuals='performance']
     flex: 0 0 auto;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -854,6 +872,25 @@ html[data-visuals='performance']
     outline: 1px solid var(--px-color-brand);
 }
 
+.pixiv-drawer__related-skeleton {
+    display: block;
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    border-radius: var(--px-radius-8);
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    animation: pixiv-related-pulse 1.5s var(--px-ease-standard) infinite alternate;
+}
+
+@keyframes pixiv-related-pulse {
+    from {
+        opacity: 0.45;
+    }
+
+    to {
+        opacity: 0.9;
+    }
+}
+
 .pixiv-drawer__related-name {
     display: -webkit-box;
     overflow: hidden;
@@ -879,6 +916,10 @@ html[data-visuals='performance']
     .pixiv-drawer__tag,
     .pixiv-drawer__comments-entry {
         transition: none;
+    }
+
+    .pixiv-drawer__related-skeleton {
+        animation: none;
     }
 }
 </style>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AlbumSummary, ProbeAlbumFolder } from '../../contracts'
-import { PxDialog, PxInput } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
 import DirectoryField from '../DirectoryField.vue'
 import { probeAlbumFolder } from '../../util/api/albums'
 import { createAlbum, removeAlbum, renameAlbum } from '../../util/engine'
@@ -27,7 +28,7 @@ const emit = defineEmits<{
     /** 相册重命名完成。 */
     renamed: [album: AlbumSummary]
     /** 相册已移除。 */
-    removed: [albumId: string]
+    removed: [albumId: number]
 }>()
 
 /** 探测路径变化的防抖时长，单位毫秒。 */
@@ -63,18 +64,24 @@ const createTitle = computed<string>(() =>
 )
 
 /** 新建对话框确认文案。 */
-const createOkText = computed<string>(() =>
-    formMode.value === 'linked' ? t('album.linkAction') : t('common.create'),
-)
+const createOkText = computed<string>(() => {
+    if (formMode.value !== 'linked') {
+        return t('common.create')
+    }
+    if (probeResult.value?.embedded === true && probeResult.value.registered === false) {
+        return probeResult.value.compatible ? t('album.adoptAction') : t('album.rebuildAction')
+    }
+    return t('album.linkAction')
+})
 
 /** 关联形态的提示：根据探测结果说明数据会落在哪里。 */
 const probeNotice = computed<string | null>(() => {
-    if (formMode.value !== 'linked') {
-        return null
-    }
     const result = probeResult.value
     if (!result) {
         return null
+    }
+    if (formMode.value === 'owned') {
+        return result.exists && result.embedded ? t('album.probeEmbedded') : null
     }
     if (!result.exists) {
         return t('album.probeMissing')
@@ -83,7 +90,7 @@ const probeNotice = computed<string | null>(() => {
         return t('album.probeRegistered')
     }
     if (result.embedded) {
-        return t('album.probeEmbedded')
+        return result.compatible ? t('album.probeEmbeddedCompatible') : t('album.probeEmbedded')
     }
     return t('album.probeExternal')
 })
@@ -367,6 +374,7 @@ async function submitRemoveAlbum(): Promise<void> {
 .create__label {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .create__field {
@@ -393,6 +401,7 @@ async function submitRemoveAlbum(): Promise<void> {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .create__hint {

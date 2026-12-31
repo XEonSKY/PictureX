@@ -94,11 +94,13 @@ const currentText = computed(
 .stat-chart__label {
     color: var(--px-color-media-ink-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .stat-chart__value {
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 

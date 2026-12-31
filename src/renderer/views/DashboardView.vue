@@ -8,9 +8,12 @@ import {
     type StorageInfo,
     type TagSummary,
 } from '../contracts'
-import { PxDialog, PxIcon, PxIconButton, PxPageHeader, PxSwitch } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPageHeader from '../design-system/components/PxPageHeader.vue'
+import PxSwitch from '../design-system/components/PxSwitch.vue'
 import { localizeMessageText } from '../util/system-message'
-import { warmThumbnails } from '../util/api/system'
 import {
     pixivDashboardShortcuts,
     pixivDashboardStats,
@@ -30,7 +33,7 @@ function asIcon(value: string): PxIconName {
     return value as PxIconName
 }
 import { useDashboardLayout } from '../util/dashboard-layout'
-import { useDashboardSummary, type DashboardSummary } from '../util/dashboard-summary'
+import { useDashboardSummary } from '../util/dashboard-summary'
 import { useMessagesStore } from '../util/messages-store'
 import { useTaskIndicator } from '../util/task-indicator'
 import { formatBytes, formatDateTime } from '../util/format'
@@ -83,8 +86,6 @@ watch(
 const customizeOpen = ref(false)
 /** 已加载失败的缩略图键：失败后退回占位，避免卡片留下破图。 */
 const failedThumbs = ref<Set<string>>(new Set())
-/** 缩略图版本号：预热生成新图后递增，让卡片重新取图。 */
-const thumbRevision = ref(0)
 
 /**
  * 记录缩略图加载失败。
@@ -160,9 +161,7 @@ function albumCover(album: AlbumSummary): string | null {
         { thumbUrl: album.coverUrl, thumbUrls: album.coverUrls ?? null },
         albumCoverSize.value,
     )
-    return url === null || thumbRevision.value === 0
-        ? url
-        : `${url}&v=${String(thumbRevision.value)}`
+    return url
 }
 
 /**
@@ -172,10 +171,7 @@ function albumCover(album: AlbumSummary): string | null {
  * @returns 签名缩略图地址；没有缩略图时为 null
  */
 function assetThumb(asset: AssetSummary): string | null {
-    const url = pickThumbUrl(asset, assetThumbSize.value)
-    return url === null || thumbRevision.value === 0
-        ? url
-        : `${url}&v=${String(thumbRevision.value)}`
+    return pickThumbUrl(asset, assetThumbSize.value)
 }
 
 /**
@@ -223,49 +219,6 @@ function openGlobalAlbum(): void {
 }
 
 /**
- * 预热首页卡片用到的缩略图。
- *
- * 卡片只展示少量图片，按相册分组一次性预热，避免缩略图缺失时显示占位。
- *
- * @param data 首页汇总
- * @returns 无
- */
-async function warmDashboardThumbs(data: DashboardSummary): Promise<void> {
-    let generated = 0
-    const groups = new Map<string, number[]>()
-    for (const asset of data.recentAssets) {
-        const seqs = groups.get(asset.albumId) ?? []
-        seqs.push(asset.seq)
-        groups.set(asset.albumId, seqs)
-    }
-    for (const [albumId, seqs] of groups) {
-        try {
-            generated += (await warmThumbnails(albumId, assetThumbSize.value, seqs)).queued
-        } catch {
-            // 预热失败退回占位图
-        }
-    }
-    for (const album of data.albumItems) {
-        if (!album.coverSeq) {
-            continue
-        }
-        if (album.kind === 'linked' && album.rootPath === looseAlbumRootPath) {
-            continue
-        }
-        try {
-            generated += (await warmThumbnails(album.id, albumCoverSize.value, [album.coverSeq]))
-                .queued
-        } catch {
-            // 封面预热失败退回占位图
-        }
-    }
-    if (generated > 0) {
-        failedThumbs.value = new Set()
-        thumbRevision.value += 1
-    }
-}
-
-/**
  * 读取首页数据。
  *
  * @param force 是否强制刷新
@@ -278,7 +231,6 @@ async function load(force = false): Promise<void> {
     const data = await summary.ensure({ force })
     if (data) {
         unread.value = data.unread
-        void warmDashboardThumbs(data)
     }
     await refreshTasks()
 }

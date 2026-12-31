@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import type { TaskGroupKey } from './task-format'
 
 /** 分组标题栏属性。 */
@@ -115,6 +115,7 @@ const emit = defineEmits<{
 
 .group-head__title {
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
     letter-spacing: var(--px-tracking-tight);
 }

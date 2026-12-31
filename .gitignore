@@ -7,9 +7,6 @@ node_modules/
 .agents/
 AGENTS.md
 
-# 开发期产物与数据
-.dev/
-
 # 本地 npm/bun 镜像配置（含 Electron 二进制镜像）
 .npmrc
 bunfig.toml
@@ -17,6 +14,9 @@ bunfig.toml
 # 构建产物与类型缓存
 dist/
 release/
+# FFmpeg 随包二进制与 Rust 缩略图构建产物（由构建脚本生成）
+build/ffmpeg/
+native/thumbnail/target/
 docs/.vitepress/dist/
 .vitepress/cache/
 .vitepress/.temp/
@@ -42,7 +42,7 @@ coverage/
 *.pem
 *.key
 
-# 数据库文件（开发数据放 .dev/data）
+# 数据库文件（开发数据放 .agents/data）
 *.db
 *.db-shm
 *.db-wal

@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Button, Card } from 'antdv-next'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import type {
     PixivOnlineWork,
     PixivOverview,
     PixivUserBrief,
     PixivWorkSummary,
 } from '../../contracts'
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
+import PixivSyncCard from './PixivSyncCard.vue'
 import {
     getPixivOverview,
     listPixivFeed,
@@ -21,8 +21,8 @@ import {
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
 
-/** 首页图片卡片最多展示的封面数：单行 3 列方图，避免卡片过高。 */
-const HOME_COVER_LIMIT = 3
+/** 首页图片卡片最多展示的封面数：横向滚动一行放更多小缩略图。 */
+const HOME_COVER_LIMIT = 12
 /** 推荐用户卡片最多展示的用户数：保持列表紧凑。 */
 const HOME_USER_LIMIT = 6
 
@@ -49,10 +49,10 @@ const emit = defineEmits<{
     navigate: [section: 'works' | 'authors' | 'tags']
     /** 打开在线图库（推荐流） */
     online: []
-    /** 打开本地作品 */
-    'open-work': [work: PixivWorkSummary]
-    /** 打开在线作品 */
-    'open-online': [work: PixivOnlineWork]
+    /** 打开本地作品：带上同一分段的队列与下标，供查看器前后切换 */
+    'open-work': [work: PixivWorkSummary, queue: PixivWorkSummary[], index: number]
+    /** 打开在线作品：带上同一分段的队列与下标，供查看器前后切换 */
+    'open-online': [work: PixivOnlineWork, queue: PixivOnlineWork[], index: number]
     /** 打开作者页 */
     'open-author': [target: { userId: string; userName: string; online: boolean }]
     /** 打开标签页 */
@@ -106,7 +106,7 @@ interface HomeEntryItem {
     /** 入口键 */
     readonly key: string
     /** 图标名 */
-    readonly icon: 'picture' | 'viewer' | 'star-filled' | 'tag' | 'cloud'
+    readonly icon: 'picture' | 'star-filled' | 'tag' | null
     /** 入口文案 */
     readonly label: string
     /** 数量文案；null 表示右侧显示箭头（在线图库） */
@@ -147,6 +147,10 @@ let started = false
 let disposed = false
 /** 加载代次：刷新或卸载后，迟到结果直接丢弃。 */
 let generation = 0
+/** 首页是否处于激活状态；被 KeepAlive 缓存但不可见时为 false。 */
+let isActive = true
+/** 不可见期间收到过刷新信号：重新激活时再统一重载。 */
+let reloadOnActivate = false
 
 /**
  * 判断一次异步读取是否仍然有效。
@@ -463,14 +467,6 @@ const entries = computed<HomeEntryItem[]>(() => {
             run: () => emit('navigate', 'works'),
         },
         {
-            key: 'images',
-            icon: 'viewer',
-            label: t('pixiv.home.localImages'),
-            value: count((value) => value.images.local),
-            pending: overviewPending.value,
-            run: () => emit('navigate', 'works'),
-        },
-        {
             key: 'authors',
             icon: 'star-filled',
             label: t('pixiv.home.localAuthors'),
@@ -488,7 +484,8 @@ const entries = computed<HomeEntryItem[]>(() => {
         },
         {
             key: 'online',
-            icon: 'cloud',
+            // 推荐作品入口不套方形图标底，用 Internet 地球图标代替箭头指示。
+            icon: null,
             label: t('pixiv.home.onlineGallery'),
             value: null,
             pending: false,
@@ -498,18 +495,29 @@ const entries = computed<HomeEntryItem[]>(() => {
 })
 
 /**
- * 点击作品卡：按卡片来源发出本地或在线打开事件。
+ * 点击作品卡：按卡片来源发出本地或在线打开事件，并带上同分段队列供查看器切换。
  *
- * @param card 作品卡
+ * @param card 被点击的卡片
+ * @param list 该分段当前展示的全部卡片
  * @returns 无
  */
-function onWorkClick(card: HomeWorkCard): void {
+function onWorkClick(card: HomeWorkCard, list: readonly HomeWorkCard[]): void {
     if (card.work) {
-        emit('open-work', card.work)
+        const works = list.flatMap((item) => (item.work ? [item.work] : []))
+        const index = Math.max(
+            0,
+            works.findIndex((item) => item.illustId === card.work?.illustId),
+        )
+        emit('open-work', card.work, works, index)
         return
     }
     if (card.onlineWork) {
-        emit('open-online', card.onlineWork)
+        const works = list.flatMap((item) => (item.onlineWork ? [item.onlineWork] : []))
+        const index = Math.max(
+            0,
+            works.findIndex((item) => item.illustId === card.onlineWork?.illustId),
+        )
+        emit('open-online', card.onlineWork, works, index)
     }
 }
 
@@ -542,6 +550,10 @@ watch(
             started = false
             return
         }
+        if (!isActive) {
+            reloadOnActivate = true
+            return
+        }
         loadAll()
     },
     { immediate: true },
@@ -551,11 +563,31 @@ watch(
 watch(
     () => props.configured,
     () => {
-        if (started) {
-            loadAll()
+        if (!started) {
+            return
         }
+        if (!isActive) {
+            reloadOnActivate = true
+            return
+        }
+        loadAll()
     },
 )
+
+onDeactivated(() => {
+    isActive = false
+})
+
+onActivated(() => {
+    if (isActive) {
+        return
+    }
+    isActive = true
+    if (reloadOnActivate) {
+        reloadOnActivate = false
+        loadAll()
+    }
+})
 
 onBeforeUnmount(() => {
     disposed = true
@@ -565,17 +597,18 @@ onBeforeUnmount(() => {
 
 <template>
     <section class="pixiv-home" :aria-label="t('pixiv.home.title')">
-        <!-- 顶部五入口：本地四项统计与在线图库。 -->
+        <!-- 顶部入口：本地统计 + 推荐作品。 -->
         <div class="pixiv-home__entries" role="navigation" :aria-label="t('pixiv.home.quick')">
-            <Button
+            <button
                 v-for="entry in entries"
                 :key="entry.key"
+                type="button"
                 class="pixiv-home__entry"
                 :class="'pixiv-home__entry--' + entry.key"
                 @click="entry.run()"
             >
-                <span class="pixiv-home__entry-icon" aria-hidden="true">
-                    <PxIcon :name="entry.icon" :size="16" />
+                <span v-if="entry.icon !== null" class="pixiv-home__entry-icon" aria-hidden="true">
+                    <PxIcon :name="entry.icon" :size="20" />
                 </span>
                 <span class="pixiv-home__entry-text">
                     <span class="pixiv-home__entry-label">{{ entry.label }}</span>
@@ -588,309 +621,326 @@ onBeforeUnmount(() => {
                         {{ entry.value }}
                     </span>
                     <span v-else class="pixiv-home__entry-arrow" aria-hidden="true">
-                        <PxIcon name="chevron-right" :size="16" />
+                        <PxIcon name="internet" :size="16" />
                     </span>
                 </span>
-            </Button>
+            </button>
         </div>
 
-        <!-- 卡片流：大屏两列、小屏单列瀑布流。 -->
-        <div class="pixiv-home__masonry">
-            <!-- 推荐作品（在线） -->
-            <Card
-                v-if="props.configured"
-                class="pixiv-home__card"
-                variant="borderless"
-                :aria-label="t('pixiv.home.recommendedWorks')"
-            >
-                <template #title>
-                    <span class="pixiv-home__card-title">
-                        <PxIcon name="sparkle" :size="16" />
-                        {{ t('pixiv.home.recommendedWorks') }}
-                    </span>
-                </template>
-                <div
-                    v-if="recommendWorks.pending && recommendWorks.items.length === 0"
-                    class="pixiv-home__covers"
-                    aria-hidden="true"
+        <div class="pixiv-home__layout">
+            <div class="pixiv-home__column">
+                <!-- 推荐作品（在线） -->
+                <section
+                    v-if="props.configured"
+                    class="pixiv-home__panel"
+                    :aria-label="t('pixiv.home.recommendedWorks')"
                 >
-                    <span
-                        v-for="index in HOME_COVER_LIMIT"
-                        :key="index"
-                        class="pixiv-home__cover-skeleton"
-                    ></span>
-                </div>
-                <p
-                    v-else-if="recommendWorks.error && recommendWorks.items.length === 0"
-                    class="pixiv-home__error"
-                    role="alert"
-                >
-                    {{ recommendWorks.error }}
-                    <Button size="small" type="text" @click="retry">
-                        {{ t('common.retry') }}
-                    </Button>
-                </p>
-                <p v-else-if="recommendWorks.items.length === 0" class="pixiv-home__empty">
-                    {{ t('pixiv.home.empty') }}
-                </p>
-                <div v-else class="pixiv-home__covers">
-                    <Button
-                        v-for="card in recommendWorks.items"
-                        :key="card.key"
-                        class="pixiv-home__cover"
-                        :title="card.title"
-                        @click="onWorkClick(card)"
-                    >
-                        <PixivRemoteThumb
-                            :local-url="card.localUrl"
-                            :remote-url="card.remoteUrl"
-                            usage="cover"
-                            :show-ring="false"
-                            eager
-                            :retry-label="t('pixiv.thumb.retry')"
-                        >
-                            <template #fallback>
-                                <PxIcon name="picture" :size="20" />
-                            </template>
-                        </PixivRemoteThumb>
-                    </Button>
-                </div>
-            </Card>
-
-            <!-- 推荐用户（在线） -->
-            <Card
-                v-if="props.configured"
-                class="pixiv-home__card"
-                variant="borderless"
-                :aria-label="t('pixiv.home.recommendedUsers')"
-            >
-                <template #title>
-                    <span class="pixiv-home__card-title">
-                        <PxIcon name="star-filled" :size="16" />
-                        {{ t('pixiv.home.recommendedUsers') }}
-                    </span>
-                </template>
-                <div
-                    v-if="recommendUsers.pending && recommendUsers.items.length === 0"
-                    class="pixiv-home__users"
-                    aria-hidden="true"
-                >
-                    <span
-                        v-for="index in HOME_USER_LIMIT"
-                        :key="index"
-                        class="pixiv-home__user-skeleton"
-                    ></span>
-                </div>
-                <p
-                    v-else-if="recommendUsers.error && recommendUsers.items.length === 0"
-                    class="pixiv-home__error"
-                    role="alert"
-                >
-                    {{ recommendUsers.error }}
-                    <Button size="small" type="text" @click="retry">
-                        {{ t('common.retry') }}
-                    </Button>
-                </p>
-                <p v-else-if="recommendUsers.items.length === 0" class="pixiv-home__empty">
-                    {{ t('pixiv.home.empty') }}
-                </p>
-                <div v-else class="pixiv-home__users">
-                    <Button
-                        v-for="user in recommendUsers.items"
-                        :key="user.userId"
-                        class="pixiv-home__user"
-                        @click="onUserClick(user)"
-                    >
-                        <span class="pixiv-home__avatar">
-                            <PixivAvatar
-                                :url="user.avatarUrl"
-                                :name="user.userName"
-                                placeholder="P"
-                                fallback-class="pixiv-home__avatar-fallback"
-                                :retry-label="t('pixiv.thumb.retry')"
-                            />
-                        </span>
-                        <span class="pixiv-home__user-text">
-                            <span class="pixiv-home__user-name">{{ user.userName }}</span>
-                            <span v-if="user.account" class="pixiv-home__user-account">
-                                @{{ user.account }}
+                    <header class="pixiv-home__panel-head">
+                        <h2 class="pixiv-home__panel-title">
+                            <span class="pixiv-home__panel-icon" aria-hidden="true">
+                                <PxIcon name="sparkle" :size="16" />
                             </span>
-                        </span>
-                    </Button>
-                </div>
-            </Card>
-
-            <!-- 已关注用户的作品（在线） -->
-            <Card
-                v-if="props.configured"
-                class="pixiv-home__card"
-                variant="borderless"
-                :aria-label="t('pixiv.home.followingWorks')"
-            >
-                <template #title>
-                    <span class="pixiv-home__card-title">
-                        <PxIcon name="star" :size="16" />
-                        {{ t('pixiv.home.followingWorks') }}
-                    </span>
-                </template>
-                <div
-                    v-if="followWorks.pending && followWorks.items.length === 0"
-                    class="pixiv-home__covers"
-                    aria-hidden="true"
-                >
-                    <span
-                        v-for="index in HOME_COVER_LIMIT"
-                        :key="index"
-                        class="pixiv-home__cover-skeleton"
-                    ></span>
-                </div>
-                <p
-                    v-else-if="followWorks.error && followWorks.items.length === 0"
-                    class="pixiv-home__error"
-                    role="alert"
-                >
-                    {{ followWorks.error }}
-                    <Button size="small" type="text" @click="retry">
-                        {{ t('common.retry') }}
-                    </Button>
-                </p>
-                <p v-else-if="followWorks.items.length === 0" class="pixiv-home__empty">
-                    {{ t('pixiv.home.empty') }}
-                </p>
-                <div v-else class="pixiv-home__covers">
-                    <Button
-                        v-for="card in followWorks.items"
-                        :key="card.key"
-                        class="pixiv-home__cover"
-                        :title="card.title"
-                        @click="onWorkClick(card)"
+                            {{ t('pixiv.home.recommendedWorks') }}
+                        </h2>
+                    </header>
+                    <div
+                        v-if="recommendWorks.pending && recommendWorks.items.length === 0"
+                        class="pixiv-home__covers"
+                        aria-hidden="true"
                     >
-                        <PixivRemoteThumb
-                            :local-url="card.localUrl"
-                            :remote-url="card.remoteUrl"
-                            usage="cover"
-                            :show-ring="false"
-                            eager
-                            :retry-label="t('pixiv.thumb.retry')"
+                        <span
+                            v-for="index in HOME_COVER_LIMIT"
+                            :key="index"
+                            class="pixiv-home__cover-skeleton"
+                        ></span>
+                    </div>
+                    <p
+                        v-else-if="recommendWorks.error && recommendWorks.items.length === 0"
+                        class="pixiv-home__error"
+                        role="alert"
+                    >
+                        {{ recommendWorks.error }}
+                        <button type="button" class="pixiv-home__retry" @click="retry">
+                            {{ t('common.retry') }}
+                        </button>
+                    </p>
+                    <p v-else-if="recommendWorks.items.length === 0" class="pixiv-home__empty">
+                        {{ t('pixiv.home.empty') }}
+                    </p>
+                    <div v-else v-px-scrollbar class="pixiv-home__covers">
+                        <button
+                            v-for="card in recommendWorks.items"
+                            :key="card.key"
+                            type="button"
+                            class="pixiv-home__cover"
+                            :title="card.title"
+                            @click="onWorkClick(card, recommendWorks.items)"
                         >
-                            <template #fallback>
-                                <PxIcon name="picture" :size="20" />
-                            </template>
-                        </PixivRemoteThumb>
-                    </Button>
-                </div>
-            </Card>
+                            <PixivRemoteThumb
+                                :local-url="card.localUrl"
+                                :remote-url="card.remoteUrl"
+                                usage="cover"
+                                :show-ring="false"
+                                eager
+                                :retry-label="t('pixiv.thumb.retry')"
+                            >
+                                <template #fallback>
+                                    <PxIcon name="picture" :size="20" />
+                                </template>
+                            </PixivRemoteThumb>
+                        </button>
+                    </div>
+                </section>
 
-            <!-- 最新图片（本地优先，缺失回退在线） -->
-            <Card
-                class="pixiv-home__card"
-                variant="borderless"
-                :aria-label="t('pixiv.home.latestLocal')"
-            >
-                <template #title>
-                    <span class="pixiv-home__card-title">
-                        <PxIcon name="recent" :size="16" />
-                        {{ t('pixiv.home.latestLocal') }}
-                    </span>
-                </template>
-                <div
-                    v-if="latest.pending && latest.items.length === 0"
-                    class="pixiv-home__covers"
-                    aria-hidden="true"
+                <!-- 已关注用户的作品（在线） -->
+                <section
+                    v-if="props.configured"
+                    class="pixiv-home__panel"
+                    :aria-label="t('pixiv.home.followingWorks')"
                 >
-                    <span
-                        v-for="index in HOME_COVER_LIMIT"
-                        :key="index"
-                        class="pixiv-home__cover-skeleton"
-                    ></span>
-                </div>
-                <p
-                    v-else-if="latest.error && latest.items.length === 0"
-                    class="pixiv-home__error"
-                    role="alert"
-                >
-                    {{ latest.error }}
-                    <Button size="small" type="text" @click="retry">
-                        {{ t('common.retry') }}
-                    </Button>
-                </p>
-                <p v-else-if="latest.items.length === 0" class="pixiv-home__empty">
-                    {{ t('pixiv.home.empty') }}
-                </p>
-                <div v-else class="pixiv-home__covers">
-                    <Button
-                        v-for="card in latest.items"
-                        :key="card.key"
-                        class="pixiv-home__cover"
-                        :title="card.title"
-                        @click="onWorkClick(card)"
+                    <header class="pixiv-home__panel-head">
+                        <h2 class="pixiv-home__panel-title">
+                            <span class="pixiv-home__panel-icon" aria-hidden="true">
+                                <PxIcon name="star" :size="16" />
+                            </span>
+                            {{ t('pixiv.home.followingWorks') }}
+                        </h2>
+                    </header>
+                    <div
+                        v-if="followWorks.pending && followWorks.items.length === 0"
+                        class="pixiv-home__covers"
+                        aria-hidden="true"
                     >
-                        <PixivRemoteThumb
-                            :local-url="card.localUrl"
-                            :remote-url="card.remoteUrl"
-                            usage="cover"
-                            :show-ring="false"
-                            eager
-                            :retry-label="t('pixiv.thumb.retry')"
+                        <span
+                            v-for="index in HOME_COVER_LIMIT"
+                            :key="index"
+                            class="pixiv-home__cover-skeleton"
+                        ></span>
+                    </div>
+                    <p
+                        v-else-if="followWorks.error && followWorks.items.length === 0"
+                        class="pixiv-home__error"
+                        role="alert"
+                    >
+                        {{ followWorks.error }}
+                        <button type="button" class="pixiv-home__retry" @click="retry">
+                            {{ t('common.retry') }}
+                        </button>
+                    </p>
+                    <p v-else-if="followWorks.items.length === 0" class="pixiv-home__empty">
+                        {{ t('pixiv.home.empty') }}
+                    </p>
+                    <div v-else v-px-scrollbar class="pixiv-home__covers">
+                        <button
+                            v-for="card in followWorks.items"
+                            :key="card.key"
+                            type="button"
+                            class="pixiv-home__cover"
+                            :title="card.title"
+                            @click="onWorkClick(card, followWorks.items)"
                         >
-                            <template #fallback>
-                                <PxIcon name="picture" :size="20" />
-                            </template>
-                        </PixivRemoteThumb>
-                    </Button>
-                </div>
-            </Card>
+                            <PixivRemoteThumb
+                                :local-url="card.localUrl"
+                                :remote-url="card.remoteUrl"
+                                usage="cover"
+                                :show-ring="false"
+                                eager
+                                :retry-label="t('pixiv.thumb.retry')"
+                            >
+                                <template #fallback>
+                                    <PxIcon name="picture" :size="20" />
+                                </template>
+                            </PixivRemoteThumb>
+                        </button>
+                    </div>
+                </section>
 
-            <!-- 热门标签（本地优先，缺失回退在线热词） -->
-            <Card
-                class="pixiv-home__card"
-                variant="borderless"
-                :aria-label="t('pixiv.home.hotTags')"
-            >
-                <template #title>
-                    <span class="pixiv-home__card-title">
-                        <PxIcon name="tag" :size="16" />
-                        {{ t('pixiv.home.hotTags') }}
-                    </span>
-                </template>
-                <div
-                    v-if="hotTags.pending && hotTags.items.length === 0"
-                    class="pixiv-home__tags"
-                    aria-hidden="true"
-                >
-                    <span v-for="index in 5" :key="index" class="pixiv-home__tag-skeleton"></span>
-                </div>
-                <p
-                    v-else-if="hotTags.error && hotTags.items.length === 0"
-                    class="pixiv-home__error"
-                    role="alert"
-                >
-                    {{ hotTags.error }}
-                    <Button size="small" type="text" @click="retry">
-                        {{ t('common.retry') }}
-                    </Button>
-                </p>
-                <p v-else-if="hotTags.items.length === 0" class="pixiv-home__empty">
-                    {{ t('pixiv.home.empty') }}
-                </p>
-                <div v-else class="pixiv-home__tags">
-                    <Button
-                        v-for="tag in hotTags.items"
-                        :key="tag.tag"
-                        class="pixiv-home__tag"
-                        size="small"
-                        :title="tag.tag"
-                        @click="onTagClick(tag)"
+                <!-- 最新图片（本地优先，缺失回退在线） -->
+                <section class="pixiv-home__panel" :aria-label="t('pixiv.home.latestLocal')">
+                    <header class="pixiv-home__panel-head">
+                        <h2 class="pixiv-home__panel-title">
+                            <span class="pixiv-home__panel-icon" aria-hidden="true">
+                                <PxIcon name="recent" :size="16" />
+                            </span>
+                            {{ t('pixiv.home.latestLocal') }}
+                        </h2>
+                    </header>
+                    <div
+                        v-if="latest.pending && latest.items.length === 0"
+                        class="pixiv-home__covers"
+                        aria-hidden="true"
                     >
-                        <span class="pixiv-home__tag-name">
-                            #{{ tag.translatedName || tag.tag }}
-                        </span>
-                        <span v-if="tag.count !== null" class="pixiv-home__tag-count px-num">
-                            {{ tag.count }}
-                        </span>
-                    </Button>
-                </div>
-            </Card>
+                        <span
+                            v-for="index in HOME_COVER_LIMIT"
+                            :key="index"
+                            class="pixiv-home__cover-skeleton"
+                        ></span>
+                    </div>
+                    <p
+                        v-else-if="latest.error && latest.items.length === 0"
+                        class="pixiv-home__error"
+                        role="alert"
+                    >
+                        {{ latest.error }}
+                        <button type="button" class="pixiv-home__retry" @click="retry">
+                            {{ t('common.retry') }}
+                        </button>
+                    </p>
+                    <p v-else-if="latest.items.length === 0" class="pixiv-home__empty">
+                        {{ t('pixiv.home.empty') }}
+                    </p>
+                    <div v-else v-px-scrollbar class="pixiv-home__covers">
+                        <button
+                            v-for="card in latest.items"
+                            :key="card.key"
+                            type="button"
+                            class="pixiv-home__cover"
+                            :title="card.title"
+                            @click="onWorkClick(card, latest.items)"
+                        >
+                            <PixivRemoteThumb
+                                :local-url="card.localUrl"
+                                :remote-url="card.remoteUrl"
+                                usage="cover"
+                                :show-ring="false"
+                                eager
+                                :retry-label="t('pixiv.thumb.retry')"
+                            >
+                                <template #fallback>
+                                    <PxIcon name="picture" :size="20" />
+                                </template>
+                            </PixivRemoteThumb>
+                        </button>
+                    </div>
+                </section>
+            </div>
+
+            <div class="pixiv-home__column">
+                <PixivSyncCard
+                    class="pixiv-home__sync"
+                    :configured="props.configured"
+                    :overview="overview"
+                    :loading="overviewPending"
+                />
+
+                <!-- 推荐用户（在线） -->
+                <section
+                    v-if="props.configured"
+                    class="pixiv-home__panel"
+                    :aria-label="t('pixiv.home.recommendedUsers')"
+                >
+                    <header class="pixiv-home__panel-head">
+                        <h2 class="pixiv-home__panel-title">
+                            <span class="pixiv-home__panel-icon" aria-hidden="true">
+                                <PxIcon name="star-filled" :size="16" />
+                            </span>
+                            {{ t('pixiv.home.recommendedUsers') }}
+                        </h2>
+                    </header>
+                    <div
+                        v-if="recommendUsers.pending && recommendUsers.items.length === 0"
+                        class="pixiv-home__users"
+                        aria-hidden="true"
+                    >
+                        <span
+                            v-for="index in HOME_USER_LIMIT"
+                            :key="index"
+                            class="pixiv-home__user-skeleton"
+                        ></span>
+                    </div>
+                    <p
+                        v-else-if="recommendUsers.error && recommendUsers.items.length === 0"
+                        class="pixiv-home__error"
+                        role="alert"
+                    >
+                        {{ recommendUsers.error }}
+                        <button type="button" class="pixiv-home__retry" @click="retry">
+                            {{ t('common.retry') }}
+                        </button>
+                    </p>
+                    <p v-else-if="recommendUsers.items.length === 0" class="pixiv-home__empty">
+                        {{ t('pixiv.home.empty') }}
+                    </p>
+                    <div v-else class="pixiv-home__users">
+                        <button
+                            v-for="user in recommendUsers.items"
+                            :key="user.userId"
+                            type="button"
+                            class="pixiv-home__user"
+                            @click="onUserClick(user)"
+                        >
+                            <span class="pixiv-home__avatar">
+                                <PixivAvatar
+                                    :url="user.avatarUrl"
+                                    :name="user.userName"
+                                    placeholder="P"
+                                    fallback-class="pixiv-home__avatar-fallback"
+                                    :retry-label="t('pixiv.thumb.retry')"
+                                />
+                            </span>
+                            <span class="pixiv-home__user-text">
+                                <span class="pixiv-home__user-name">{{ user.userName }}</span>
+                                <span v-if="user.account" class="pixiv-home__user-account">
+                                    @{{ user.account }}
+                                </span>
+                            </span>
+                        </button>
+                    </div>
+                </section>
+
+                <!-- 热门标签（本地优先，缺失回退在线热词） -->
+                <section class="pixiv-home__panel" :aria-label="t('pixiv.home.hotTags')">
+                    <header class="pixiv-home__panel-head">
+                        <h2 class="pixiv-home__panel-title">
+                            <span class="pixiv-home__panel-icon" aria-hidden="true">
+                                <PxIcon name="tag" :size="16" />
+                            </span>
+                            {{ t('pixiv.home.hotTags') }}
+                        </h2>
+                    </header>
+                    <div
+                        v-if="hotTags.pending && hotTags.items.length === 0"
+                        class="pixiv-home__tags"
+                        aria-hidden="true"
+                    >
+                        <span
+                            v-for="index in 5"
+                            :key="index"
+                            class="pixiv-home__tag-skeleton"
+                        ></span>
+                    </div>
+                    <p
+                        v-else-if="hotTags.error && hotTags.items.length === 0"
+                        class="pixiv-home__error"
+                        role="alert"
+                    >
+                        {{ hotTags.error }}
+                        <button type="button" class="pixiv-home__retry" @click="retry">
+                            {{ t('common.retry') }}
+                        </button>
+                    </p>
+                    <p v-else-if="hotTags.items.length === 0" class="pixiv-home__empty">
+                        {{ t('pixiv.home.empty') }}
+                    </p>
+                    <div v-else class="pixiv-home__tags">
+                        <button
+                            v-for="tag in hotTags.items"
+                            :key="tag.tag"
+                            type="button"
+                            class="pixiv-home__tag"
+                            :title="tag.tag"
+                            @click="onTagClick(tag)"
+                        >
+                            <span class="pixiv-home__tag-name">
+                                #{{ tag.translatedName || tag.tag }}
+                            </span>
+                            <span v-if="tag.count !== null" class="pixiv-home__tag-count px-num">
+                                {{ tag.count }}
+                            </span>
+                        </button>
+                    </div>
+                </section>
+            </div>
         </div>
     </section>
 </template>
@@ -908,58 +958,51 @@ onBeforeUnmount(() => {
     overflow-y: auto;
 }
 
-/* 顶部五入口：宽屏一行五列，窄屏两列换行。 */
+/* 顶部入口：宽屏一行四列，窄屏两列换行。 */
 .pixiv-home__entries {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: var(--px-space-8);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--px-space-12);
 }
 
-.pixiv-home__entry.ant-btn {
+.pixiv-home__entry {
     display: flex;
     height: auto;
     min-width: 0;
     align-items: center;
     justify-content: flex-start;
-    gap: var(--px-space-8);
-    padding: var(--px-space-12);
+    gap: var(--px-space-12);
+    padding: var(--px-space-12) var(--px-space-16);
     border: 1px solid var(--px-color-border-subtle);
     border-radius: var(--px-radius-16);
     background: var(--px-color-bg-1);
     color: var(--px-color-text-1);
+    cursor: pointer;
     text-align: start;
-    white-space: normal;
-    box-shadow: none;
     transition:
         border-color var(--px-motion-fast) var(--px-ease-standard),
-        background var(--px-motion-fast) var(--px-ease-standard);
+        box-shadow var(--px-motion-fast) var(--px-ease-standard);
 }
 
-.pixiv-home__entry.ant-btn:hover {
-    border-color: color-mix(in srgb, var(--px-color-brand) 36%, transparent);
-    background: var(--px-color-bg-2);
-    color: var(--px-color-text-1);
+.pixiv-home__entry:hover {
+    border-color: color-mix(in srgb, var(--px-color-brand) 32%, transparent);
+    box-shadow: var(--px-shadow-1);
 }
 
-.pixiv-home__entry.ant-btn:focus-visible {
-    outline: 2px solid var(--px-color-brand);
-    outline-offset: 2px;
+.pixiv-home__entry:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .pixiv-home__entry-icon {
     display: inline-flex;
-    width: var(--px-control-h-md);
-    height: var(--px-control-h-md);
+    width: 38px;
+    height: 38px;
     flex: 0 0 auto;
     align-items: center;
     justify-content: center;
     border-radius: var(--px-radius-12);
-    background: color-mix(in srgb, var(--px-color-brand) 12%, transparent);
-    color: var(--px-color-brand);
-}
-
-.pixiv-home__entry--online .pixiv-home__entry-icon {
-    background: color-mix(in srgb, var(--px-color-pixiv-brand) 14%, transparent);
+    background: color-mix(in srgb, var(--px-color-pixiv-brand) 10%, transparent);
     color: var(--px-color-pixiv-brand);
 }
 
@@ -973,8 +1016,9 @@ onBeforeUnmount(() => {
 
 .pixiv-home__entry-label {
     overflow: hidden;
-    color: var(--px-color-text-2);
+    color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -992,6 +1036,7 @@ onBeforeUnmount(() => {
     height: var(--px-font-size-18);
     border-radius: var(--px-radius-8);
     background: var(--px-color-bg-2);
+    line-height: 26px;
 }
 
 .pixiv-home__entry-arrow {
@@ -1000,120 +1045,153 @@ onBeforeUnmount(() => {
     color: var(--px-color-text-3);
 }
 
-/* 瀑布流：大屏两列、小屏单列；卡片自然高度错落，不截断。 */
-.pixiv-home__masonry {
-    column-gap: var(--px-space-12);
-    column-count: 2;
+/* 双列布局：左侧作品横滑带为主，右侧同步、用户与标签为辅。 */
+.pixiv-home__layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: var(--px-space-16);
+    align-items: start;
 }
 
-.pixiv-home__card.ant-card {
-    display: inline-block;
-    width: 100%;
-    margin: 0 0 var(--px-space-12);
-    overflow: hidden;
-    vertical-align: top;
-    break-inside: avoid;
+.pixiv-home__column {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-space-16);
+}
+
+/* 统一面板：细描边、轻投影与标题图标底衬，取代旧的 Ant 卡片外观。 */
+.pixiv-home__panel {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-space-12);
+    padding: var(--px-space-16);
     border: 1px solid var(--px-color-border-subtle);
     border-radius: var(--px-radius-20);
     background: var(--px-color-bg-1);
     box-shadow: var(--px-shadow-1);
 }
 
-.pixiv-home__card :deep(.ant-card-head) {
-    min-height: auto;
-    padding: var(--px-space-16) var(--px-space-16) 0;
-    border-bottom: 0;
+.pixiv-home__panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--px-space-8);
 }
 
-.pixiv-home__card :deep(.ant-card-head-title) {
-    padding: 0;
+.pixiv-home__panel-title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    margin: 0;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-bold);
     letter-spacing: var(--px-tracking-tight);
 }
 
-.pixiv-home__card :deep(.ant-card-body) {
-    padding: var(--px-space-12) var(--px-space-16) var(--px-space-16);
-}
-
-.pixiv-home__card-title {
+.pixiv-home__panel-icon {
     display: inline-flex;
+    width: 28px;
+    height: 28px;
     align-items: center;
-    gap: var(--px-space-8);
+    justify-content: center;
+    border-radius: var(--px-radius-8);
+    background: color-mix(in srgb, var(--px-color-pixiv-brand) 10%, transparent);
+    color: var(--px-color-pixiv-brand);
 }
 
+.pixiv-home__sync {
+    margin: 0;
+    border-radius: var(--px-radius-20);
+    box-shadow: var(--px-shadow-1);
+}
+
+/* 横向滚动的一行小缩略图：一行放更多，超出可左右滚动看全。 */
 .pixiv-home__covers {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: nowrap;
     gap: var(--px-space-8);
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
 }
 
-.pixiv-home__cover.ant-btn {
+.pixiv-home__cover {
     position: relative;
     display: block;
-    width: 100%;
-    height: auto;
-    aspect-ratio: 1 / 1;
+    width: 112px;
+    height: 112px;
+    flex: 0 0 112px;
     padding: 0;
     overflow: hidden;
     border: 1px solid var(--px-color-border-subtle);
-    border-radius: var(--px-radius-10);
+    border-radius: var(--px-radius-12);
     background: var(--px-color-bg-2);
-    box-shadow: none;
     cursor: pointer;
+    scroll-snap-align: start;
     transition:
         border-color var(--px-motion-fast) var(--px-ease-standard),
         box-shadow var(--px-motion-fast) var(--px-ease-standard);
 }
 
-.pixiv-home__cover.ant-btn:hover {
-    border-color: var(--px-color-brand);
-    box-shadow: var(--px-shadow-2);
+.pixiv-home__cover:hover {
+    border-color: color-mix(in srgb, var(--px-color-brand) 38%, transparent);
+    box-shadow: var(--px-shadow-1);
+}
+
+.pixiv-home__cover:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .pixiv-home__cover-skeleton {
     display: block;
-    width: 100%;
-    aspect-ratio: 1 / 1;
-    border-radius: var(--px-radius-10);
+    width: 112px;
+    height: 112px;
+    flex: 0 0 112px;
+    border-radius: var(--px-radius-12);
     background: var(--px-color-bg-2);
 }
 
 .pixiv-home__users {
-    display: flex;
-    flex-direction: column;
-    gap: var(--px-space-2);
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: var(--px-space-4);
 }
 
-.pixiv-home__user.ant-btn {
+.pixiv-home__user {
     display: flex;
     width: 100%;
-    height: auto;
+    min-width: 0;
     align-items: center;
     justify-content: flex-start;
     gap: var(--px-space-8);
-    padding: var(--px-space-8);
+    padding: var(--px-space-4) var(--px-space-8);
     border: 0;
     border-radius: var(--px-radius-12);
     background: transparent;
     color: var(--px-color-text-1);
+    cursor: pointer;
     text-align: start;
-    white-space: normal;
-    box-shadow: none;
     transition: background var(--px-motion-fast) var(--px-ease-standard);
 }
 
-.pixiv-home__user.ant-btn:hover {
+.pixiv-home__user:hover {
     background: var(--px-color-bg-2);
-    color: var(--px-color-text-1);
+}
+
+.pixiv-home__user:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .pixiv-home__avatar {
     position: relative;
     display: inline-flex;
-    width: var(--px-control-h-md);
-    height: var(--px-control-h-md);
+    width: var(--px-control-h-sm);
+    height: var(--px-control-h-sm);
     flex: 0 0 auto;
     align-items: center;
     justify-content: center;
@@ -1123,8 +1201,9 @@ onBeforeUnmount(() => {
 }
 
 .pixiv-home__avatar-fallback {
-    color: var(--px-color-brand);
-    font-size: var(--px-font-size-14);
+    color: var(--px-color-pixiv-brand);
+    font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: var(--px-font-weight-bold);
 }
 
@@ -1139,8 +1218,9 @@ onBeforeUnmount(() => {
 .pixiv-home__user-name {
     overflow: hidden;
     color: var(--px-color-text-1);
-    font-size: var(--px-font-size-14);
+    font-size: var(--px-font-size-12);
     font-weight: var(--px-font-weight-medium);
+    line-height: var(--px-line-height-tight);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1148,7 +1228,8 @@ onBeforeUnmount(() => {
 .pixiv-home__user-account {
     overflow: hidden;
     color: var(--px-color-text-3);
-    font-size: var(--px-font-size-12);
+    font-size: var(--px-font-size-11);
+    line-height: var(--px-line-height-tight);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1166,31 +1247,41 @@ onBeforeUnmount(() => {
     gap: var(--px-space-8);
 }
 
-.pixiv-home__tag.ant-btn {
+.pixiv-home__tag {
     display: inline-flex;
-    height: auto;
     align-items: center;
     gap: var(--px-space-4);
     padding: var(--px-space-4) var(--px-space-12);
-    border: 1px solid var(--px-color-border-subtle);
+    border: 1px solid transparent;
     border-radius: var(--px-radius-full);
     background: var(--px-color-bg-2);
-    color: var(--px-color-text-1);
+    color: var(--px-color-text-2);
+    cursor: pointer;
     font-size: var(--px-font-size-12);
-    box-shadow: none;
+    line-height: 18px;
     transition:
-        border-color var(--px-motion-fast) var(--px-ease-standard),
+        background var(--px-motion-fast) var(--px-ease-standard),
         color var(--px-motion-fast) var(--px-ease-standard);
 }
 
-.pixiv-home__tag.ant-btn:hover {
-    border-color: color-mix(in srgb, var(--px-color-brand) 40%, transparent);
-    color: var(--px-color-brand);
+.pixiv-home__tag:hover {
+    background: color-mix(in srgb, var(--px-color-pixiv-brand) 10%, transparent);
+    color: var(--px-color-text-1);
+}
+
+.pixiv-home__tag:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
+}
+
+.pixiv-home__tag-name {
+    font-weight: var(--px-font-weight-medium);
 }
 
 .pixiv-home__tag-count {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-11);
+    line-height: 16px;
 }
 
 .pixiv-home__tag-skeleton {
@@ -1210,27 +1301,44 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .pixiv-home__error {
     color: var(--px-color-danger-fg);
 }
 
-@media (max-width: 719px) {
+.pixiv-home__retry {
+    padding: 0 var(--px-space-8);
+    border: 0;
+    background: none;
+    color: var(--px-color-brand);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--px-font-size-12);
+    line-height: 18px;
+}
+
+.pixiv-home__retry:focus-visible {
+    outline: 2px solid var(--px-color-brand);
+    outline-offset: 2px;
+}
+
+@media (max-width: 899px) {
     .pixiv-home__entries {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .pixiv-home__masonry {
-        column-count: 1;
+    .pixiv-home__layout {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .pixiv-home__entry.ant-btn,
-    .pixiv-home__cover.ant-btn,
-    .pixiv-home__user.ant-btn,
-    .pixiv-home__tag.ant-btn {
+    .pixiv-home__entry,
+    .pixiv-home__cover,
+    .pixiv-home__user,
+    .pixiv-home__tag {
         transition: none;
     }
 }

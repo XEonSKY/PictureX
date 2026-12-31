@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { clamp } from 'es-toolkit'
-import { PxButton, PxIcon } from '../design-system'
-import type { PxMenuItem } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import type { PxMenuItem } from '../design-system/components/types.ts'
 
 /** Component props. */
 const props = defineProps<{
@@ -240,6 +241,7 @@ onBeforeUnmount(removeListeners)
     color: var(--px-color-text-1);
     font-family: var(--px-font-family);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-align: start;
     white-space: nowrap;
     cursor: pointer;

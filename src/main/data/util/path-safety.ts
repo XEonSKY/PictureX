@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve, sep } from 'node:path'
 
@@ -6,6 +5,44 @@ import { isAbsolute, resolve, sep } from 'node:path'
 export interface PathInsideOptions {
     /** 允许目标等于根目录本身，默认 false（只接受严格子路径） */
     readonly allowEqual?: boolean
+}
+
+/** 路径比较键 LRU：Windows 下大小写/分隔符归一化是热路径重复字符串工作。 */
+const compareKeyCache = new Map<string, { value: string; caseInsensitive: boolean }>()
+const compareKeyCacheLimit = 4096
+
+/**
+ * 生成用于路径包含比较的规范键，带有限 LRU 缓存。
+ *
+ * Windows 下不区分大小写；非 Windows 保留大小写。缓存同时记录分支，
+ * 保证测试显式切换平台策略时不会复用错误键。
+ *
+ * @param value 路径
+ * @param caseInsensitive 是否大小写不敏感；默认按当前平台
+ * @returns 规范比较键
+ */
+export function normalizePathForCompare(
+    value: string,
+    caseInsensitive: boolean = process.platform === 'win32',
+): string {
+    const key = `${caseInsensitive ? '1' : '0'}:${value}`
+    const cached = compareKeyCache.get(key)
+    if (cached !== undefined && cached.caseInsensitive === caseInsensitive) {
+        // LRU：命中后移动到队尾。
+        compareKeyCache.delete(key)
+        compareKeyCache.set(key, cached)
+        return cached.value
+    }
+    const resolved = resolve(value)
+    const normalized = caseInsensitive ? resolved.toLowerCase() : resolved
+    if (compareKeyCache.size >= compareKeyCacheLimit) {
+        const oldest = compareKeyCache.keys().next().value
+        if (oldest !== undefined) {
+            compareKeyCache.delete(oldest)
+        }
+    }
+    compareKeyCache.set(key, { value: normalized, caseInsensitive })
+    return normalized
 }
 
 /**
@@ -24,11 +61,9 @@ export function isPathInside(
     target: string,
     options: PathInsideOptions = {},
 ): boolean {
-    const rootPath = resolve(root)
-    const targetPath = resolve(target)
     const caseInsensitive = process.platform === 'win32'
-    const rootKey = caseInsensitive ? rootPath.toLowerCase() : rootPath
-    const targetKey = caseInsensitive ? targetPath.toLowerCase() : targetPath
+    const rootKey = normalizePathForCompare(root, caseInsensitive)
+    const targetKey = normalizePathForCompare(target, caseInsensitive)
     if (options.allowEqual === true && targetKey === rootKey) {
         return true
     }
@@ -46,7 +81,7 @@ export function isPathInside(
 export function resolveMediaPath(mediaRoot: string, storageKey: string): string {
     const target = resolve(mediaRoot, storageKey)
     if (!isPathInside(mediaRoot, target)) {
-        throw new RangeError('资产存储键越界')
+        throw new RangeError('文件存储键越界')
     }
     return target
 }
@@ -68,7 +103,6 @@ export function resolveAlbumAssetPath(
     mediaRoot: string,
     storageKey: string,
     loose: boolean,
-    seqHex?: string,
 ): string {
     if (loose) {
         if (!isAbsolute(storageKey)) {
@@ -76,37 +110,7 @@ export function resolveAlbumAssetPath(
         }
         return resolve(storageKey)
     }
-    const filePath = resolveMediaPath(mediaRoot, storageKey)
-    if (seqHex === undefined) {
-        return filePath
-    }
-    const flatKey = legacyFlatStorageKey(seqHex, storageKey)
-    if (flatKey === null || existsSync(filePath)) {
-        return filePath
-    }
-    const flatPath = resolveMediaPath(mediaRoot, flatKey)
-    return existsSync(flatPath) ? flatPath : filePath
-}
-
-/**
- * 把历史分片存储键还原为相册根下的扁平键。
- *
- * 仅当 `storage_key` 形如 `media/<两位十六进制>/<文件>` 且分片目录与资产
- * `seq_hex` 末两位一致时返回扁平键；否则返回 null，避免误判用户自己的 media 目录。
- * 用于兼容「内置相册转关联相册」后遗留的分片键与异步扁平化尚未完成的时刻。
- *
- * @param seqHex 资产序号十六进制
- * @param storageKey 当前存储键
- * @returns 扁平存储键；不是历史分片键时为 null
- */
-export function legacyFlatStorageKey(seqHex: string, storageKey: string): string | null {
-    const normalized = storageKey.replace(/\\/g, '/')
-    const match = /^media\/([0-9a-f]{2})\/(.+)$/.exec(normalized)
-    if (match === null) {
-        return null
-    }
-    const shard = seqHex.toLowerCase().padStart(8, '0').slice(-2)
-    return match[1] === shard ? (match[2] ?? null) : null
+    return resolveMediaPath(mediaRoot, storageKey)
 }
 
 /**

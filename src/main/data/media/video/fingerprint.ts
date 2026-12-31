@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
-/** 转码视频参数：libx264、veryfast、crf 20，并统一到 8 位 yuv420p。 */
+/** 默认转码视频参数：libopenh264、4M 目标码率，并统一到 8 位 yuv420p。内置 LGPL 构建不含 libx264。 */
 export const transcodeVideoArgs: readonly string[] = [
     '-c:v',
-    'libx264',
-    '-preset',
-    'veryfast',
-    '-crf',
-    '20',
+    'libopenh264',
+    '-b:v',
+    '4M',
+    '-maxrate',
+    '4M',
+    '-bufsize',
+    '8M',
     '-pix_fmt',
     'yuv420p',
 ]
@@ -20,7 +22,7 @@ export const transcodeAudioArgs: readonly string[] = ['-c:a', 'aac', '-b:a', '12
 export const transcodeContainerArgs: readonly string[] = ['-movflags', '+faststart']
 
 /** 转码缓存目录名，位于引擎数据目录 `cache/` 下。 */
-const transcodeCacheDirName = 'video-transcode'
+const transcodeCacheDirName = join('video', 'transcode')
 
 /**
  * 计算转码参数指纹。

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Progress } from 'antdv-next'
+import Progress from 'antdv-next/dist/progress/index'
 
 /** Progress props. */
 const props = withDefaults(

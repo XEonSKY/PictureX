@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxInputSearch } from '../design-system'
+import PxInputSearch from '../design-system/components/PxInputSearch.vue'
 import { t } from '../util/i18n'
 
 /**

@@ -1,15 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { TagSummary } from '../../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxInput,
-    PxTag,
-} from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
 import { deleteAlbumTag, renameAlbumTag } from '../../util/api/tags'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
@@ -17,11 +14,13 @@ import { describeIpcError } from '../../util/ipc-error'
 /** 组件属性。 */
 const props = defineProps<{
     /** 所属相册 ID；标签编辑只作用于这个相册的图片。 */
-    albumId: string
+    albumId: number
     /** 相册的标签列表。 */
     tags: TagSummary[]
     /** 是否正在加载标签。 */
     loading: boolean
+    /** 是否处于编辑模式；由页头按钮控制，面板内不再重复放按钮。 */
+    editMode?: boolean
 }>()
 
 /** 组件事件。 */
@@ -30,10 +29,15 @@ const emit = defineEmits<{
     filter: [payload: { id: string; name: string }]
     /** 标签被重命名或移除，宿主需要重读标签并清掉失效筛选。 */
     changed: [tagId: string]
+    /** 编辑模式切换（页头按钮双绑） */
+    'update:editMode': [value: boolean]
 }>()
 
-/** 是否处于编辑模式。 */
-const editMode = ref(false)
+/** 是否处于编辑模式：由宿主页头的按钮双向绑定。 */
+const editMode = computed<boolean>({
+    get: () => props.editMode === true,
+    set: (value: boolean) => emit('update:editMode', value),
+})
 /** 正在重命名的标签。 */
 const renameTarget = ref<TagSummary | null>(null)
 /** 重命名输入值。 */
@@ -150,15 +154,6 @@ async function submitDelete(): Promise<void> {
 
 <template>
     <div v-px-scrollbar class="album-tags">
-        <header class="album-tags__head">
-            <p class="album-tags__hint">
-                {{ editMode ? t('tags.albumEditHint') : t('tags.filterHint') }}
-            </p>
-            <PxButton v-if="!loading && tags.length > 0" size="small" @click="editMode = !editMode">
-                {{ editMode ? t('tags.albumDone') : t('tags.albumEdit') }}
-            </PxButton>
-        </header>
-
         <p v-if="status" class="album-tags__status" role="status">{{ status }}</p>
         <p v-if="error" class="album-tags__error" role="alert">{{ error }}</p>
 
@@ -241,30 +236,25 @@ async function submitDelete(): Promise<void> {
     overflow-y: auto;
 }
 
-.album-tags__head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--px-space-8);
-}
-
 .album-tags__hint {
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .album-tags__status {
     margin: 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .album-tags__error {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .album-tags__cloud {
@@ -321,6 +311,7 @@ async function submitDelete(): Promise<void> {
 .album-tags__count {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 

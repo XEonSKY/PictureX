@@ -1,35 +1,94 @@
 import { extname, join } from 'node:path'
 import { protocol } from 'electron'
 import { verifyCacheUrl } from '../../renderer/contracts/signing'
-import {
-    parseProfileCacheKey,
-    profileImageMime,
-    profilePackDirFor,
-    readProfileImage,
-} from '../domain/pixiv/profile-pack'
+import { parseProfileCacheKey, readProfileImageConditional } from '../domain/pixiv/profile-pack'
 import { pixivCacheDir } from '../domain/pixiv/paths'
-import { resolveInsideRoot } from '../util/path-guard'
+import { readVideoPackEntry } from '../data/media/video/cache'
+import { resolveInsideRoot } from '../data/util'
 import { protocolErrorResponse, streamFileResponse } from './http'
 import { mimeTypes } from './mime'
 
 /**
  * 构造资料图片 pack 的响应头。
  *
- * 图片内容不可变，签名过期前可长期缓存；与单文件缓存共用同一套私有缓存策略。
+ * 图片内容不可变，签名过期前可长期缓存；带 ETag 的条件请求命中时直接 304 零读盘。
  *
+ * @param mime 图片 MIME
+ * @param etag 内容版本 ETag（含引号）；未知时省略
  * @returns 响应头
  */
-function profileHeaders(): Record<string, string> {
+function profileHeaders(mime = 'image/webp', etag?: string): Record<string, string> {
     return {
-        'content-type': 'image/webp',
+        'content-type': mime,
         'cache-control': 'private, max-age=86400',
+        ...(etag === undefined ? {} : { etag }),
     }
 }
 
-/** 缓存图片的两种落点：单文件直接给路径，资料 pack 里的条目给字节。 */
+/** 缓存图片的两种落点：单文件直接给路径，资料 pack/视频 pack 里的条目给字节。 */
 export type CachedImageSource =
-    | { readonly path: string; readonly bytes?: undefined }
-    | { readonly path?: undefined; readonly bytes: Buffer }
+    | { readonly path: string; readonly bytes?: undefined; readonly etag?: undefined }
+    | { readonly path?: undefined; readonly bytes: Buffer; readonly etag?: string }
+
+/** pxcache 协议直读结果：ETag 命中时返回 304，不读取 pack 字节。 */
+export type CachedImageResponse =
+    | { readonly status: 'not-modified'; readonly etag: string; readonly mime: string }
+    | {
+          readonly status: 'ok'
+          readonly source: CachedImageSource
+          readonly mime?: string
+          readonly etag?: string
+      }
+
+/**
+ * 按已验签的缓存键解析图片；协议处理器与剪贴板能力共用同一份路径白名单。
+ *
+ * @param engineDataDir 引擎数据目录
+ * @param key 已通过签名校验的缓存键
+ * @param ifNoneMatch 请求的 If-None-Match
+ * @returns 条件直读结果；签名键非法、越界或文件不存在时返回 null
+ */
+export async function resolveCachedImageByKey(
+    engineDataDir: string,
+    key: string,
+    ifNoneMatch: string | null = null,
+): Promise<CachedImageResponse | null> {
+    const videoMatch = /^video\/(frame|sprite)\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(key)
+    if (videoMatch) {
+        const kind = videoMatch[1] === 'frame' ? 'frame' : 'sprite'
+        const bytes = await readVideoPackEntry(
+            engineDataDir,
+            kind,
+            videoMatch[2] ?? '',
+            `${videoMatch[3] ?? ''}:${videoMatch[4] ?? ''}`,
+        )
+        return bytes ? { status: 'ok', source: { bytes } } : null
+    }
+    const profileTarget = parseProfileCacheKey(key)
+    if (profileTarget) {
+        // 资料图片：内存索引定位 pack 偏移，fd 池定长 pread，不经内核信封与 base64。
+        const hit = await readProfileImageConditional(
+            engineDataDir,
+            profileTarget.kind,
+            profileTarget.cacheKey,
+            ifNoneMatch,
+        )
+        if (!hit) {
+            return null
+        }
+        const etag = `"${hit.revision}"`
+        if (hit.status === 'not-modified') {
+            return { status: 'not-modified', etag, mime: hit.mime }
+        }
+        return { status: 'ok', source: { bytes: hit.bytes, etag }, mime: hit.mime, etag }
+    }
+    const partitioned = key.includes('/')
+    const cacheRoot = partitioned
+        ? pixivCacheDir(engineDataDir)
+        : join(engineDataDir, 'cache', 'remote')
+    const realPath = await resolveInsideRoot(cacheRoot, join(cacheRoot, key))
+    return realPath ? { status: 'ok', source: { path: realPath } } : null
+}
 
 /**
  * 解析 pxcache:// 地址对应的图片。
@@ -52,18 +111,8 @@ export async function resolveCachedImage(
     if (!key) {
         return null
     }
-    const profileTarget = parseProfileCacheKey(key)
-    if (profileTarget) {
-        const packDir = profilePackDirFor(engineDataDir, profileTarget.kind)
-        const bytes = await readProfileImage(packDir, profileTarget.kind, profileTarget.cacheKey)
-        return bytes ? { bytes } : null
-    }
-    const partitioned = key.includes('/')
-    const cacheRoot = partitioned
-        ? pixivCacheDir(engineDataDir)
-        : join(engineDataDir, 'cache', 'remote')
-    const realPath = await resolveInsideRoot(cacheRoot, join(cacheRoot, key))
-    return realPath ? { path: realPath } : null
+    const resolved = await resolveCachedImageByKey(engineDataDir, key)
+    return resolved?.status === 'ok' ? resolved.source : null
 }
 
 /**
@@ -81,27 +130,36 @@ export function registerCacheProtocol(
     resolveEngineDataDir: () => string,
 ): void {
     protocol.handle('pxcache', async (request) => {
-        if (!verifyCacheUrl(mediaSecret, request.url)) {
+        const key = verifyCacheUrl(mediaSecret, request.url)
+        if (!key) {
             return new Response('Forbidden', { status: 403 })
         }
         try {
-            const source = await resolveCachedImage(
+            // 验签一次后直接按已验签键解析，避免协议入口与解析层重复校验 HMAC。
+            const resolved = await resolveCachedImageByKey(
                 resolveEngineDataDir(),
-                mediaSecret,
-                request.url,
+                key,
+                request.headers.get('if-none-match'),
             )
-            if (!source) {
-                return new Response('Not Found', { status: 404 })
+            if (!resolved) {
+                return new Response('Not Found', {
+                    status: 404,
+                    headers: { 'cache-control': 'no-store' },
+                })
             }
-            // 资料图片在 pack 里定长偏移读取，不经过文件系统路径；损坏 CRC 直接 404，
+            if (resolved.status === 'not-modified') {
+                return new Response(null, {
+                    status: 304,
+                    headers: profileHeaders(resolved.mime, resolved.etag),
+                })
+            }
+            const source = resolved.source
+            // 资料/视频图片在 pack 里定长偏移读取，不经过文件系统路径；损坏 CRC 直接 404，
             // 渲染层据此回退远程地址，不能把半截字节当成图片。
             if (source.bytes) {
                 return new Response(new Uint8Array(source.bytes), {
                     status: 200,
-                    headers: {
-                        ...profileHeaders(),
-                        'content-type': profileImageMime(source.bytes),
-                    },
+                    headers: profileHeaders(resolved.mime, resolved.etag),
                 })
             }
             // 远端缓存单文件可达 32MB，流式响应并保留 Range 支持，避免主进程整块读入。

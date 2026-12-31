@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AlbumSummary } from '../../contracts'
-import { PxDialog, PxSelect } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
 import { listAlbums } from '../../util/api/albums'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
@@ -37,7 +38,7 @@ const emit = defineEmits<{
     /** 另存到文件夹（由调用方打开系统保存对话框）。 */
     'save-path': []
     /** 另存到指定相册；同时回传相册名，便于提示文案使用。 */
-    'save-album': [albumId: string, name: string]
+    'save-album': [albumId: number, name: string]
 }>()
 
 /** 三种去向。 */
@@ -50,7 +51,7 @@ const target = ref<SaveTarget>('path')
 const albums = ref<AlbumSummary[]>([])
 
 /** 选中的目标相册。 */
-const albumId = ref<string>('')
+const albumId = ref('')
 
 /** 相册列表加载中。 */
 const loading = ref<boolean>(false)
@@ -60,7 +61,7 @@ const loadError = ref<string | null>(null)
 
 /** 目标相册下拉选项。 */
 const albumOptions = computed<{ label: string; value: string }[]>(() =>
-    albums.value.map((album) => ({ label: album.name, value: album.id })),
+    albums.value.map((album) => ({ label: album.name, value: String(album.id) })),
 )
 
 /** 确认按钮是否可点。 */
@@ -86,7 +87,7 @@ watch(
         try {
             const page = await listAlbums()
             albums.value = page.items
-            albumId.value = page.items[0]?.id ?? ''
+            albumId.value = page.items[0] === undefined ? '' : String(page.items[0].id)
         } catch (caught) {
             loadError.value = describeIpcError(caught, t('common.error'))
             albums.value = []
@@ -114,8 +115,8 @@ function confirm(): void {
         emit('save-path')
         return
     }
-    const album = albums.value.find((item) => item.id === albumId.value)
-    emit('save-album', albumId.value, album?.name ?? '')
+    const album = albums.value.find((item) => String(item.id) === albumId.value)
+    emit('save-album', Number(albumId.value), album?.name ?? '')
 }
 </script>
 
@@ -202,6 +203,7 @@ function confirm(): void {
     overflow: hidden;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -254,6 +256,7 @@ function confirm(): void {
 
 .save-as__option-title {
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -272,6 +275,7 @@ function confirm(): void {
 .save-as__hint {
     margin: 0;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .save-as__hint {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxButton, PxEmpty, PxIcon, PxTag } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
 import type { PixivUserPage } from '../../contracts'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivCollectionPage from './PixivCollectionPage.vue'
@@ -36,8 +38,6 @@ const props = defineProps<{
     revision: number
     /** 资料补全信号，递增即强制重抓一次 */
     profileRevision: number
-    /** 同步进行中：不因为同步进度重载列表 */
-    syncing: boolean
 }>()
 
 /** 组件事件。 */
@@ -215,7 +215,6 @@ async function toggleFollow(): Promise<void> {
         kind="author"
         :source="props.source"
         :revision="props.revision"
-        :syncing="props.syncing"
         :has-detail="detail !== null"
         :error="error"
         :online-available="onlineAvailable"
@@ -228,111 +227,124 @@ async function toggleFollow(): Promise<void> {
         @error="emit('error', $event)"
         @recovered="emit('recovered')"
     >
-        <template #meta>
-            <span v-if="detail?.account" class="author__account">@{{ detail.account }}</span>
-        </template>
+        <!-- 关注按钮做成右上角图标按钮，在线开关由集合页外壳渲染在其左侧。 -->
         <template #actions>
-            <!-- 没有上游 ID 时补全资料与关注都没有意义，直接说明原因。 -->
-            <PxButton
-                v-if="!complete && onlineAvailable"
-                size="small"
-                :loading="profileBusy"
-                :disabled="profileBusy"
-                @click="completeProfile"
-            >
-                {{ t('pixiv.author.complete') }}
-            </PxButton>
-            <!-- 只有在线象限才提示「没有上游 ID」：本地象限本来就不需要 ID。 -->
-            <span v-if="!onlineAvailable && onlineSource" class="author__offline-note">
-                {{ t('pixiv.author.localOnlyHint') }}
-            </span>
-            <PxButton
-                v-else-if="detail"
-                :type="following ? 'default' : 'primary'"
-                size="small"
-                :loading="followBusy"
+            <button
+                v-if="detail && onlineAvailable"
+                type="button"
+                class="author__follow"
+                :class="{ 'author__follow--on': following }"
+                :aria-label="following ? t('pixiv.author.unfollow') : t('pixiv.author.follow')"
+                :title="following ? t('pixiv.author.unfollow') : t('pixiv.author.follow')"
                 :disabled="followBusy"
                 @click="toggleFollow"
             >
-                {{ following ? t('pixiv.author.unfollow') : t('pixiv.author.follow') }}
-            </PxButton>
+                <PxIcon :name="following ? 'heart-filled' : 'heart'" :size="16" />
+            </button>
         </template>
         <template #profile>
             <div class="author__profile">
-                <span class="author__avatar">
-                    <!-- 有头像才取图；本地作者没有上游头像时直接显示昵称首字。 -->
-                    <PixivRemoteThumb
-                        v-if="detail?.avatarUrl || detail?.avatarLocalUrl"
-                        :local-url="detail?.avatarLocalUrl"
-                        :remote-url="detail?.avatarUrl"
-                        usage="avatar"
-                        :retry-label="t('pixiv.thumb.retry')"
-                        eager
-                    >
-                        <template #fallback>
-                            <span v-if="avatarInitial" class="author__avatar-initial">
-                                {{ avatarInitial }}
-                            </span>
-                            <PxIcon v-else name="picture" :size="20" />
-                        </template>
-                    </PixivRemoteThumb>
-                    <span v-else-if="avatarInitial" class="author__avatar-initial">
-                        {{ avatarInitial }}
+                <div class="author__identity">
+                    <span class="author__avatar">
+                        <!-- 有头像才取图；本地作者没有上游头像时直接显示昵称首字。 -->
+                        <PixivRemoteThumb
+                            v-if="detail?.avatarUrl || detail?.avatarLocalUrl"
+                            :local-url="detail?.avatarLocalUrl"
+                            :remote-url="detail?.avatarUrl"
+                            usage="avatar"
+                            :retry-label="t('pixiv.thumb.retry')"
+                            eager
+                        >
+                            <template #fallback>
+                                <span v-if="avatarInitial" class="author__avatar-initial">
+                                    {{ avatarInitial }}
+                                </span>
+                                <PxIcon v-else name="picture" :size="20" />
+                            </template>
+                        </PixivRemoteThumb>
+                        <span v-else-if="avatarInitial" class="author__avatar-initial">
+                            {{ avatarInitial }}
+                        </span>
+                        <PxIcon v-else name="picture" :size="20" />
                     </span>
-                    <PxIcon v-else name="picture" :size="20" />
-                </span>
-                <div class="author__info">
-                    <p v-if="detail?.comment" class="author__comment">{{ detail.comment }}</p>
-                    <p v-else class="author__comment author__comment--empty">
-                        {{ t('pixiv.author.noComment') }}
-                    </p>
-                    <div class="author__stats">
-                        <PxTag>{{ t('pixiv.author.works', { count: detail?.works ?? 0 }) }}</PxTag>
-                        <PxTag>{{
-                            t('pixiv.author.pages', { count: detail?.localPages ?? 0 })
-                        }}</PxTag>
-                        <PxTag>{{
-                            t('pixiv.author.assets', { count: detail?.assetCount ?? 0 })
-                        }}</PxTag>
-                        <PxTag v-if="(detail?.totalWorks ?? 0) > 0">
-                            {{ t('pixiv.author.totalWorks', { count: detail?.totalWorks ?? 0 }) }}
-                        </PxTag>
+                    <div class="author__meta">
+                        <div class="author__name-row">
+                            <span class="author__name">{{ displayName }}</span>
+                            <span v-if="detail?.account" class="author__account">
+                                @{{ detail.account }}
+                            </span>
+                        </div>
+                        <div
+                            v-if="
+                                (!complete && onlineAvailable) || (!onlineAvailable && onlineSource)
+                            "
+                            class="author__actions"
+                        >
+                            <!-- 没有上游 ID 时补全资料没有意义，直接说明原因。 -->
+                            <PxButton
+                                v-if="!complete && onlineAvailable"
+                                size="small"
+                                :loading="profileBusy"
+                                :disabled="profileBusy"
+                                @click="completeProfile"
+                            >
+                                {{ t('pixiv.author.complete') }}
+                            </PxButton>
+                            <!-- 只有在线象限才提示「没有上游 ID」：本地象限本来就不需要 ID。 -->
+                            <span
+                                v-if="!onlineAvailable && onlineSource"
+                                class="author__offline-note"
+                            >
+                                {{ t('pixiv.author.localOnlyHint') }}
+                            </span>
+                        </div>
                     </div>
                 </div>
-            </div>
-            <!-- 相关画师：与当前作者相似的上游画师，点击直接进入其作者页。 -->
-            <div v-if="relatedUsers.length > 0" class="author__related">
-                <p class="author__related-title">{{ t('pixiv.author.relatedAuthors') }}</p>
-                <div class="author__related-row">
-                    <button
-                        v-for="user in relatedUsers"
-                        :key="user.userId"
-                        type="button"
-                        class="author__related-item"
-                        :title="user.userName"
-                        @click="
-                            emit('related-author', {
-                                userId: user.userId,
-                                userName: user.userName,
-                                online: true,
-                            })
-                        "
-                    >
-                        <span class="author__related-avatar">
-                            <PixivAvatar
-                                :url="user.avatarUrl"
-                                :name="user.userName"
-                                fallback-class="author__related-initial"
-                            />
-                        </span>
-                        <span class="author__related-name">{{ user.userName }}</span>
-                    </button>
+                <p v-if="detail?.comment" class="author__comment" :title="detail.comment">
+                    {{ detail.comment }}
+                </p>
+                <p v-else class="author__comment author__comment--empty">
+                    {{ t('pixiv.author.noComment') }}
+                </p>
+                <div class="author__stats">
+                    <PxTag>{{ t('pixiv.author.works', { count: detail?.works ?? 0 }) }}</PxTag>
+                    <PxTag>{{ t('pixiv.author.pages', { count: detail?.localPages ?? 0 }) }}</PxTag>
+                    <PxTag>{{
+                        t('pixiv.author.assets', { count: detail?.assetCount ?? 0 })
+                    }}</PxTag>
+                    <PxTag v-if="(detail?.totalWorks ?? 0) > 0">
+                        {{ t('pixiv.author.totalWorks', { count: detail?.totalWorks ?? 0 }) }}
+                    </PxTag>
                 </div>
-            </div>
-        </template>
-        <template #offline>
-            <div class="author__offline">
-                <PxEmpty icon="picture" :description="t('pixiv.author.onlineUnavailable')" />
+                <!-- 相关画师：与当前作者相似的上游画师，点击直接进入其作者页。 -->
+                <div v-if="relatedUsers.length > 0" class="author__related">
+                    <p class="author__related-title">{{ t('pixiv.author.relatedAuthors') }}</p>
+                    <div v-px-scrollbar class="author__related-row">
+                        <button
+                            v-for="user in relatedUsers"
+                            :key="user.userId"
+                            type="button"
+                            class="author__related-item"
+                            :title="user.userName"
+                            @click="
+                                emit('related-author', {
+                                    userId: user.userId,
+                                    userName: user.userName,
+                                    online: true,
+                                })
+                            "
+                        >
+                            <span class="author__related-avatar">
+                                <PixivAvatar
+                                    :url="user.avatarUrl"
+                                    :name="user.userName"
+                                    fallback-class="author__related-initial"
+                                />
+                            </span>
+                            <span class="author__related-name">{{ user.userName }}</span>
+                        </button>
+                    </div>
+                </div>
             </div>
         </template>
     </PixivCollectionPage>
@@ -349,20 +361,119 @@ async function toggleFollow(): Promise<void> {
     overflow: hidden;
 }
 
-/* 封面之上压一层主题色渐变，保证文字对比度。 */
-
-.author__bar,
 .author__profile {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-space-8);
+}
+
+/* 身份行：方形大圆角头像 + 昵称/账号。 */
+.author__identity {
+    display: flex;
+    min-width: 0;
+    align-items: flex-start;
+    gap: var(--px-space-12);
+}
+
+.author__avatar {
     position: relative;
-    z-index: 1;
+    display: flex;
+    width: 84px;
+    height: 84px;
+    flex: 0 0 84px;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border: 3px solid var(--px-color-bg-1);
+    border-radius: 22px;
+    background: var(--px-color-bg-3);
+}
+
+/* 头像缺失时用昵称首字占位，不留空白方块。 */
+.author__avatar-initial {
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-22);
+    font-weight: var(--px-font-weight-bold);
+    line-height: 1;
+}
+
+.author__meta {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--px-space-4);
+    padding-block-start: var(--px-space-2);
+}
+
+.author__name-row {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--px-space-8);
+}
+
+.author__name {
+    overflow: hidden;
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-18);
+    line-height: 26px;
+    font-weight: var(--px-font-weight-bold);
+    letter-spacing: var(--px-tracking-tight);
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .author__account {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
-/* 仅本地作者的说明：占住关注按钮的位置，语气是提示而不是错误。 */
+.author__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-8);
+}
+
+/* 关注图标按钮：与封面上的返回按钮同一套玻璃质感，固定在横幅右上角。 */
+.author__follow {
+    display: inline-flex;
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, var(--px-color-media-ink-1) 22%, transparent);
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--px-color-media-stage) 35%, transparent);
+    color: var(--px-color-media-ink-1);
+    cursor: pointer;
+    backdrop-filter: blur(var(--px-media-blur-base)) saturate(180%);
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--px-color-media-ink-1) 35%, transparent),
+        var(--px-color-media-shadow-1);
+    transition: background var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.author__follow:hover {
+    background: color-mix(in srgb, var(--px-color-media-stage) 55%, transparent);
+}
+
+.author__follow--on {
+    color: color-mix(in srgb, var(--px-color-brand) 70%, var(--px-color-media-ink-1));
+}
+
+.author__follow:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+/* 仅本地作者的说明：占住操作区，语气是提示而不是错误。 */
 .author__offline-note {
     max-width: 320px;
     margin: 0;
@@ -371,19 +482,28 @@ async function toggleFollow(): Promise<void> {
     line-height: var(--px-line-height-normal);
 }
 
-.author__offline {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-    align-items: center;
-    justify-content: center;
-    padding: var(--px-space-40) var(--px-space-16);
+.author__comment {
+    display: -webkit-box;
+    max-height: calc(20px * 4);
+    margin: 0;
+    overflow: hidden;
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-12);
+    line-height: 20px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
 }
 
-.author__profile {
+.author__comment--empty {
+    color: var(--px-color-text-4);
+}
+
+.author__stats {
     display: flex;
-    align-items: flex-start;
-    gap: var(--px-space-12);
+    flex-wrap: wrap;
+    gap: var(--px-space-8);
 }
 
 .author__related {
@@ -397,6 +517,7 @@ async function toggleFollow(): Promise<void> {
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .author__related-row {
@@ -437,6 +558,7 @@ async function toggleFollow(): Promise<void> {
     justify-content: center;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-16);
+    line-height: 24px;
 }
 
 .author__related-name {
@@ -444,54 +566,8 @@ async function toggleFollow(): Promise<void> {
     overflow: hidden;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-11);
+    line-height: 16px;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.author__avatar {
-    position: relative;
-    display: flex;
-    width: 64px;
-    height: 64px;
-    flex: 0 0 64px;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    border-radius: var(--px-radius-16);
-    background: var(--px-color-bg-3);
-}
-
-/* 头像缺失时用昵称首字占位，不留空白方块。 */
-.author__avatar-initial {
-    color: var(--px-color-text-2);
-    font-size: var(--px-font-size-22);
-    font-weight: var(--px-font-weight-bold);
-    line-height: 1;
-}
-
-.author__info {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: var(--px-space-8);
-}
-
-.author__comment {
-    margin: 0;
-    color: var(--px-color-text-2);
-    font-size: var(--px-font-size-12);
-    line-height: var(--px-line-height-normal);
-    white-space: pre-wrap;
-}
-
-.author__comment--empty {
-    color: var(--px-color-text-4);
-}
-
-.author__stats {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--px-space-8);
 }
 </style>

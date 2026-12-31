@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { GlobalTag, TagSummary } from '../contracts'
-import { PxButton, PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxTag from '../design-system/components/PxTag.vue'
 import { deleteTag, getAssetTags, listGlobalTags, setAssetTags } from '../util/engine'
 import { invalidateGlobalTags } from '../util/global-tags'
 import { APP_EVENTS, dispatchAppEvent } from '../util/app-events'
@@ -13,7 +18,7 @@ const FILTER_TAG_EVENT = APP_EVENTS.filterTag
 /** 组件属性。 */
 const props = defineProps<{
     /** 相册 ID。 */
-    albumId: string
+    albumId: number
     /** 资产序号。 */
     seq: number
 }>()
@@ -368,6 +373,7 @@ watch(
     margin: 0;
     color: var(--px-color-text-on-accent);
     font-size: var(--px-font-size-16);
+    line-height: 24px;
     font-weight: 600;
 }
 
@@ -400,6 +406,7 @@ watch(
     margin: 0;
     color: var(--px-color-media-ink-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: 600;
     letter-spacing: 0.04em;
 }
@@ -418,6 +425,7 @@ watch(
     background: var(--px-color-media-fill-raised);
     color: var(--px-color-text-on-accent);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tag-panel__chips :deep(.ant-tag-close-icon) {
@@ -432,6 +440,7 @@ watch(
     margin: 0;
     color: var(--px-color-media-ink-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tag-panel__input {
@@ -497,6 +506,7 @@ watch(
     min-width: 0;
     overflow: hidden;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -505,6 +515,7 @@ watch(
     flex: 0 0 auto;
     color: var(--px-color-media-ink-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -524,6 +535,7 @@ watch(
     flex: 0 0 auto;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tag-panel__dialog-hint {

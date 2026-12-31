@@ -2,16 +2,14 @@
 import { APP_EVENTS } from '../util/app-events'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { TaskStatus, TaskSummary, TaskTerminalStatus } from '../contracts'
-import {
-    PxButton,
-    PxCheckbox,
-    PxDialog,
-    PxIcon,
-    PxPageHeader,
-    PxSelect,
-    PxStatePanel,
-    PxSwitch,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxCheckbox from '../design-system/components/PxCheckbox.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxPageHeader from '../design-system/components/PxPageHeader.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
+import PxSwitch from '../design-system/components/PxSwitch.vue'
 import {
     cancelTask,
     clearTasks,
@@ -250,7 +248,7 @@ async function load(): Promise<void> {
     try {
         const page = await listTasks(
             statusFilter.value || undefined,
-            albumFilter.value || undefined,
+            albumFilter.value ? Number(albumFilter.value) : undefined,
             200,
         )
         // 过期响应直接丢弃，不覆盖列表，也不清除当前错误。
@@ -526,7 +524,7 @@ onMounted(() => {
         .then((page) => {
             albumOptions.value = [
                 { label: t('tasks.allAlbums'), value: '' },
-                ...page.items.map((album) => ({ label: album.name, value: album.id })),
+                ...page.items.map((album) => ({ label: album.name, value: String(album.id) })),
             ]
         })
         .catch(() => {
@@ -750,6 +748,7 @@ onBeforeUnmount(() => {
 .tasks__toggle-text {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     white-space: nowrap;
 }
 
@@ -766,6 +765,7 @@ onBeforeUnmount(() => {
 .tasks__summary-label {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tasks__batch {
@@ -779,6 +779,7 @@ onBeforeUnmount(() => {
     background: var(--px-color-bg-1);
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tasks__batch-select {
@@ -806,6 +807,7 @@ onBeforeUnmount(() => {
     background: var(--px-color-bg-2);
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 空态：说明 + 主行动按钮，避免只剩一句「暂无任务」。 */
@@ -828,6 +830,7 @@ onBeforeUnmount(() => {
 .tasks__empty-title {
     margin: 0;
     font-size: var(--px-font-size-16);
+    line-height: 24px;
     font-weight: var(--px-font-weight-medium);
 }
 

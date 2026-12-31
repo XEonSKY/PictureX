@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Settings, UpdatePhase, UpdateStatus } from '../../contracts'
-import { PxButton, PxIcon, PxSwitch } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
 import { requestView } from '../../util/navigation'
@@ -125,13 +127,23 @@ const actionDisabled = computed<boolean>(
     () => status.value?.phase === 'unsupported' && !checking.value,
 )
 
-/** 主按钮文案：更新中 / 重启 / 检查更新。 */
+/** 下载进度的两位百分比读数；未知时按 0 展示。 */
+const updatePercentText = computed<string>(() => {
+    const raw = status.value?.percent
+    const value =
+        raw === null || raw === undefined || !Number.isFinite(raw)
+            ? 0
+            : Math.min(100, Math.max(0, Math.round(raw)))
+    return String(value).padStart(2, '0')
+})
+
+/** 主按钮文案：更新中 (00%) / 重启 / 检查更新。 */
 const actionLabel = computed<string>(() => {
     if (installing.value) {
         return t('about.action.restarting')
     }
     if (status.value?.phase === 'downloading' || status.value?.phase === 'verifying') {
-        return t('about.action.updating')
+        return t('about.action.updatingProgress', { percent: updatePercentText.value })
     }
     if (checking.value || status.value?.phase === 'checking') {
         return t('about.action.checking')

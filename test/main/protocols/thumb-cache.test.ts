@@ -3,10 +3,10 @@ import { decodeThumbPayload, thumbCacheKey } from '../../../src/main/protocols/t
 
 describe('thumbCacheKey', () => {
     it('包含 pack 版本，使 GC 重写后旧键失效', () => {
-        const before = thumbCacheKey('a'.repeat(12), 3, 256, '1024:1')
-        const after = thumbCacheKey('a'.repeat(12), 3, 256, '1024:2')
+        const before = thumbCacheKey('a'.repeat(12), 3, 540, '1200:1')
+        const after = thumbCacheKey('a'.repeat(12), 3, 540, '1200:2')
         expect(before).not.toBe(after)
-        expect(before).toBe('aaaaaaaaaaaa:3:256:1024:1')
+        expect(before).toBe('aaaaaaaaaaaa:3:540:1200:1')
     })
 
     it('还原引擎返回的原始字节', () => {
@@ -19,8 +19,8 @@ describe('thumbCacheKey', () => {
     })
 
     it('相同版本得到相同缓存键', () => {
-        expect(thumbCacheKey('a'.repeat(12), 3, 256, '8-12')).toBe(
-            thumbCacheKey('a'.repeat(12), 3, 256, '8-12'),
+        expect(thumbCacheKey('a'.repeat(12), 3, 540, '8-12')).toBe(
+            thumbCacheKey('a'.repeat(12), 3, 540, '8-12'),
         )
     })
 })

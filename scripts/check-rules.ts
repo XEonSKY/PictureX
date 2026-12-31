@@ -273,7 +273,10 @@ function checkSourceBoundaries(): void {
         const rel = relativePosix(file)
         const source = readFileSync(file, 'utf8')
         const isBusinessCode = rel.startsWith('src/') || rel.startsWith('test/')
-        if (isBusinessCode && agentTrace.test(source)) {
+        // 开发/测试数据目录已并入 .agents/data，仅允许这一处固定路径引用；
+        // 其余 Agent 痕迹（提示词、脚本、技能等）仍不得进入业务/测试代码。
+        const businessSource = source.replace(/\.agents\/data\b/g, '')
+        if (isBusinessCode && agentTrace.test(businessSource)) {
             problems.push(`${rel}：业务/测试代码不得出现 Agent 痕迹或 .agents 路径`)
         }
         if (aliasImport.test(source)) {
@@ -409,7 +412,7 @@ function checkReleaseAndGitHygiene(): void {
     }
 
     const gitignore = readText('.gitignore')
-    for (const entry of ['.agents/', 'AGENTS.md', '.dev/', 'dist/']) {
+    for (const entry of ['.agents/', 'AGENTS.md', 'dist/']) {
         if (!gitignore.split(/\r?\n/).includes(entry)) {
             problems.push(`.gitignore 缺少本地/构建目录忽略项：${entry}`)
         }
@@ -521,7 +524,6 @@ function checkAgentDocs(): void {
         'node_modules',
         '.git',
         'dist',
-        '.dev',
         '.agents',
         '.vitepress',
         '.screenshots',
@@ -550,11 +552,292 @@ function checkAgentDocs(): void {
     scanScattered(repoRoot)
 }
 
+/**
+ * 性能分层防回归约束：
+ *
+ * 这些规则对应已经出现过的真实退化——缩略图假预热导致整屏重载、列表/搜索路由整册读入内存
+ * 并逐文件查标签、只读查询未走 worker_threads、worker 入口混入 Electron API 等。
+ * 允许通过重构替代实现，但必须同步更新这里的断言与对应回归测试，避免悄悄退回旧路径。
+ */
+function checkPerformanceInvariants(): void {
+    // 1. 只读查询层必须保持纯 Node：worker 线程不能引入 Electron API。
+    for (const file of collectFiles(join(repoRoot, 'src', 'main', 'query'), new Set(['.ts']))) {
+        const rel = relativePosix(file)
+        if (/from ['"]electron['"]/.test(readText(rel))) {
+            problems.push(`${rel}：查询 worker 层不得导入 electron（必须在 worker_threads 中运行）`)
+        }
+    }
+
+    // 2. 粗粒度只读查询必须经由 QueryPool 下放，且列表/搜索实现不得回退到整册内存扫描。
+    const routedQueries: readonly [string, string][] = [
+        ['src/main/domain/assets.route.ts', "queryPool.run('listLibraryAssets'"],
+        ['src/main/domain/albums.route.ts', "queryPool.run('listAlbums'"],
+        ['src/main/domain/groups.route.ts', "queryPool.run('duplicateGroups'"],
+        ['src/main/domain/tags.route.ts', "queryPool.run('queryTags'"],
+    ]
+    for (const [file, expected] of routedQueries) {
+        if (!readText(file).includes(expected)) {
+            problems.push(`${file}：粗粒度只读查询必须经 queryPool 执行（缺少 ${expected}）`)
+        }
+    }
+    const memoryScanFiles = ['src/main/domain/assets.route.ts', 'src/main/domain/library-query.ts']
+    for (const file of memoryScanFiles) {
+        const content = readText(file)
+        if (content.includes('.listFiles(') || content.includes('.listFileTagIds(')) {
+            problems.push(`${file}：列表/搜索/图库查询不得整册读入内存或逐文件查标签`)
+        }
+    }
+
+    // 3. 缩略图后台预热已彻底移除：图片协议按需生成，前端不得再保留假预热或升级换 URL 的旧路径。
+    for (const file of collectFiles(join(repoRoot, 'src', 'renderer'), new Set(['.ts', '.vue']))) {
+        const rel = relativePosix(file)
+        if (readText(rel).includes('warmThumbnails') || readText(rel).includes('onWarmed')) {
+            problems.push(`${rel}：缩略图预热机制已移除，不得恢复 warmThumbnails/onWarmed 旧路径`)
+        }
+    }
+    const thumbLod = readText('src/renderer/util/asset-grid/use-thumb-lod.ts')
+    if (!thumbLod.includes('pickThumbUrl') || thumbLod.includes('upgrades')) {
+        problems.push('use-thumb-lod.ts：不得恢复按预热结果换 URL 的升级逻辑')
+    }
+    if (readText('src/main/protocols/media.ts').includes('max-age=86400, immutable')) {
+        problems.push('src/main/protocols/media.ts：缩略图内容会变化，不得使用长期 immutable 缓存')
+    }
+    const localMatch = readText('src/main/domain/pixiv/local-match.ts')
+    if (
+        !localMatch.includes('getAlbumMatchSignalRevision') ||
+        !localMatch.includes('scannedMatchSignal')
+    ) {
+        problems.push(
+            'src/main/domain/pixiv/local-match.ts：必须保留代次信号的 O(1) 快速返回（否则聚合循环会退化为百万次查库）',
+        )
+    }
+    if (!localMatch.includes('openAlbumReadView')) {
+        problems.push('local-match.ts：相册扫描必须走只读视图，不得为离线相册建目录或加写锁')
+    }
+    const pixivRoute = readText('src/main/domain/pixiv/route/pixiv.route.ts')
+    for (const expected of [
+        "queryPool.run('listPixivWorks'",
+        "queryPool.run('listPixivTags'",
+        "queryPool.run('listPixivAuthors'",
+        "queryPool.run('readPixivOverview'",
+    ]) {
+        if (!pixivRoute.includes(expected)) {
+            problems.push(
+                `src/main/domain/pixiv/route/pixiv.route.ts：Pixiv 粗查询必须经 queryPool 执行（缺少 ${expected}）`,
+            )
+        }
+    }
+    const pixivWorks = readText('src/main/domain/pixiv/works.ts')
+    if (
+        !pixivWorks.includes('SELECT pixiv_tag_id FROM main.pixiv_tags WHERE tag = ?') ||
+        pixivWorks.includes('tag_row.tag = ?')
+    ) {
+        problems.push(
+            'pixiv/works.ts：标签筛选必须先把标签名解析为整数 ID 再走 pixiv_tag_id 索引，禁止恢复相关 EXISTS',
+        )
+    }
+
+    // 4. 查询 worker 必须进入构建与打包解包清单，否则生产环境只会静默走内联。
+    if (!readText('electron.vite.config.ts').includes("'query-worker':")) {
+        problems.push('electron.vite.config.ts：缺少 query-worker 构建入口')
+    }
+    if (!readText('electron-builder.yml').includes('dist/out/desktop/main/query-worker.js')) {
+        problems.push('electron-builder.yml：缺少 query-worker.js 的 asarUnpack 条目')
+    }
+    if (!readText('src/main/bootstrap/host.ts').includes('queryWorkers: true')) {
+        problems.push('src/main/bootstrap/host.ts：Electron 宿主必须启用同进程查询 worker')
+    }
+
+    // 5. 缩略图热读：读取路径不得回退到 SQL/健康扫描/读时 CRC，协议层必须条件直读。
+    const thumbRead = readText('src/main/data/media/thumbs/read.ts')
+    if (
+        thumbRead.includes('ensureThumbPackIndex') ||
+        thumbRead.includes('UPDATE thumbs') ||
+        thumbRead.includes('crc32(')
+    ) {
+        problems.push('thumbs/read.ts：热读路径禁止健康扫描、同步写 last_access 或读时重算 CRC')
+    }
+    if (!thumbRead.includes('getThumbIndexEntry') || !thumbRead.includes('ifNoneMatch')) {
+        problems.push('thumbs/read.ts：必须经内存索引查询并在读取字节前做 ETag 比较')
+    }
+    const mediaProtocol = readText('src/main/protocols/media.ts')
+    if (!mediaProtocol.includes('readThumbForProtocolConditional')) {
+        problems.push('protocols/media.ts：缩略图协议必须在协议层直读，不经过内核信封')
+    }
+    if (
+        !mediaProtocol.includes('getAssetThumbnailRoute') ||
+        !mediaProtocol.includes('thumbRecoveryInflight') ||
+        !mediaProtocol.includes('recentlyMissed')
+    ) {
+        problems.push('protocols/media.ts：缩略图 miss 必须合并并发后走有界按需生成，失败走负缓存')
+    }
+    const sqliteSource = readText('src/main/data/database/sqlite.ts')
+    if (!sqliteSource.includes('journalMode') || !sqliteSource.includes('仅 *.cache.db 允许 WAL')) {
+        problems.push('database/sqlite.ts：WAL 只能显式用于 *.cache.db，其它库保持回滚日志')
+    }
+    if (!sqliteSource.includes('使用 schema 时必须显式提供 schemaVersion')) {
+        problems.push('database/sqlite.ts：使用 schema 的连接必须显式声明版本，禁止默认 1 静默跳过')
+    }
+    const byteLru = readText('src/main/data/media/thumbs/byte-lru.ts')
+    if (
+        !byteLru.includes('maxBytes') ||
+        !byteLru.includes('invalidateThumbBytes') ||
+        !mediaProtocol.includes('getCachedThumbBytes')
+    ) {
+        problems.push('thumbs/byte-lru.ts：缩略图内存兜底必须同时有字节上限与失效入口')
+    }
+    const assetThumb = readText('src/renderer/components/asset-view/AssetThumb.vue')
+    if (!assetThumb.includes('decodeImageElement')) {
+        problems.push('AssetThumb.vue：图片 load 后必须等待 decode() 再交换上屏')
+    }
+
+    // 6. 列表/搜索查询：禁止每行 getFile、列表内占位探测与 LOWER 包裹列。
+    const assetRoute = readText('src/main/domain/assets.route.ts')
+    if (
+        assetRoute.includes('resolvePlaceholderAssetSizes') ||
+        assetRoute.includes('LOWER(f.storage_key)') ||
+        assetRoute.includes('.flatMap((row) => store.getFile')
+    ) {
+        problems.push('assets.route.ts：列表禁止占位探测、LOWER(列) 关键词扫描或逐行 getFile')
+    }
+    if (readText('src/main/domain/library-query.ts').includes('LOWER(')) {
+        problems.push('library-query.ts：关键词查询不得使用 LOWER() 包裹列')
+    }
+    if (
+        !assetRoute.includes('scheduleDimensionProbe') ||
+        !readText('src/main/domain/dimension-queue.ts').includes('scheduleDimensionProbe')
+    ) {
+        problems.push('assets.route.ts：未知尺寸只能排入有界后台队列，不得回到列表同步探测')
+    }
+    if (
+        !readText('src/main/index.ts').includes('scheduleAfterFirstFrame') ||
+        !readText('src/main/background-schedule.ts').includes('ready-to-show')
+    ) {
+        problems.push('main/index.ts：后台装配与更新初始化必须等主窗口首帧后 idle 执行')
+    }
+
+    // 7. 回收站按主键批量读取；删除不触发同步整包重写。
+    const trash = readText('src/main/data/media/trash.ts')
+    if (
+        !trash.includes('listFilesByIds') ||
+        !trash.includes('clearThumbsForAssets') ||
+        trash.includes('compactThumbPacks(options.dataDir)')
+    ) {
+        problems.push('media/trash.ts：回收站必须按主键批量取行，且删除后不得同步压缩整包')
+    }
+
+    // 8. 输入路径：资产滚轮不做全局非 passive 监听，框选不在 pointermove 读取布局。
+    const assetCollection = readText('src/renderer/components/asset-view/AssetCollection.vue')
+    if (assetCollection.includes('@wheel=')) {
+        problems.push('AssetCollection.vue：普通滚动必须 passive；Ctrl+滚轮用按键生命周期按需挂载')
+    }
+    if (!readText('src/renderer/util/asset-grid/use-asset-zoom.ts').includes('attachZoomWheel')) {
+        problems.push('use-asset-zoom.ts：必须仅在按住 Ctrl 时挂载非 passive wheel 监听')
+    }
+    const assetZoom = readText('src/renderer/util/asset-grid/use-asset-zoom.ts')
+    if (
+        assetZoom.includes('requestAnimationFrame(step)') ||
+        !assetZoom.includes('一次性提交目标档位')
+    ) {
+        problems.push('use-asset-zoom.ts：缩放必须一次提交目标档位，禁止逐帧 reflow')
+    }
+
+    // 9. 输入延迟与慢盘：采样入口/设备配置/锁心跳/后台监听降频必须保留。
+    if (
+        !readText('src/renderer/main.ts').includes('installInputLatencyMonitor') ||
+        !readText('src/renderer/util/input-latency.ts').includes('__PX_INPUT_METRICS__')
+    ) {
+        problems.push('renderer：必须保留输入延迟采样入口（默认关闭，按需开启）')
+    }
+    if (
+        !readText('src/main/kernel.ts').includes('initializeActiveDeviceProfile') ||
+        !readText('src/main/data/io/device-profile.ts').includes('getActiveDeviceProfile') ||
+        !readText('src/main/data/io/device-profile.ts').includes('PX_DEVICE_PROFILE')
+    ) {
+        problems.push('main：计算并发必须读取统一设备介质配置，HDD/USB 不得按 SSD 参数满载')
+    }
+    if (!readText('src/main/data/locks/file-lock.ts').includes('refreshIntervalSeconds')) {
+        problems.push('file-lock.ts：锁心跳必须按陈旧阈值节流，内容未变不重复改写')
+    }
+    if (readText('src/main/data/album/auto-watch.ts').includes('15_000')) {
+        problems.push('auto-watch.ts：后台兜底轮询不得回到 15 秒级全量 reconcile')
+    }
+}
+
+/** 检查用户文案术语与界面排版硬约束（资产禁用、字号必须固定行高）。 */
+function checkUiConventions(): void {
+    for (const file of collectFiles(join(repoRoot, 'src'), new Set(['.ts', '.vue']))) {
+        const rel = relativePosix(file)
+        const lines = readFileSync(file, 'utf8').split(/\r?\n/)
+        for (const [index, line] of lines.entries()) {
+            const trimmed = line.trim()
+            if (
+                trimmed.startsWith('*') ||
+                trimmed.startsWith('//') ||
+                trimmed.startsWith('/*') ||
+                trimmed.startsWith('<!--')
+            ) {
+                continue
+            }
+            if (line.includes('资产')) {
+                problems.push(
+                    `${rel}:${String(index + 1)}：用户可见文案禁止使用内部术语「资产」，请改为「文件」`,
+                )
+            }
+        }
+    }
+
+    for (const file of collectFiles(join(repoRoot, 'src', 'renderer'), new Set(['.vue', '.css']))) {
+        const rel = relativePosix(file)
+        const source = readFileSync(file, 'utf8')
+        const styleBlocks: string[] = []
+        if (file.endsWith('.css')) {
+            styleBlocks.push(source)
+        } else {
+            for (const match of source.matchAll(/<style[^>]*>([^<]*)<\/style>/g)) {
+                styleBlocks.push(match[1] ?? '')
+            }
+        }
+        for (const css of styleBlocks) {
+            for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+                const selector = (match[1] ?? '').trim()
+                const body = match[2] ?? ''
+                if (selector.startsWith('@')) {
+                    continue
+                }
+                const declarations = body
+                    .split(';')
+                    .map((item) => item.trim())
+                    .filter((item) => item.includes(':'))
+                const hasFontSize = declarations.some(
+                    (item) => item.slice(0, item.indexOf(':')).trim() === 'font-size',
+                )
+                if (!hasFontSize) {
+                    continue
+                }
+                const lineHeight = declarations.find(
+                    (item) => item.slice(0, item.indexOf(':')).trim() === 'line-height',
+                )
+                if (lineHeight === undefined) {
+                    problems.push(`${rel}：${selector} 声明 font-size 时必须显式写死 line-height`)
+                    continue
+                }
+                const value = lineHeight.slice(lineHeight.indexOf(':') + 1).trim()
+                if (value === 'normal') {
+                    problems.push(`${rel}：${selector} 禁止使用 line-height: normal`)
+                }
+            }
+        }
+    }
+}
+
+checkUiConventions()
 checkTsconfigs()
 checkManifest()
 checkSourceBoundaries()
 checkAssetsAndTokens()
 checkReleaseAndGitHygiene()
+checkPerformanceInvariants()
 checkAgentDocs()
 
 if (problems.length > 0) {

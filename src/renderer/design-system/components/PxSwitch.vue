@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Switch } from 'antdv-next'
+import Switch from 'antdv-next/dist/switch/index'
 
 /** Switch props. */
 const props = withDefaults(
@@ -8,8 +8,10 @@ const props = withDefaults(
         modelValue?: boolean
         /** Disabled state. */
         disabled?: boolean
+        /** Control size. */
+        size?: 'small' | 'default'
     }>(),
-    { modelValue: false, disabled: false },
+    { modelValue: false, disabled: false, size: 'default' },
 )
 
 const emit = defineEmits<{
@@ -21,6 +23,7 @@ const emit = defineEmits<{
     <Switch
         :checked="props.modelValue"
         :disabled="props.disabled"
+        :size="props.size"
         @update:checked="
             (value: boolean | string | number | object) => emit('update:modelValue', value === true)
         "

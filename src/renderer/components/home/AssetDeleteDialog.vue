@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxDialog } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
 import { t } from '../../util/i18n'
 
 /** 组件属性。 */

@@ -7,7 +7,7 @@ const ignoredDirs = new Set([
     'node_modules',
     'out',
     'dist',
-    '.dev',
+    '.agents',
     '.git',
     'antdv-next',
     '.vitepress',
@@ -41,9 +41,68 @@ function collectMarkdown(target: string, files: string[] = []): string[] {
 
 const files = roots.flatMap((root) => collectMarkdown(root))
 const missing: string[] = []
+const docProblems: string[] = []
+
+/** 用户文档禁止出现的实现细节、内部路径与决策类表述。 */
+const userDocForbidden: readonly { readonly label: string; readonly needles: readonly string[] }[] =
+    [
+        {
+            label: '内部路径或文件名',
+            needles: [
+                '.agents',
+                '.dev/',
+                'src/',
+                'scripts/',
+                'node_modules',
+                'AGENTS.md',
+                '.db',
+                'config.json',
+                'machine.json',
+                'pixiv.json',
+                'credentials.key',
+                'package.json',
+            ],
+        },
+        {
+            label: '技术实现或内部决策术语',
+            needles: [
+                'Electron',
+                'Vue',
+                'SQLite',
+                'IPC',
+                'OAuth',
+                'PKCE',
+                'DPAPI',
+                'keyring',
+                'userData',
+                'AppData',
+                'SNI',
+                'token',
+                '数据库',
+                '数据表',
+                '架构',
+                '决策',
+                '实现方案',
+                '门禁',
+                '源码',
+                '开发版',
+                '资产',
+            ],
+        },
+    ]
 
 for (const file of files) {
     const text = readFileSync(file, 'utf8')
+    const rel = file.slice(repoRoot.length + 1).replaceAll('\\', '/')
+    for (const rule of userDocForbidden) {
+        for (const needle of rule.needles) {
+            if (text.toLowerCase().includes(needle.toLowerCase())) {
+                docProblems.push(
+                    `${rel}：用户文档面向普通个人用户，不得出现${rule.label}「${needle}」`,
+                )
+            }
+        }
+    }
     for (const match of text.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
         const raw = match[1]?.trim()
         if (!raw || /^(https?:|mailto:|#)/.test(raw)) {
@@ -66,6 +125,14 @@ for (const file of files) {
 if (missing.length > 0) {
     console.error('Markdown link check failed:')
     for (const item of missing) {
+        console.error(`  ${item}`)
+    }
+    process.exit(1)
+}
+
+if (docProblems.length > 0) {
+    console.error('User docs check failed:')
+    for (const item of docProblems) {
         console.error(`  ${item}`)
     }
     process.exit(1)

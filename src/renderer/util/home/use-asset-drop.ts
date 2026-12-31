@@ -5,6 +5,7 @@ import { startImport } from '../engine'
 import { collectDroppedSources } from '../import-source'
 import { describeIpcError } from '../ipc-error'
 import { t } from '../i18n'
+import { hasActiveTask, refreshTaskIndicator } from '../task-indicator'
 
 /** 相册媒体页拖放导入所需的外部状态。 */
 export interface UseAssetDropOptions {
@@ -46,6 +47,12 @@ export interface UseAssetDrop {
 export function useAssetDrop(options: UseAssetDropOptions): UseAssetDrop {
     const dragging = ref(false)
     let depth = 0
+    let importing = false
+
+    /** 本地创建请求在途或任务中心已有该相册的活动导入，均阻止再次入队。 */
+    function isImportBlocked(albumId: number): boolean {
+        return importing || hasActiveTask('import', albumId)
+    }
 
     /**
      * 清空拖拽高亮。
@@ -64,7 +71,12 @@ export function useAssetDrop(options: UseAssetDropOptions): UseAssetDrop {
      * @returns 无
      */
     function onDragEnter(event: DragEvent): void {
-        if (!options.enabled.value || !carriesFiles(event.dataTransfer)) {
+        const albumId = options.album.value?.id
+        if (
+            (albumId !== undefined && isImportBlocked(albumId)) ||
+            !options.enabled.value ||
+            !carriesFiles(event.dataTransfer)
+        ) {
             return
         }
         event.preventDefault()
@@ -79,7 +91,12 @@ export function useAssetDrop(options: UseAssetDropOptions): UseAssetDrop {
      * @returns 无
      */
     function onDragOver(event: DragEvent): void {
-        if (!options.enabled.value || !carriesFiles(event.dataTransfer)) {
+        const albumId = options.album.value?.id
+        if (
+            (albumId !== undefined && isImportBlocked(albumId)) ||
+            !options.enabled.value ||
+            !carriesFiles(event.dataTransfer)
+        ) {
             return
         }
         event.preventDefault()
@@ -129,11 +146,13 @@ export function useAssetDrop(options: UseAssetDropOptions): UseAssetDrop {
             return
         }
         const album = options.album.value
-        if (!album || album.kind === 'linked') {
+        if (!album || album.kind === 'linked' || isImportBlocked(album.id)) {
             return
         }
+        importing = true
         const [first, ...rest] = result.sources
         if (!first) {
+            importing = false
             return
         }
         try {
@@ -142,10 +161,15 @@ export function useAssetDrop(options: UseAssetDropOptions): UseAssetDrop {
                 first.path,
                 rest.map((source) => source.path),
             )
+            // 等任务中心种子刷新完成后再撤销本地守卫，避免 startImport 返回与
+            // task.status 事件之间出现「无守卫」窗口。
+            await refreshTaskIndicator()
         } catch (error) {
+            importing = false
             options.onError(describeIpcError(error, t('album.dropFailed')))
             return
         }
+        importing = false
         options.onQueued(result.sources.length)
         await options.onImported()
     }

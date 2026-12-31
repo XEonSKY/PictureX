@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import scrollIntoView from 'scroll-into-view-if-needed'
 import type { AssetSummary } from '../../contracts'
+import { thumbMediumSize } from '../../contracts/thumbnail-sizes'
+import { pickThumbUrl } from '../../util/thumbnail-lod'
 
 /** 当前项两侧各渲染多少个缩略图；长序列只渲染窗口内的项。 */
 const WINDOW_HALF = 24
@@ -35,9 +37,9 @@ const windowItems = computed(() => {
     return props.items.slice(start, end).map((item, offset) => ({ item, index: start + offset }))
 })
 
-/** 取缩略图：优先 256 档，回退 1024、再回退方形缩略图。 */
+/** 取缩略图：优先 540 中图，缺失时按引擎回退规则取可用档位。 */
 function thumbOf(item: AssetSummary): string | null {
-    return item.thumbUrls?.[256] ?? item.thumbUrls?.[1024] ?? item.thumbUrl ?? null
+    return pickThumbUrl(item, thumbMediumSize) ?? item.thumbUrl ?? null
 }
 
 /** 把当前项滚到可视化区域中间。 */

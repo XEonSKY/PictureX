@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { AlbumSummary } from '../../contracts'
-import { PxButton, PxDialog, PxIcon } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import { rescanLinkedAlbum, setAlbumKind } from '../../util/engine'
 import { t } from '../../util/i18n'
 import SettingsRow from '../settings/SettingsRow.vue'
@@ -186,6 +188,7 @@ function requestRemove(): void {
     color: var(--px-color-text-2);
     font-family: ui-monospace, monospace;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -209,10 +212,12 @@ function requestRemove(): void {
     margin: 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .source__value {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Popover } from 'antdv-next'
+import Popover from 'antdv-next/dist/popover/index'
 import type { TooltipPlacement } from 'antdv-next'
 import { pxZIndex } from '../z-index'
 

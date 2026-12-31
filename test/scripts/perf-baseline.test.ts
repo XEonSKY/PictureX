@@ -69,8 +69,8 @@ describe('perf-baseline 基线比较', () => {
         expect(problems[0]).toContain('libraryFirstPage')
     })
 
-    it('资产规模不一致直接报错（避免拿小夹具对比大夹具基线）', () => {
+    it('文件规模不一致直接报错（避免拿小夹具对比大夹具基线）', () => {
         const problems = compareBaseline(resultOf(10, 100000), resultOf(10, 10000), 3)
-        expect(problems.some((item) => item.includes('资产规模'))).toBe(true)
+        expect(problems.some((item) => item.includes('文件规模'))).toBe(true)
     })
 })

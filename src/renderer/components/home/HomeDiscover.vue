@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onMounted, ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
-import { PxButton, PxIcon } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import { listLibraryAssets } from '../../util/engine'
 import { t } from '../../util/i18n'
 import { pickThumbnailSize, pickThumbUrl, useDevicePixelRatio } from '../../util/thumbnail-lod'
@@ -11,7 +12,7 @@ const STRIP_LIMIT = 16
 
 const emit = defineEmits<{
     /** 打开一张照片所属的相册并定位到它。 */
-    'open-asset': [payload: { albumId: string; seq: number }]
+    'open-asset': [payload: { albumId: number; seq: number }]
     /** 打开全部媒体。 */
     'open-library': []
 }>()
@@ -212,7 +213,7 @@ defineExpose({
     display: flex;
     flex-direction: column;
     gap: var(--px-space-16);
-    padding: var(--px-page-gutter) var(--px-page-gutter) 0;
+    padding: 0 var(--px-page-gutter);
 }
 
 .discover__section {
@@ -235,6 +236,7 @@ defineExpose({
     margin: 0;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-16);
+    line-height: 24px;
     font-weight: var(--px-font-weight-medium);
 }
 

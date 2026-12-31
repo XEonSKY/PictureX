@@ -10,16 +10,11 @@ import {
 } from '../../renderer/contracts'
 import { type AppDatabase } from '../data/database'
 import { importTagsFromFile, writeTagExport } from '../data/tags/export'
-import {
-    createOrGetTag,
-    deleteTag,
-    getGlobalTag,
-    mergeTags,
-    normalizeTagStore,
-    renameTag,
-} from '../data/tags'
-import { queryTags } from '../data/tags/query'
+import { createOrGetTag, deleteTag, parseTagId, mergeTags, renameTag } from '../data/tags'
+import { listAlbumRecords, looseAlbumPath } from '../data/album/registry'
+import { openAlbumStore } from '../data/album/album-store'
 import { type Router } from '../../renderer/contracts'
+import type { QueryPool } from '../query/query-pool'
 
 /**
  * 全局标签增删改查、合并与导入导出路由。
@@ -28,6 +23,8 @@ import { type Router } from '../../renderer/contracts'
  */
 export interface TagRouteDeps {
     database: AppDatabase
+    /** 同进程只读查询 worker 池 */
+    queryPool: QueryPool
 }
 
 /**
@@ -38,12 +35,21 @@ export interface TagRouteDeps {
  * @returns 无
  */
 export function registerTagRoutes(router: Router, deps: TagRouteDeps): void {
-    const { database } = deps
+    const { database, queryPool } = deps
 
-    router.on(listGlobalTagsRoute, (ctx) => queryTags(database, ctx.query))
+    router.on(
+        listGlobalTagsRoute,
+        async (ctx) => await queryPool.run('queryTags', { query: { ...ctx.query } }),
+    )
 
     router.on(createGlobalTagRoute, (ctx) => {
+        const albums = listAlbumRecords(database)
+        const owner = albums.find((album) => album.path === looseAlbumPath) ?? albums[0]
+        if (!owner) {
+            throw new AppError('NOT_FOUND', '没有可用相册')
+        }
         return createOrGetTag(database, {
+            albumId: owner.album_id,
             name: ctx.body.name,
             displayName: ctx.body.displayName,
             color: ctx.body.color ?? null,
@@ -57,11 +63,13 @@ export function registerTagRoutes(router: Router, deps: TagRouteDeps): void {
         }
         // 颜色是可选字段：省略表示只改显示名，null 表示清除颜色。
         if (ctx.body.color !== undefined) {
-            database
-                .prepare('UPDATE global_tags SET color = ?, updated_at = ? WHERE id = ?')
-                .run(ctx.body.color, Math.floor(Date.now() / 1000), ctx.params.tagId)
-            // 按 ID 直接取回单条标签，不再为返回一个标签加载全部全局标签。
-            return getGlobalTag(database, ctx.params.tagId) ?? tag
+            const ref = parseTagId(ctx.params.tagId)
+            if (ref) {
+                openAlbumStore(database, ref.albumId).updateTag(ref.tagId, {
+                    color: ctx.body.color,
+                })
+            }
+            return renameTag(database, ctx.params.tagId, ctx.body.displayName) ?? tag
         }
         return tag
     })
@@ -87,9 +95,6 @@ export function registerTagRoutes(router: Router, deps: TagRouteDeps): void {
     router.on(exportTagsRoute, (ctx) => writeTagExport(database, ctx.body.targetDir))
 
     router.on(importTagsRoute, (ctx) => {
-        const result = importTagsFromFile(database, ctx.body)
-        // 标签集合变化后刷新归一化标签与相册缓存。
-        normalizeTagStore(database)
-        return result
+        return importTagsFromFile(database, ctx.body)
     })
 }

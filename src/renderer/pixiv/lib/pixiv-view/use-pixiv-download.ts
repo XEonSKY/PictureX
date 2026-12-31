@@ -1,126 +1,115 @@
 import { ref, type Ref } from 'vue'
+import type { PixivDownloadTarget, Settings } from '../../../contracts'
 import { downloadPixivWorks } from '../../api/pixiv'
-import { getSettings } from '../../../util/engine'
+import { getSettings } from '../../../util/api/settings'
 import { t } from '../../../util/i18n'
+import { describeIpcError } from '../../../util/ipc-error'
 
-/** 下载组合式的参数。 */
+/** 单次下载路由允许的最大作品数。 */
+const MAX_WORKS_PER_REQUEST = 200
+
+/** 下载控制器参数。 */
 export interface UsePixivDownloadOptions {
-    /** 下载结束后刷新列表代次 */
-    bumpData: () => void
+    /** 当前是否已登录 Pixiv */
+    readonly configured: () => boolean
+    /** 一次性提示文案写回宿主 */
+    readonly setNotice: (text: string) => void
 }
 
-/** 下载状态。 */
-export interface PixivDownloadState {
-    /** 下载弹窗是否打开 */
-    downloadOpen: Ref<boolean>
-    /** 待下载作品号 */
-    downloadIds: Ref<string[]>
-    /** 直接下载（不弹窗）进行中 */
-    downloading: Ref<boolean>
-    /** 下载结果文案 */
-    downloadNote: Ref<string>
-    /** 发起下载：按设置直接下载或弹出目标选择 */
-    requestDownload: (illustIds: string[]) => Promise<void>
-    /** 下载弹窗完成回调 */
-    onDownloadDone: (result: { taskId: string }) => void
+/** 下载控制器。 */
+export interface PixivDownloadController {
+    /** 正在解析下载位置或提交任务 */
+    readonly busy: Ref<boolean>
+    /**
+     * 下载指定作品。
+     *
+     * 按设置决定保存位置：`ask` 弹文件选择器选文件夹，`folder` 用默认文件夹，
+     * `album` 写入默认相册；任务交给任务中心，本方法只负责创建任务。
+     *
+     * @param illustIds 作品 ID 列表
+     * @returns 无
+     */
+    readonly downloadIllusts: (illustIds: readonly string[]) => Promise<void>
 }
 
 /**
- * 管理 Pixiv 下载的目标选择、进度与结果提示。
+ * 解析本次下载目标；未配置或用户取消时提示并返回 null。
  *
- * 设置里选了「每次都问」或没有默认位置时弹窗，否则直接按默认位置下载。
- *
- * @param options 下载结束后的刷新动作
- * @returns 下载状态与触发方法
+ * @param settings 当前设置
+ * @param setNotice 提示写回
+ * @returns 下载目标；取消或不可用时为 null
  */
-export function usePixivDownload(options: UsePixivDownloadOptions): PixivDownloadState {
-    /** 下载弹窗是否打开。 */
-    const downloadOpen = ref(false)
-    /** 待下载作品号。 */
-    const downloadIds = ref<string[]>([])
-    /** 直接下载（不弹窗）进行中。 */
-    const downloading = ref(false)
-    /** 下载结果文案。 */
-    const downloadNote = ref('')
-
-    /**
-     * 按给定目标直接下载。
-     *
-     * @param illustIds 作品号
-     * @param target 下载目标
-     * @param ugoiraToGif 动图是否转 GIF
-     * @param bookmarkAfter 下载后是否收藏
-     * @returns 无
-     */
-    async function runDownload(
-        illustIds: string[],
-        target: { kind: 'album'; albumId: string } | { kind: 'folder'; dir: string },
-        ugoiraToGif: boolean,
-        bookmarkAfter: boolean,
-    ): Promise<void> {
-        downloading.value = true
-        downloadNote.value = t('pixiv.download.running')
-        try {
-            await downloadPixivWorks({
-                illustIds,
-                target,
-                ugoiraToGif,
-                bookmarkAfter,
-            })
-            downloadNote.value = t('pixiv.download.queued')
-        } catch (caught) {
-            downloadNote.value =
-                caught instanceof Error && caught.message
-                    ? caught.message
-                    : t('pixiv.download.failed')
-        } finally {
-            downloading.value = false
+async function resolveDownloadTarget(
+    settings: Settings,
+    setNotice: (text: string) => void,
+): Promise<PixivDownloadTarget | null> {
+    const mode = settings.pixivDownloadTargetMode
+    if (mode === 'album') {
+        if (settings.pixivDownloadAlbumId === null) {
+            setNotice(t('pixiv.download.noAlbum'))
+            return null
         }
+        return { kind: 'album', albumId: settings.pixivDownloadAlbumId }
     }
+    if (mode === 'folder') {
+        const dir = settings.pixivDownloadDir.trim()
+        if (dir === '') {
+            setNotice(t('pixiv.download.noDir'))
+            return null
+        }
+        return { kind: 'folder', dir }
+    }
+    const directory = await window.picturex.app.pickDirectory()
+    if (!directory) {
+        return null
+    }
+    return { kind: 'folder', dir: directory }
+}
 
-    /**
-     * 发起下载：设置里选了「每次都问」就弹窗，否则直接按默认位置下载。
-     *
-     * @param illustIds 作品号
-     * @returns 无
-     */
-    async function requestDownload(illustIds: string[]): Promise<void> {
-        if (illustIds.length === 0 || downloading.value) {
+/**
+ * Pixiv 页面下载控制：读取设置里的默认位置并提交下载任务。
+ *
+ * @param options 登录态与提示回调
+ * @returns 下载状态与方法
+ */
+export function usePixivDownload(options: UsePixivDownloadOptions): PixivDownloadController {
+    const busy = ref(false)
+
+    async function downloadIllusts(illustIds: readonly string[]): Promise<void> {
+        if (busy.value) {
             return
         }
-        downloadIds.value = illustIds
+        const ids = [...new Set(illustIds.map((id) => id.trim()).filter((id) => id !== ''))]
+        if (ids.length === 0) {
+            return
+        }
+        if (!options.configured()) {
+            options.setNotice(t('pixiv.download.needLogin'))
+            return
+        }
+        busy.value = true
         try {
             const settings = await getSettings()
-            const target = settings.pixivDownloadAlbumId
-                ? { kind: 'album' as const, albumId: settings.pixivDownloadAlbumId }
-                : settings.pixivDownloadDir
-                  ? { kind: 'folder' as const, dir: settings.pixivDownloadDir }
-                  : null
-            if (!settings.pixivDownloadAskEachTime && target) {
-                await runDownload(
-                    illustIds,
-                    target,
-                    settings.pixivUgoiraToGif,
-                    settings.pixivAutoBookmarkAfterDownload,
-                )
+            const target = await resolveDownloadTarget(settings, options.setNotice)
+            if (!target) {
                 return
             }
-        } catch {
-            // 读不到设置就退回弹窗，让用户当场选目标。
+            for (let start = 0; start < ids.length; start += MAX_WORKS_PER_REQUEST) {
+                const chunk = ids.slice(start, start + MAX_WORKS_PER_REQUEST)
+                await downloadPixivWorks({
+                    illustIds: chunk,
+                    target,
+                    ugoiraToGif: settings.pixivUgoiraToGif,
+                    bookmarkAfter: settings.pixivAutoBookmarkAfterDownload,
+                })
+            }
+            options.setNotice(t('pixiv.download.queued'))
+        } catch (caught) {
+            options.setNotice(describeIpcError(caught, t('pixiv.download.failed')))
+        } finally {
+            busy.value = false
         }
-        downloadOpen.value = true
     }
 
-    /**
-     * 下载弹窗完成回调。
-     *
-     * @param result 下载统计
-     * @returns 无
-     */
-    function onDownloadDone(_result: { taskId: string }): void {
-        downloadNote.value = t('pixiv.download.queued')
-        options.bumpData()
-    }
-
-    return { downloadOpen, downloadIds, downloading, downloadNote, requestDownload, onDownloadDone }
+    return { busy, downloadIllusts }
 }

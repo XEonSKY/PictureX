@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { PixivComment } from '../../contracts'
-import { PxButton, PxInput } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
 import { t } from '../../util/i18n'
 import ViewerDetailSection from '../../components/viewer/ViewerDetailSection.vue'
 import PixivAvatar from './PixivAvatar.vue'
@@ -140,6 +141,7 @@ const draft = defineModel<string>('draft', { default: '' })
     justify-content: center;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .pixiv-drawer__comment-body {
@@ -160,6 +162,7 @@ const draft = defineModel<string>('draft', { default: '' })
     overflow: hidden;
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: var(--px-font-weight-medium);
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -169,6 +172,7 @@ const draft = defineModel<string>('draft', { default: '' })
     flex: 0 0 auto;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-11);
+    line-height: 16px;
 }
 
 .pixiv-drawer__comment-text {

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxPopover, PxSelect, PxSlider, PxSwitch } from '../../../design-system'
+import PxPopover from '../../../design-system/components/PxPopover.vue'
+import PxSelect from '../../../design-system/components/PxSelect.vue'
+import PxSlider from '../../../design-system/components/PxSlider.vue'
+import PxSwitch from '../../../design-system/components/PxSwitch.vue'
 import { t } from '../../../util/i18n'
 import { GIF_EDGES } from './use-editor-shared'
 import type { EditorFormat } from './use-editor-shared'
@@ -187,6 +190,7 @@ function onFormatChange(value: string): void {
 .editor__value {
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-style: normal;
     font-variant-numeric: tabular-nums;
 }

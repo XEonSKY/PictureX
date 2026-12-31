@@ -1,7 +1,7 @@
 /**
  * 主进程侧计算任务宿主：用 Electron `utilityProcess` 承载哈希与图像分析 worker。
  *
- * 内嵌内核运行在主进程，计算任务直接经 {@link MainComputeHost.createPool} 提交到这里的
+ * 内核运行在主进程内，计算任务直接经 {@link MainComputeHost.createPool} 提交到这里的
  * 常驻 utilityProcess 池：每个槽位同一时刻只跑一个任务，完成后槽位保留并复用；
  * 进程崩溃只影响当前任务，槽位移除后下一次提交会重建。
  * 依赖 `utilityProcess.fork` 只能在主进程调用，因此计算进程统一由这里管理。
@@ -9,6 +9,7 @@
 import { utilityProcess } from 'electron'
 import { resolveBuiltWorkerPath } from '../worker-path'
 import type { ComputePoolLike, ComputeTask } from '../data/jobs/compute-pool'
+import { mainLogger } from '../util/logger'
 
 /** 主进程可注入的最小 utilityProcess 子进程接口（便于单测）。 */
 export interface ComputeHostChild {
@@ -22,6 +23,10 @@ export interface ComputeHostChild {
     kill(): boolean
     /** 进程号；退出后为 undefined */
     readonly pid?: number | undefined
+    /** 子进程标准输出（stdio=pipe 时存在） */
+    readonly stdout?: NodeJS.ReadableStream | null
+    /** 子进程错误输出（stdio=pipe 时存在） */
+    readonly stderr?: NodeJS.ReadableStream | null
 }
 
 /** 计算宿主参数。 */
@@ -48,17 +53,11 @@ export interface ComputeHostResult {
 /** 计算任务（与引擎侧协议一致，结构化克隆传输）。 */
 interface HostTask {
     readonly kind:
-        | 'hash'
-        | 'analyze'
-        | 'encode'
-        | 'encode-buffer'
-        | 'encode-profile'
-        | 'image-metadata'
-        | 'sql-query'
+        'hash' | 'analyze' | 'encode' | 'encode-buffer' | 'encode-profile' | 'image-metadata'
     readonly payload: Record<string, unknown>
 }
 
-/** worker 不可用（文件缺失或 utilityProcess 启动失败）：引擎据此回退本地线程池。 */
+/** worker 不可用（文件缺失或 utilityProcess 启动失败）：内核据此回退本地线程池。 */
 class ComputeUnavailableError extends Error {}
 
 /** 单个计算任务的看门狗超时：worker 卡死时不能永久占用槽位。 */
@@ -92,8 +91,28 @@ interface HostSlot {
 function defaultSpawnWorker(path: string, serviceName: string): ComputeHostChild {
     return utilityProcess.fork(path, [], {
         serviceName,
-        stdio: 'ignore',
+        stdio: 'pipe',
         env: { ...process.env },
+    })
+}
+
+/**
+ * 把计算子进程输出转入主日志，避免 worker 内异常只留在被丢弃的 stderr。
+ *
+ * @param child 子进程
+ * @param serviceName 服务名
+ * @returns 无
+ */
+function attachWorkerOutput(child: ComputeHostChild, serviceName: string): void {
+    child.stdout?.on('data', (chunk: Buffer) => {
+        mainLogger.warn(`[compute] ${serviceName} stdout`, {
+            output: chunk.toString().slice(-2000),
+        })
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+        mainLogger.warn(`[compute] ${serviceName} stderr`, {
+            output: chunk.toString().slice(-2000),
+        })
     })
 }
 
@@ -280,6 +299,7 @@ class UtilityComputePool {
             throw new ComputeUnavailableError(`缺少计算 worker：${this.workerFile}`)
         }
         const child = this.spawner(path, `picturex-compute-${this.poolName}`)
+        attachWorkerOutput(child, `picturex-compute-${this.poolName}`)
         const slot: HostSlot = { child, job: null }
         this.slots.push(slot)
         child.on('message', (message) => {
@@ -495,7 +515,7 @@ export class MainComputeHost {
     }
 
     /**
-     * 创建供内嵌内核直接使用的类型化计算池适配器。
+     * 创建供同进程内核直接使用的类型化计算池适配器。
      *
      * 不再经过 parentPort 消息协议；取消信号直接转为池内任务取消。
      *

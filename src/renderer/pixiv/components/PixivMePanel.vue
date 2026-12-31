@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { PixivMe, PixivOnlineWork, PixivUserBrief } from '../../contracts'
-import { Card } from 'antdv-next'
-import {
-    PxButton,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxSegmented,
-    PxSkeleton,
-    PxStatePanel,
-} from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxSegmented from '../../design-system/components/PxSegmented.vue'
+import PxSkeleton from '../../design-system/components/PxSkeleton.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import PixivGridView from './PixivGridView.vue'
@@ -23,6 +20,7 @@ import {
     listPixivFollowing,
 } from '../api/pixiv'
 import { usePixivProfile } from '../lib/pixiv-profile'
+import { isHeaderCompactScroll } from '../lib/pixiv-scroll'
 import { readPixivHistory, type PixivHistoryEntry } from '../lib/pixiv-history'
 import { t } from '../../util/i18n'
 import type { PixivViewerQueueItem, PixivWorkOpenRequest } from '../lib/pixiv-viewer'
@@ -33,8 +31,8 @@ import { usePixivFixedGrid } from '../lib/pixiv-virtual/use-pixiv-fixed-grid'
 /** 主页页签。 */
 type MeTab = 'bookmarks' | 'following' | 'followers' | 'history'
 
-/** 关注/粉丝单页条数：契约上限 100，取 60 让首屏窗口更小。 */
-const USER_PAGE_SIZE = 60
+/** 关注/粉丝单页条数：跟上游默认页长一致，偏移窗口才能按页对齐。 */
+const USER_PAGE_SIZE = 30
 
 /** 关注/粉丝已加载窗口上限：超过后丢弃头部，DOM 不随总人数增长。 */
 const USER_WINDOW_MAX = USER_PAGE_SIZE * 3
@@ -63,6 +61,10 @@ const emit = defineEmits<{
     author: [author: { userId: string; userName: string; online: boolean }]
     /** 空态里的「去作品库」入口 */
     browse: []
+    /** 切换账号：宿主退出当前登录后拉起新账号授权 */
+    switch: []
+    /** 退出登录：宿主确认后清除本地凭据 */
+    logout: []
 }>()
 
 /** 当前页签。 */
@@ -99,6 +101,18 @@ function selectTag(tag: string): void {
     activeTag.value = tag
     void load()
 }
+
+/**
+ * 切换页签：概览区统计项直接跳到对应页签。
+ *
+ * @param next 目标页签
+ * @returns 无
+ */
+function switchTab(next: MeTab): void {
+    if (tab.value !== next) {
+        tab.value = next
+    }
+}
 /** 收藏下一页游标。 */
 const bookmarkCursor = ref<string | null>(null)
 
@@ -122,6 +136,22 @@ const usersGridEl = ref<HTMLElement | null>(null)
 const historyScrollEl = ref<HTMLElement | null>(null)
 /** 历史窗口容器。 */
 const historyGridEl = ref<HTMLElement | null>(null)
+
+/** 列表向下滚动后折叠头部封面与资料卡，只保留操作栏与页签。 */
+const compact = ref(false)
+
+/**
+ * 跟随纵向滚动切换紧凑头部；横向滚动条不触发折叠。
+ *
+ * @param event 捕获到的滚动事件
+ * @returns 无
+ */
+function onMeScroll(event: Event): void {
+    const next = isHeaderCompactScroll(event)
+    if (compact.value !== next) {
+        compact.value = next
+    }
+}
 
 /** 加载中。 */
 const loading = ref(false)
@@ -162,41 +192,6 @@ const avatarLocalUrl = computed<string | null>(() => me.value?.avatarLocalUrl ??
 const coverUrl = computed<string | null>(() => me.value?.coverUrl ?? null)
 /** 已落盘的封面签名地址。 */
 const coverLocalUrl = computed<string | null>(() => me.value?.coverLocalUrl ?? null)
-
-/**
- * 统计条目：关注 / 粉丝 / 作品。
- *
- * 上游未返回的字段直接省略，不用 0 冒充；作品数为 0 时同样不展示。
- */
-const profileStats = computed<{ key: string; value: number; label: string }[]>(() => {
-    const source = me.value
-    if (!source) {
-        return []
-    }
-    const items: { key: string; value: number; label: string }[] = []
-    if (source.followingCount !== null) {
-        items.push({
-            key: 'following',
-            value: source.followingCount,
-            label: t('pixiv.account.followingLabel'),
-        })
-    }
-    if (source.followerCount !== null) {
-        items.push({
-            key: 'followers',
-            value: source.followerCount,
-            label: t('pixiv.account.followerLabel'),
-        })
-    }
-    if (source.totalWorks > 0) {
-        items.push({
-            key: 'works',
-            value: source.totalWorks,
-            label: t('pixiv.account.worksLabel'),
-        })
-    }
-    return items
-})
 
 /** 收藏卡片。 */
 const cards = computed<PixivCardItem[]>(() => bookmarks.value.map(cardFromOnline))
@@ -581,6 +576,7 @@ function changeRestrict(value: 'public' | 'private'): void {
 }
 
 watch(tab, () => {
+    compact.value = false
     void load()
 })
 
@@ -608,105 +604,157 @@ onMounted(() => {
 </script>
 
 <template>
-    <section class="me">
-        <!-- 个人主页头部：一张 AntdvNext Card 承载封面、头像、资料、统计与页签。 -->
-        <Card class="me__hero" variant="borderless">
-            <div class="me__cover">
-                <PixivRemoteThumb
-                    v-if="coverUrl || coverLocalUrl"
-                    :local-url="coverLocalUrl"
-                    :remote-url="coverUrl"
-                    usage="cover"
-                    :show-ring="false"
-                >
-                    <template #fallback>
-                        <PxIcon name="picture" :size="24" />
-                    </template>
-                </PixivRemoteThumb>
-                <span v-else class="me__cover-empty">
-                    <PxIcon name="picture" :size="24" />
-                </span>
-            </div>
-
-            <div class="me__hero-body">
-                <div class="me__topline">
-                    <PxIconButton :label="t('common.back')" size="small" @click="emit('back')">
-                        <PxIcon name="back" :size="16" />
-                    </PxIconButton>
-                    <h2 class="me__title">{{ t('pixiv.me.title') }}</h2>
-                    <div class="me__controls">
-                        <PxSegmented
-                            class="me__tabs"
-                            size="sm"
-                            :model-value="tab"
-                            :items="tabItems"
-                            :label="t('pixiv.me.title')"
-                            @update:model-value="tab = $event as MeTab"
-                        />
-                        <PxSegmented
-                            v-if="tab === 'bookmarks'"
-                            class="me__restrict"
-                            size="sm"
-                            :model-value="restrict"
-                            :items="restrictItems"
-                            :label="t('pixiv.me.restrict')"
-                            @update:model-value="changeRestrict($event as 'public' | 'private')"
-                        />
-                    </div>
+    <section class="me" :class="{ 'me--compact': compact }" @scroll.capture.passive="onMeScroll">
+        <div class="me__head">
+            <div class="me__banner">
+                <div class="me__banner-blur" aria-hidden="true">
+                    <PixivRemoteThumb
+                        v-if="avatarUrl || avatarLocalUrl"
+                        :local-url="avatarLocalUrl"
+                        :remote-url="avatarUrl"
+                        usage="avatar"
+                        :show-ring="false"
+                        eager
+                    >
+                        <template #fallback>
+                            <span class="me__banner-blank" />
+                        </template>
+                    </PixivRemoteThumb>
+                    <span v-else class="me__banner-blank" />
                 </div>
-
-                <!-- 身份行：头像叠压封面下沿，右侧昵称与 @账号；缺失字段逐项隐藏。 -->
-                <section class="me__profile" :aria-label="t('pixiv.me.profile')">
-                    <div class="me__identity">
-                        <span class="me__profile-avatar">
-                            <PixivAvatar
-                                :url="avatarUrl"
-                                :local-url="avatarLocalUrl"
-                                :name="displayName"
-                                placeholder="P"
-                                fallback-class="me__profile-initial"
-                                :retry-label="t('pixiv.thumb.retry')"
-                            />
-                        </span>
-                        <div class="me__identity-text">
-                            <div v-if="profileLoading" class="me__identity-skeleton">
-                                <PxSkeleton :rows="1" />
-                            </div>
-                            <template v-else>
-                                <span class="me__identity-name">{{ displayName }}</span>
-                                <span v-if="account" class="me__identity-account">
-                                    @{{ account }}
-                                </span>
-                                <span v-else-if="!props.configured" class="me__identity-note">
-                                    {{ t('pixiv.me.notLoggedIn') }}
-                                </span>
-                                <span
-                                    v-else-if="profileError"
-                                    class="me__identity-note me__identity-note--error"
-                                >
-                                    {{ profileError }}
-                                </span>
-                            </template>
-                        </div>
-                        <PxIconButton
-                            v-if="profileError && !profileLoading"
-                            class="me__profile-retry"
-                            :label="t('common.retry')"
-                            size="small"
-                            @click="reloadProfile"
+                <div v-if="coverUrl || coverLocalUrl" class="me__banner-cover">
+                    <PixivRemoteThumb
+                        :local-url="coverLocalUrl"
+                        :remote-url="coverUrl"
+                        usage="cover"
+                        :show-ring="false"
+                        eager
+                    >
+                        <template #fallback>
+                            <span class="me__banner-blank" />
+                        </template>
+                    </PixivRemoteThumb>
+                </div>
+                <div class="me__banner-fade" aria-hidden="true" />
+                <div class="me__banner-bar">
+                    <button
+                        type="button"
+                        class="me__tool"
+                        :aria-label="t('common.back')"
+                        :title="t('common.back')"
+                        @click="emit('back')"
+                    >
+                        <PxIcon name="back" :size="16" />
+                    </button>
+                    <span class="me__banner-spacer" />
+                    <template v-if="props.configured">
+                        <button
+                            type="button"
+                            class="me__tool me__tool--text"
+                            @click="emit('switch')"
                         >
-                            <PxIcon name="refresh" :size="16" />
-                        </PxIconButton>
-                    </div>
-                    <div v-if="profileStats.length > 0" class="me__stats">
-                        <span v-for="item in profileStats" :key="item.key" class="me__stat">
-                            <span class="me__stat-value px-num">{{ item.value }}</span>
-                            <span class="me__stat-label">{{ item.label }}</span>
-                        </span>
-                    </div>
-                </section>
+                            {{ t('pixiv.account.switch') }}
+                        </button>
+                        <button
+                            type="button"
+                            class="me__tool me__tool--text me__tool--danger"
+                            @click="emit('logout')"
+                        >
+                            {{ t('pixiv.logout') }}
+                        </button>
+                    </template>
+                </div>
             </div>
-        </Card>
+
+            <section class="me__card" :aria-label="t('pixiv.me.profile')">
+                <div class="me__identity">
+                    <span class="me__profile-avatar">
+                        <PixivAvatar
+                            :url="avatarUrl"
+                            :local-url="avatarLocalUrl"
+                            :name="displayName"
+                            placeholder="P"
+                            fallback-class="me__profile-initial"
+                            :retry-label="t('pixiv.thumb.retry')"
+                        />
+                    </span>
+                    <div class="me__identity-text">
+                        <div v-if="profileLoading" class="me__identity-skeleton">
+                            <PxSkeleton :rows="1" />
+                        </div>
+                        <template v-else>
+                            <span class="me__identity-name">{{ displayName }}</span>
+                            <span v-if="account" class="me__identity-account">
+                                @{{ account }}
+                            </span>
+                            <span v-else-if="!props.configured" class="me__identity-note">
+                                {{ t('pixiv.me.notLoggedIn') }}
+                            </span>
+                            <span
+                                v-else-if="profileError"
+                                class="me__identity-note me__identity-note--error"
+                            >
+                                {{ profileError }}
+                            </span>
+                        </template>
+                    </div>
+                    <PxIconButton
+                        v-if="profileError && !profileLoading"
+                        class="me__profile-retry"
+                        :label="t('common.retry')"
+                        size="small"
+                        @click="reloadProfile"
+                    >
+                        <PxIcon name="refresh" :size="16" />
+                    </PxIconButton>
+                </div>
+                <p v-if="me?.comment" class="me__bio" :title="me.comment">
+                    {{ me.comment }}
+                </p>
+                <div class="me__stats">
+                    <button type="button" class="me__stat" @click="switchTab('following')">
+                        <span class="me__stat-value px-num">{{ me?.followingCount ?? 0 }}</span>
+                        <span class="me__stat-label">{{ t('pixiv.account.followingLabel') }}</span>
+                    </button>
+                    <span class="me__stat-sep" aria-hidden="true" />
+                    <button type="button" class="me__stat" @click="switchTab('followers')">
+                        <span class="me__stat-value px-num">{{ me?.followerCount ?? 0 }}</span>
+                        <span class="me__stat-label">{{ t('pixiv.account.followerLabel') }}</span>
+                    </button>
+                    <span class="me__stat-sep" aria-hidden="true" />
+                    <span class="me__stat me__stat--static">
+                        <span class="me__stat-value px-num">{{ me?.totalWorks ?? 0 }}</span>
+                        <span class="me__stat-label">{{ t('pixiv.account.worksLabel') }}</span>
+                    </span>
+                </div>
+            </section>
+        </div>
+
+        <div class="me__tabs-bar">
+            <div class="me__tabs" role="tablist" :aria-label="t('pixiv.me.title')">
+                <button
+                    v-for="item in tabItems"
+                    :key="item.value"
+                    type="button"
+                    role="tab"
+                    class="me__tab"
+                    :class="{ 'me__tab--on': tab === item.value }"
+                    :aria-selected="tab === item.value"
+                    @click="tab = item.value as MeTab"
+                >
+                    {{ item.label }}
+                </button>
+            </div>
+            <PxSegmented
+                v-if="tab === 'bookmarks'"
+                class="me__restrict"
+                size="sm"
+                :model-value="restrict"
+                :items="restrictItems"
+                :label="t('pixiv.me.restrict')"
+                @update:model-value="changeRestrict($event as 'public' | 'private')"
+            />
+        </div>
 
         <div v-if="loading" v-px-scrollbar class="me__scroll">
             <div class="me__skeleton" role="status" :aria-label="t('pixiv.me.loading')">
@@ -904,6 +952,7 @@ onMounted(() => {
     cursor: pointer;
     font-family: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .me__tag--on {
@@ -915,129 +964,176 @@ onMounted(() => {
 .me__tag-count {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-11);
+    line-height: 16px;
 }
 
-/* 个人主页头部：封面横幅 + 身份行 + 统计块，整体放进一张 AntdvNext Card。 */
-.me__hero.ant-card {
+/* 个人主页头部：模糊头像/封面横幅 + 上移压边的资料卡，参考账户页式布局。 */
+.me__head {
+    display: flex;
     flex: 0 0 auto;
+    flex-direction: column;
     margin-inline: var(--px-page-gutter);
+}
+
+.me__banner {
+    position: relative;
+    height: 176px;
     overflow: hidden;
+    border-radius: var(--px-radius-20);
+    background: var(--px-color-bg-3);
+    color: var(--px-color-text-3);
+    transition: height var(--px-motion-base) var(--px-ease-standard);
+}
+
+/* 滚动后只保留一条工具栏高度的横幅。 */
+.me--compact .me__banner {
+    height: 56px;
+}
+
+/* 未配置封面时用头像放大模糊铺底；封面存在时清晰封面盖在模糊层之上。 */
+.me__banner-blur {
+    position: absolute;
+    transform: scale(1.25);
+    filter: blur(var(--px-media-blur-thick)) saturate(1.3);
+    inset: 0;
+}
+
+.me__banner-cover {
+    position: absolute;
+    inset: 0;
+}
+
+.me__banner-blank {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(
+        120deg,
+        color-mix(in srgb, var(--px-color-brand) 18%, var(--px-color-bg-3)) 0%,
+        var(--px-color-bg-3) 50%,
+        color-mix(in srgb, var(--px-color-pixiv-brand) 18%, var(--px-color-bg-3)) 100%
+    );
+}
+
+.me__banner-fade {
+    position: absolute;
+    background: linear-gradient(
+        180deg,
+        transparent 35%,
+        color-mix(in srgb, var(--px-color-media-stage) 28%, transparent)
+    );
+    pointer-events: none;
+    inset: 0;
+}
+
+.me__banner-bar {
+    position: absolute;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--px-space-8);
+    inset-block-start: 16px;
+    inset-inline: 16px;
+    transition: inset-block-start var(--px-motion-base) var(--px-ease-standard);
+}
+
+.me--compact .me__banner-bar {
+    inset-block-start: 12px;
+}
+
+.me__banner-spacer {
+    flex: 1;
+}
+
+/* 封面上的玻璃胶囊按钮：图标或文字都落在同一条 32px 高的底上。 */
+.me__tool {
+    display: inline-flex;
+    height: 32px;
+    min-width: 32px;
+    align-items: center;
+    justify-content: center;
+    padding: 0 var(--px-space-8);
+    border: 1px solid color-mix(in srgb, var(--px-color-media-ink-1) 22%, transparent);
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--px-color-media-stage) 35%, transparent);
+    color: var(--px-color-media-ink-1);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: var(--px-font-size-12);
+    line-height: 18px;
+    backdrop-filter: blur(var(--px-media-blur-base)) saturate(180%);
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, var(--px-color-media-ink-1) 35%, transparent),
+        var(--px-color-media-shadow-1);
+    transition: background var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.me__tool:hover {
+    background: color-mix(in srgb, var(--px-color-media-stage) 55%, transparent);
+}
+
+.me__tool--text {
+    padding-inline: var(--px-space-12);
+}
+
+.me__tool--danger {
+    color: color-mix(in srgb, var(--px-color-danger-fg) 45%, var(--px-color-media-ink-1));
+}
+
+.me__card {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    max-height: 1200px;
+    flex-direction: column;
+    margin-block-start: -58px;
+    overflow: hidden;
+    padding: 14px 16px 12px;
     border: 1px solid var(--px-color-border-subtle);
     border-radius: var(--px-radius-20);
     background: var(--px-color-bg-1);
-    box-shadow: var(--px-shadow-1);
+    transition:
+        max-height var(--px-motion-base) var(--px-ease-standard),
+        margin-block-start var(--px-motion-base) var(--px-ease-standard),
+        padding-block var(--px-motion-base) var(--px-ease-standard),
+        border-color var(--px-motion-base) var(--px-ease-standard),
+        opacity var(--px-motion-fast) var(--px-ease-standard);
 }
 
-.me__hero :deep(.ant-card-body) {
-    padding: 0;
-}
-
-.me__cover {
-    position: relative;
-    display: flex;
-    width: 100%;
-    max-height: 190px;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    aspect-ratio: 16 / 5;
-    background: linear-gradient(
-        120deg,
-        color-mix(in srgb, var(--px-color-brand) 20%, var(--px-color-bg-2)) 0%,
-        var(--px-color-bg-2) 48%,
-        color-mix(in srgb, var(--px-color-pixiv-brand) 18%, var(--px-color-bg-2)) 100%
-    );
-    color: var(--px-color-text-3);
-}
-
-.me__cover::after {
-    position: absolute;
-    background: linear-gradient(
-        to top,
-        color-mix(in srgb, var(--px-color-bg-1) 70%, transparent),
-        transparent 46%
-    );
-    content: '';
-    inset: 0;
+.me--compact .me__card {
+    max-height: 0;
+    margin-block-start: 0;
+    padding-block: 0;
+    border-color: transparent;
+    opacity: 0;
     pointer-events: none;
-}
-
-.me__cover-empty {
-    position: relative;
-    z-index: 1;
-    display: inline-flex;
-    color: var(--px-color-text-3);
-}
-
-.me__hero-body {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: var(--px-space-16);
-    padding: var(--px-space-12) var(--px-space-24) var(--px-space-24);
-}
-
-.me__topline {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--px-space-12);
-}
-
-.me__title {
-    margin: 0;
-    color: var(--px-color-text-1);
-    font-size: var(--px-font-size-18);
-    font-weight: var(--px-font-weight-bold);
-    letter-spacing: var(--px-tracking-tight);
-}
-
-.me__controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--px-space-8);
-    margin-inline-start: auto;
-}
-
-.me__profile {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--px-space-16);
 }
 
 .me__identity {
     display: flex;
     min-width: 0;
-    flex: 1 1 280px;
-    align-items: center;
-    gap: var(--px-space-16);
+    align-items: flex-start;
+    gap: var(--px-space-12);
 }
 
 .me__profile-avatar {
     position: relative;
     display: inline-flex;
-    width: 76px;
-    height: 76px;
-    flex: 0 0 76px;
+    width: 84px;
+    height: 84px;
+    flex: 0 0 84px;
     align-items: center;
     justify-content: center;
     overflow: hidden;
     border: 3px solid var(--px-color-bg-1);
-    border-radius: var(--px-radius-20);
-    background: linear-gradient(
-        135deg,
-        color-mix(in srgb, var(--px-color-brand) 18%, var(--px-color-bg-3)) 0%,
-        var(--px-color-bg-3) 100%
-    );
-    box-shadow: var(--px-shadow-2);
+    border-radius: 22px;
+    background: var(--px-color-bg-3);
 }
 
 .me__profile-initial {
     color: var(--px-color-brand);
     font-size: var(--px-font-size-22);
+    line-height: 30px;
     font-weight: var(--px-font-weight-bold);
 }
 
@@ -1046,7 +1142,8 @@ onMounted(() => {
     min-width: 0;
     flex: 1 1 auto;
     flex-direction: column;
-    gap: var(--px-space-4);
+    gap: var(--px-space-2);
+    padding-block-start: var(--px-space-4);
 }
 
 .me__identity-skeleton {
@@ -1056,7 +1153,8 @@ onMounted(() => {
 .me__identity-name {
     overflow: hidden;
     color: var(--px-color-text-1);
-    font-size: var(--px-font-size-22);
+    font-size: var(--px-font-size-18);
+    line-height: 26px;
     font-weight: var(--px-font-weight-bold);
     letter-spacing: var(--px-tracking-tight);
     text-overflow: ellipsis;
@@ -1064,19 +1162,18 @@ onMounted(() => {
 }
 
 .me__identity-account {
-    display: inline-flex;
-    align-self: flex-start;
-    padding: 0 var(--px-space-8);
-    border-radius: var(--px-radius-full);
-    background: var(--px-color-bg-2);
-    color: var(--px-color-text-2);
+    overflow: hidden;
+    color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
-    line-height: 20px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .me__identity-note {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .me__identity-note--error {
@@ -1087,35 +1184,121 @@ onMounted(() => {
     margin-inline-start: auto;
 }
 
-/* 统计块：每个指标是一块轻量底板，数值在上、标签在下。 */
+.me__bio {
+    display: -webkit-box;
+    max-height: calc(20px * 4);
+    margin: 10px 0 0;
+    overflow: hidden;
+    color: var(--px-color-text-2);
+    font-size: var(--px-font-size-12);
+    line-height: 20px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+}
+
+/* 统计行：数字在前、标签在后，项间用细竖线分隔；关注/粉丝可点击切页签。 */
 .me__stats {
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--px-space-8);
+    align-items: baseline;
+    gap: 14px;
+    margin-block-start: 10px;
 }
 
 .me__stat {
-    display: flex;
-    min-width: 96px;
-    flex-direction: column;
-    gap: var(--px-space-2);
-    padding: var(--px-space-8) var(--px-space-16);
-    border: 1px solid var(--px-color-border-subtle);
-    border-radius: var(--px-radius-12);
-    background: color-mix(in srgb, var(--px-color-bg-2) 72%, transparent);
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    user-select: none;
+}
+
+.me__stat--static {
+    cursor: default;
 }
 
 .me__stat-value {
     color: var(--px-color-text-1);
-    font-size: var(--px-font-size-18);
+    font-size: var(--px-font-size-16);
     font-variant-numeric: tabular-nums;
     font-weight: var(--px-font-weight-bold);
-    line-height: var(--px-line-height-tight);
+    line-height: 22px;
 }
 
 .me__stat-label {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
+}
+
+.me__stat-sep {
+    width: 1px;
+    height: 12px;
+    align-self: center;
+    background: color-mix(in srgb, var(--px-color-text-3) 20%, transparent);
+}
+
+/* 页签栏：纯文字横排 + 选中下划线，右侧保留收藏可见性切换。 */
+.me__tabs-bar {
+    display: flex;
+    min-height: 36px;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--px-space-16);
+    margin-inline: var(--px-page-gutter);
+}
+
+.me__tabs {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 20px;
+}
+
+.me__tab {
+    position: relative;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--px-color-text-3);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: var(--px-font-size-14);
+    line-height: 20px;
+    white-space: nowrap;
+    transition: color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.me__tab:hover {
+    color: var(--px-color-text-1);
+}
+
+.me__tab--on {
+    color: var(--px-color-text-1);
+    font-weight: var(--px-font-weight-bold);
+}
+
+.me__tab--on::after {
+    position: absolute;
+    bottom: 4px;
+    left: 50%;
+    width: 20px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--px-color-brand);
+    content: '';
+    transform: translateX(-50%);
+}
+
+.me__restrict {
+    margin-inline-start: auto;
 }
 
 /* 列表首屏骨架：与瀑布流同一套列宽节奏，数据到位后只换内容不换版心。 */
@@ -1205,6 +1388,7 @@ onMounted(() => {
 .me__initial {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-bold);
 }
 
@@ -1219,6 +1403,7 @@ onMounted(() => {
     overflow: hidden;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1227,6 +1412,7 @@ onMounted(() => {
     overflow: hidden;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }

@@ -2,7 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import type { PixivAuthorSummary } from '../../contracts'
 import type { PixivUserPage } from '../../contracts'
-import { PxButton, PxEmpty, PxIcon, PxInput, PxStatePanel } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
 import PixivAvatar from './PixivAvatar.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { listPixivAuthors, searchPixivUsers } from '../api/pixiv'
@@ -319,27 +324,39 @@ watch(
         @scroll.passive="handleScroll"
     >
         <header class="pixiv-authors__head">
-            <div>
-                <h2 class="pixiv-authors__title">{{ t('pixiv.section.authors') }}</h2>
-                <p class="pixiv-authors__hint">
-                    {{ t('pixiv.authors.total', { count: total }) }}
-                </p>
+            <div class="pixiv-authors__titles">
+                <span class="pixiv-authors__title-icon" aria-hidden="true">
+                    <PxIcon name="star-filled" :size="20" />
+                </span>
+                <div class="pixiv-authors__titles-text">
+                    <h2 class="pixiv-authors__title">{{ t('pixiv.section.authors') }}</h2>
+                    <p class="pixiv-authors__hint">
+                        {{ t('pixiv.authors.total', { count: total }) }}
+                    </p>
+                </div>
             </div>
-            <PxButton size="small" :loading="loading" @click="load">
-                {{ t('common.refresh') }}
-            </PxButton>
+            <div class="pixiv-authors__actions">
+                <div class="pixiv-authors__search">
+                    <PxIcon class="pixiv-authors__search-icon" name="search" :size="16" />
+                    <PxInput
+                        v-model="searchWord"
+                        :placeholder="t('pixiv.authors.searchPlaceholder')"
+                        @keydown.enter="runSearch"
+                    />
+                </div>
+                <PxButton type="primary" :loading="searchBusy" @click="runSearch">
+                    {{ t('pixiv.authors.search') }}
+                </PxButton>
+                <PxIconButton
+                    :label="t('common.refresh')"
+                    :loading="loading"
+                    :disabled="loading"
+                    @click="load"
+                >
+                    <PxIcon name="refresh" :size="16" />
+                </PxIconButton>
+            </div>
         </header>
-
-        <div class="pixiv-authors__search">
-            <PxInput
-                v-model="searchWord"
-                :placeholder="t('pixiv.authors.searchPlaceholder')"
-                @keydown.enter="runSearch"
-            />
-            <PxButton size="small" :loading="searchBusy" @click="runSearch">
-                {{ t('pixiv.authors.search') }}
-            </PxButton>
-        </div>
 
         <div v-if="searchResults.length > 0" class="pixiv-authors__grid">
             <button
@@ -414,9 +431,17 @@ watch(
                         </span>
                         <span class="pixiv-author-card__name">{{ author.userName }}</span>
                         <span class="pixiv-author-card__meta">
-                            {{ t('pixiv.filter.works', { count: author.works }) }}
+                            {{
+                                t('pixiv.author.works', {
+                                    count: author.works,
+                                })
+                            }}
                             &middot;
-                            {{ t('pixiv.filter.pages', { count: author.localPages }) }}
+                            {{
+                                t('pixiv.author.pages', {
+                                    count: author.localPages,
+                                })
+                            }}
                         </span>
                         <span v-if="!author.online" class="pixiv-author-card__badge">
                             {{ t('pixiv.filter.localOnly') }}
@@ -425,7 +450,7 @@ watch(
                 </div>
             </div>
             <div v-if="hasMore" class="pixiv-authors__more">
-                <PxButton size="small" :loading="loadingMore" @click="loadMore">
+                <PxButton :loading="loadingMore" @click="loadMore">
                     {{ t('pixiv.filter.more') }}
                 </PxButton>
             </div>
@@ -440,64 +465,124 @@ watch(
     min-height: 0;
     flex-direction: column;
     gap: var(--px-space-16);
-    /* 滚动宿主占满整行，细滚动条贴住窗口右缘；内容按页面 gutter 内缩。 */
-    padding: var(--px-space-12) var(--px-page-gutter) var(--px-page-gutter);
+    padding: 0 var(--px-page-gutter) var(--px-page-gutter);
     overflow-y: auto;
 }
 
+/* 页头：图标标题 + 同一行的搜索与刷新，控件统一 40px 高。 */
 .pixiv-authors__head {
     display: flex;
-    align-items: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
-    gap: var(--px-space-16);
+    gap: var(--px-space-12);
+}
+
+.pixiv-authors__titles {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--px-space-12);
+}
+
+.pixiv-authors__title-icon {
+    display: inline-flex;
+    width: var(--px-control-h-md);
+    height: var(--px-control-h-md);
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--px-radius-12);
+    background: color-mix(in srgb, var(--px-color-pixiv-brand) 12%, transparent);
+    color: var(--px-color-pixiv-brand);
+}
+
+.pixiv-authors__titles-text {
+    min-width: 0;
 }
 
 .pixiv-authors__title {
     margin: 0;
-    font-size: var(--px-font-size-22);
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-18);
     font-weight: var(--px-font-weight-bold);
+    letter-spacing: var(--px-tracking-tight);
+    line-height: var(--px-line-height-tight);
 }
 
 .pixiv-authors__hint {
-    margin: var(--px-space-4) 0 0;
+    margin: var(--px-space-2) 0 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-tight);
+}
+
+.pixiv-authors__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-8);
 }
 
 .pixiv-authors__search {
+    position: relative;
     display: flex;
+    width: min(280px, 60vw);
     align-items: center;
-    gap: var(--px-space-8);
-    max-width: 420px;
+}
+
+.pixiv-authors__search-icon {
+    position: absolute;
+    z-index: 1;
+    inset-inline-start: var(--px-space-12);
+    color: var(--px-color-text-3);
+    pointer-events: none;
+}
+
+.pixiv-authors__search :deep(.ant-input) {
+    padding-inline-start: var(--px-space-32);
+    border-radius: var(--px-radius-12);
 }
 
 .pixiv-authors__grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    grid-auto-rows: 164px;
     gap: var(--px-space-12);
 }
 
+/* 作者卡：紧凑的居中资料卡，固定行高下不留下大片空白。 */
 .pixiv-author-card {
     position: relative;
-    /* 长列表的浏览器级窗口化：屏外卡片跳过布局与绘制，滚动到附近再还原。 */
     content-visibility: auto;
-    contain-intrinsic-size: auto 220px;
+    contain-intrinsic-size: auto 164px;
     display: flex;
+    height: 100%;
+    min-width: 0;
     align-items: center;
     flex-direction: column;
-    gap: var(--px-space-8);
-    padding: var(--px-space-16);
+    justify-content: center;
+    gap: var(--px-space-4);
+    padding: var(--px-space-12);
     border: 1px solid var(--px-color-border-subtle);
     border-radius: var(--px-radius-16);
     background: var(--px-color-bg-1);
     color: var(--px-color-text-1);
     cursor: pointer;
     text-align: center;
-    transition: border-color var(--px-motion-fast) var(--px-ease-standard);
+    transition:
+        border-color var(--px-motion-fast) var(--px-ease-standard),
+        box-shadow var(--px-motion-fast) var(--px-ease-standard);
 }
 
 .pixiv-author-card:hover {
-    border-color: var(--px-color-brand);
+    border-color: color-mix(in srgb, var(--px-color-brand) 35%, transparent);
+    box-shadow: var(--px-shadow-1);
+}
+
+.pixiv-author-card:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .pixiv-author-card__avatar {
@@ -505,17 +590,19 @@ watch(
     display: flex;
     width: 64px;
     height: 64px;
+    flex: 0 0 64px;
     align-items: center;
     justify-content: center;
     margin-bottom: var(--px-space-4);
+    overflow: hidden;
     border-radius: var(--px-radius-full);
     background: var(--px-color-bg-2);
     color: var(--px-color-text-3);
-    overflow: hidden;
 }
 
 .pixiv-author-card__initial {
     font-size: var(--px-font-size-22);
+    line-height: 30px;
     font-weight: var(--px-font-weight-bold);
 }
 
@@ -524,21 +611,31 @@ watch(
     overflow: hidden;
     font-size: var(--px-font-size-14);
     font-weight: var(--px-font-weight-medium);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .pixiv-author-card__meta {
+    max-width: 100%;
+    overflow: hidden;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .pixiv-author-card__badge {
+    position: absolute;
     padding: 0 var(--px-space-8);
-    border: 1px solid var(--px-color-border-subtle);
     border-radius: var(--px-radius-full);
+    background: var(--px-color-bg-2);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-11);
+    line-height: 20px;
+    inset-block-start: var(--px-space-8);
+    inset-inline-end: var(--px-space-8);
 }
 
 .pixiv-authors__more {

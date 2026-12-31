@@ -1,9 +1,5 @@
-import {
-    textValue,
-    type TaskStatus,
-    type TaskSummary,
-    type TaskTerminalStatus,
-} from '../../contracts'
+import type { TaskStatus, TaskSummary, TaskTerminalStatus } from '../../contracts'
+import { textValue } from '../../contracts/text-value'
 import { t } from '../../util/i18n'
 
 /** 任务中心的分组键：进行中、已完成、失败或取消。 */
@@ -89,6 +85,7 @@ export function taskProgressText(task: TaskSummary): string {
 const taskErrorKeys: Record<string, string> = {
     IMPORT_FAILED: 'tasks.error.importFailed',
     PIXIV_AUTH_REQUIRED: 'tasks.error.pixivAuth',
+    PIXIV_SYNC_FAILED: 'tasks.error.pixivSyncFailed',
 }
 
 /**
@@ -132,6 +129,21 @@ export function taskResultText(task: TaskSummary): string | null {
             works: record.works,
             pages: typeof record.pages === 'number' ? record.pages : 0,
             remaining: typeof record.remaining === 'number' ? record.remaining : 0,
+        })
+    }
+    if (task.type === 'pixiv-download' && typeof record.works === 'number') {
+        const pages = typeof record.pages === 'number' ? record.pages : 0
+        if (record.partial === true && typeof record.missingPages === 'number') {
+            return t('tasks.result.pixivDownloadPartial', {
+                works: record.works,
+                pages,
+                missing: record.missingPages,
+            })
+        }
+        return t('tasks.result.pixivDownload', {
+            works: record.works,
+            pages,
+            failed: typeof record.failed === 'number' ? record.failed : 0,
         })
     }
     if (task.type === 'pixiv-sync' && typeof record.linked === 'number') {

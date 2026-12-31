@@ -1,23 +1,7 @@
-import { pinyin } from 'pinyin-pro'
-import type { AppDatabase } from '../database'
-
-/** 一条标签的拼音索引。 */
-interface TagPinyinEntry {
-    /** 标签 ID */
-    readonly id: string
-    /** 原文 + 显示名，已转小写 */
-    readonly text: string
-    /** 全拼，不含声调与空格 */
-    readonly full: string
-    /** 首字母串 */
-    readonly initials: string
-}
-
-/** 索引缓存：按数据库实例隔离，签名变化时整体重建。 */
-const cache = new WeakMap<AppDatabase, { signature: string; entries: TagPinyinEntry[] }>()
+import type { TagRow } from './tags'
 
 /**
- * 判断关键词是否包含 ASCII 字母（只有这类输入才需要拼音匹配）。
+ * 判断关键词是否包含 ASCII 字母。
  *
  * @param keyword 搜索词
  * @returns 是否含 ASCII 字母
@@ -36,64 +20,67 @@ function normalize(value: string): string {
     return value.toLowerCase().replace(/[\s'’·_-]+/g, '')
 }
 
+/** 动态加载的 pinyin 函数；按需加载避免把数百 KB 词典拖进启动路径。 */
+let pinyinLoader: Promise<(typeof import('pinyin-pro'))['pinyin']> | null = null
+
+/** 标签文本 → 全拼/首字母缓存（上限避免长会话无限增长）。 */
+const pinyinCache = new Map<string, { full: string; first: string }>()
+const pinyinCacheLimit = 4_000
+
 /**
- * 读取并缓存全部标签的拼音索引。
+ * 计算一段文本的全拼与首字母，结果带缓存。
  *
- * 标签总数在几千量级，一次全量转换后按签名复用；新增或改名会改变签名，
- * 下次搜索自动重建。
- *
- * @param database 应用数据库
- * @returns 拼音索引条目
+ * @param text 原文
+ * @returns 全拼与首字母（已去空白）
  */
-function loadIndex(database: AppDatabase): TagPinyinEntry[] {
-    const signatureRow = database
-        .prepare(
-            'SELECT COUNT(*) AS total, COALESCE(MAX(updated_at), 0) AS latest, COALESCE(SUM(updated_at), 0) AS checksum FROM global_tags',
-        )
-        .get() as { total: number; latest: number; checksum: number }
-    const signature = `${String(signatureRow.total)}:${String(signatureRow.latest)}:${String(signatureRow.checksum)}`
-    const cached = cache.get(database)
-    if (cached?.signature === signature) {
-        return cached.entries
+async function pinyinOf(text: string): Promise<{ full: string; first: string }> {
+    const cached = pinyinCache.get(text)
+    if (cached) {
+        return cached
     }
-    const rows = database
-        .prepare('SELECT id, name, display_name FROM global_tags')
-        .all() as unknown as { id: string; name: string; display_name: string }[]
-    const entries: TagPinyinEntry[] = rows.map((row) => {
-        const text = `${row.name} ${row.display_name}`.toLowerCase()
-        const chars = pinyin(text, { toneType: 'none', type: 'array' })
-        const initials = pinyin(text, { pattern: 'first', toneType: 'none', type: 'array' })
-        return {
-            id: row.id,
-            text,
-            full: chars.join('').replace(/\s+/g, ''),
-            initials: initials.join('').replace(/\s+/g, ''),
+    pinyinLoader ??= import('pinyin-pro').then((module) => module.pinyin)
+    const pinyin = await pinyinLoader
+    const chars = pinyin(text, { toneType: 'none', type: 'array' })
+    const initials = pinyin(text, { pattern: 'first', toneType: 'none', type: 'array' })
+    const value = {
+        full: chars.join('').replace(/\s+/g, ''),
+        first: initials.join('').replace(/\s+/g, ''),
+    }
+    if (pinyinCache.size >= pinyinCacheLimit) {
+        const oldest = pinyinCache.keys().next().value
+        if (oldest !== undefined) {
+            pinyinCache.delete(oldest)
         }
-    })
-    cache.set(database, { signature, entries })
-    return entries
+    }
+    pinyinCache.set(text, value)
+    return value
 }
 
 /**
  * 按拼音或首字母匹配标签，返回命中的标签 ID。
  *
- * @param database 应用数据库
+ * 复用调用方已经取到的标签列表，避免为拼音查询再执行一遍全库标签聚合；
+ * pinyin-pro 按需加载，结果按标签文本缓存。
+ *
+ * @param tags 当前已聚合的标签列表
  * @param keyword 搜索词
- * @returns 命中的标签 ID；没有拼音命中时返回空数组
+ * @returns 命中的标签 ID
  */
-export function findTagIdsByPinyin(database: AppDatabase, keyword: string): string[] {
+export async function findTagIdsByPinyin(
+    tags: readonly TagRow[],
+    keyword: string,
+): Promise<string[]> {
     const query = normalize(keyword)
     if (query === '') {
         return []
     }
+    const lowerKeyword = keyword.toLowerCase()
     const ids: string[] = []
-    for (const entry of loadIndex(database)) {
-        if (
-            entry.text.includes(keyword.toLowerCase()) ||
-            entry.full.includes(query) ||
-            entry.initials.includes(query)
-        ) {
-            ids.push(entry.id)
+    for (const tag of tags) {
+        const text = `${tag.name} ${tag.displayName}`.toLowerCase()
+        const { full, first } = await pinyinOf(text)
+        if (text.includes(lowerKeyword) || full.includes(query) || first.includes(query)) {
+            ids.push(tag.id)
             if (ids.length >= 2000) {
                 break
             }

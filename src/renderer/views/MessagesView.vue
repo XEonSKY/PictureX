@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { SystemMessage } from '../contracts'
-import {
-    PxButton,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxPageHeader,
-    PxStatePanel,
-    PxSwitch,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPageHeader from '../design-system/components/PxPageHeader.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
+import PxSwitch from '../design-system/components/PxSwitch.vue'
 import {
     deleteSystemMessage,
     listSystemMessages,
@@ -411,17 +409,20 @@ onBeforeUnmount(() => {
     gap: var(--px-space-8);
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .messages__notice {
     margin: 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .messages__loading {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .messages__list {
@@ -515,6 +516,7 @@ onBeforeUnmount(() => {
     overflow: hidden;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -532,6 +534,7 @@ onBeforeUnmount(() => {
     margin-inline-start: auto;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }

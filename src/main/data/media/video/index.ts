@@ -1,16 +1,16 @@
 /**
  * 视频播放准备：编码探测、可播放判断、转码参数、进度解析、编码器选择与转码队列。
  */
-export { parseFfprobeOutput, parseFfprobeSeconds, probeVideoFile } from './probe'
+export { parseFfmpegProbeOutput, probeVideoFile } from './probe'
 export type { VideoProbe } from './probe'
 export { containerFamily, isChromiumPlayable, resolvePlaybackMode } from './playback'
 export {
     clearEncoderCache,
     detectAvailableEncoders,
-    hardwareVideoArgSets,
     parseEncoderListing,
     selectVideoEncoder,
     softwareEncoder,
+    videoEncoderArgSets,
 } from './encoders'
 export type { VideoEncoderChoice } from './encoders'
 export {
@@ -34,4 +34,4 @@ export {
     VideoTranscodeQueue,
 } from './transcode'
 export type { VideoTranscodeRequest } from './transcode'
-export { getVideoSprite, videoSpriteCachePath } from './sprite'
+export { getVideoSprite } from './sprite'

@@ -54,9 +54,6 @@ const imageExtensions: ReadonlySet<string> = new Set([
 /** 视频扩展名。 */
 const videoExtensions: ReadonlySet<string> = new Set(['mp4', 'mov', 'webm', 'mkv'])
 
-/** 动图帧与转码产物可落盘的常用图片扩展名。 */
-const commonImageExtensions: ReadonlySet<string> = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif'])
-
 /** MIME 到扩展名的映射，用于按响应类型推导落盘后缀。 */
 const extensionByMime: Readonly<Record<string, string>> = {
     'image/jpeg': 'jpg',
@@ -78,20 +75,6 @@ const JPG_MIME_ALIAS = 'image/jpg'
  */
 function normalizeExtension(ext: string): string {
     return ext.toLowerCase().replace(/^\./, '')
-}
-
-/**
- * 常用图片扩展名转 MIME。
- *
- * 只接受 jpg、jpeg、png、webp、gif，与动图帧、转码产物的既有落盘范围一致；
- * 其他扩展名返回 null，由调用方保留各自的回落值。
- *
- * @param ext 扩展名，可带点
- * @returns MIME 类型；不在常用图片范围内返回 null
- */
-export function commonImageExtensionToMime(ext: string): string | null {
-    const normalized = normalizeExtension(ext)
-    return commonImageExtensions.has(normalized) ? (mimeByExtension[normalized] ?? null) : null
 }
 
 /**

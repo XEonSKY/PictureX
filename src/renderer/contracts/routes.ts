@@ -3,6 +3,7 @@ import {
     albumCoverBodySchema,
     albumIdSchema,
     albumListQuerySchema,
+    albumInfoStatsSchema,
     albumPageSchema,
     albumParamsSchema,
     albumSummarySchema,
@@ -49,7 +50,6 @@ import {
     pageQuerySchema,
     probeAlbumFolderBodySchema,
     probeAlbumFolderSchema,
-    pixivAssetSyncBodySchema,
     renameAlbumTagBodySchema,
     pixivAuthorDetailSchema,
     pixivAuthorPageSchema,
@@ -66,7 +66,6 @@ import {
     pixivDownloadBodySchema,
     pixivExportResultSchema,
     pixivImportResultSchema,
-    pixivLibrarySyncSchema,
     pixivFeedQuerySchema,
     pixivSearchQuerySchema,
     pixivSearchSuggestQuerySchema,
@@ -80,12 +79,9 @@ import {
     pixivSpotlightArticleSchema,
     pixivUserSearchQuerySchema,
     pixivBookmarkTagsSchema,
-    pixivFillBodySchema,
-    pixivFillResultSchema,
     pixivFollowBodySchema,
     pixivFollowResultSchema,
     pixivIllustDetailSchema,
-    pixivIllustPageSchema,
     pixivImageBodySchema,
     pixivImageResultSchema,
     pixivAuthCodeBodySchema,
@@ -97,10 +93,7 @@ import {
     pixivOnlineWorksQuerySchema,
     pixivOverviewSchema,
     pixivProfileRefreshBodySchema,
-    pixivRestoreBodySchema,
-    pixivRestoreResultSchema,
     pixivStatusSchema,
-    pixivSyncBodySchema,
     pixivTagCoversBodySchema,
     pixivTagDetailSchema,
     pixivTagIconsSchema,
@@ -110,7 +103,6 @@ import {
     pixivWorkPageSchema,
     pixivWorksQuerySchema,
     pixivWorkTagListSchema,
-    purgeThumbnailsResultSchema,
     purgeTrashBodySchema,
     purgeTrashResultSchema,
     removedAlbumSchema,
@@ -124,7 +116,6 @@ import {
     setPixivWorkTagsBodySchema,
     settingsSchema,
     sortDirectionSchema,
-    startAlbumAnalyzeSchema,
     importPreviewBodySchema,
     importPreviewSchema,
     startImportBodySchema,
@@ -153,8 +144,6 @@ import {
     videoPlaybackSchema,
     videoSpriteSchema,
     videoTranscodeCancelSchema,
-    warmThumbnailsBodySchema,
-    warmThumbnailsResultSchema,
 } from './schemas'
 import { defineRoute, type RouteSchema } from './router'
 import type { RouteTimeoutClass } from './route-timeouts'
@@ -163,7 +152,6 @@ import type { RouteTimeoutClass } from './route-timeouts'
 export type { RouteTimeoutClass }
 
 // 补全结果的 schema 供引擎与渲染层直接复用，避免各自重复声明。
-export { pixivRestoreResultSchema }
 
 /**
  * 声明一条带超时语义的命令。
@@ -188,17 +176,19 @@ export const healthRoute = defineRoute({
 })
 
 /** 相册列表路由：支持关键词搜索与排序。 */
-export const listAlbumsRoute = defineRoute({
+export const listAlbumsRoute = defineTimedRoute({
     command: 'listAlbums',
     query: albumListQuerySchema,
     response: albumPageSchema,
+    timeout: 'long',
 })
 
-/** 创建相册路由。 */
-export const createAlbumRoute = defineRoute({
+/** 创建相册路由；关联/大目录扫描耗时，按长耗时路由登记。 */
+export const createAlbumRoute = defineTimedRoute({
     command: 'createAlbum',
     body: createAlbumBodySchema,
     response: albumSummarySchema,
+    timeout: 'long',
 })
 
 /** 相册文件夹探测路由：关联前判断目录是否存在、是否已有相册数据。 */
@@ -208,8 +198,8 @@ export const probeAlbumFolderRoute = defineRoute({
     response: probeAlbumFolderSchema,
 })
 
-/** 资产列表路由。 */
-export const listAssetsRoute = defineRoute({
+/** 资产列表路由；大相册筛选走查询 worker，长耗时按长超时处理。 */
+export const listAssetsRoute = defineTimedRoute({
     command: 'listAssets',
     params: z.object({ albumId: albumIdSchema }),
     query: pageQuerySchema.extend({
@@ -225,10 +215,11 @@ export const listAssetsRoute = defineRoute({
         offset: z.coerce.number().int().min(0).max(1_000_000).optional(),
     }),
     response: assetPageSchema,
+    timeout: 'long',
 })
 
 /** 全局图库资产路由。 */
-export const listLibraryAssetsRoute = defineRoute({
+export const listLibraryAssetsRoute = defineTimedRoute({
     command: 'listLibraryAssets',
     query: pageQuerySchema.extend({
         favorite: z.enum(['true', 'false']).optional(),
@@ -240,6 +231,7 @@ export const listLibraryAssetsRoute = defineRoute({
         pixiv: z.enum(['true', 'false']).optional(),
     }),
     response: assetPageSchema,
+    timeout: 'long',
 })
 
 /** 相册重命名路由。 */
@@ -259,11 +251,12 @@ export const setAlbumPixivModeRoute = defineRoute({
 })
 
 /** 相册形态转换路由：关联相册与内置相册互相转换。 */
-export const setAlbumKindRoute = defineRoute({
+export const setAlbumKindRoute = defineTimedRoute({
     command: 'setAlbumKind',
     params: albumParamsSchema,
     body: setAlbumKindBodySchema,
     response: albumSummarySchema,
+    timeout: 'long',
 })
 
 /** 关联外部文件路由：内置查看器打开的文件自动进入全局相册。 */
@@ -274,17 +267,19 @@ export const linkExternalFileRoute = defineRoute({
 })
 
 /** 关联相册校验路由：处理已消失的文件。 */
-export const verifyLinkedAlbumRoute = defineRoute({
+export const verifyLinkedAlbumRoute = defineTimedRoute({
     command: 'verifyLinkedAlbum',
     params: albumParamsSchema,
     response: verifyLinkedAlbumSchema,
+    timeout: 'long',
 })
 
 /** 关联相册重新扫描路由：登记新文件并解除失效文件。 */
-export const rescanLinkedAlbumRoute = defineRoute({
+export const rescanLinkedAlbumRoute = defineTimedRoute({
     command: 'rescanLinkedAlbum',
     params: albumParamsSchema,
     response: rescanLinkedAlbumSchema,
+    timeout: 'long',
 })
 
 /** 相册移除路由。 */
@@ -338,13 +333,15 @@ export const getAssetMediaRoute = defineRoute({
 })
 
 /** 资产缩略图数据路由：供桌面协议按档位读取 JPEG 字节。 */
-export const getAssetThumbnailRoute = defineRoute({
+export const getAssetThumbnailRoute = defineTimedRoute({
     command: 'getAssetThumbnail',
     params: assetParamsSchema.extend({ size: z.coerce.number().pipe(thumbnailSizeSchema) }),
     query: z.object({
         /** 只查询 pack 版本与回退标记，不返回图片字节 */
         meta: z.enum(['true']).optional(),
     }),
+    // 按需生成缩略图要解码大图再编码，慢盘/冷缓存下可能超过 8 秒，不能按普通读请求超时。
+    timeout: 'long',
     response: z.object({
         /** 原始 JPEG 字节；仅查询元信息时为 null */
         bytes: z
@@ -395,20 +392,6 @@ export const getAssetPixivRoute = defineRoute({
     command: 'getAssetPixiv',
     params: assetParamsSchema,
     response: assetPixivSchema,
-})
-
-/**
- * 单作品 Pixiv 同步路由：同步执行一次上游详情，不进任务中心。
- *
- * 本地已有完整作品信息且未要求 refresh 时直接返回本地结果，不请求上游；
- * 失败重试与超时都沿用 Pixiv 客户端的既有节奏，因此按长耗时路由登记。
- */
-export const syncAssetPixivRoute = defineTimedRoute({
-    command: 'syncAssetPixiv',
-    params: assetParamsSchema,
-    body: pixivAssetSyncBodySchema,
-    response: assetPixivSchema,
-    timeout: 'long',
 })
 
 /**
@@ -537,28 +520,11 @@ export const statPathRoute = defineRoute({
     response: fsStatSchema,
 })
 
-/** 启动相册分析任务路由：按相册待分析状态补齐缩略图与 pHash。 */
-export const startAlbumAnalyzeRoute = defineRoute({
-    command: 'startAlbumAnalyze',
+/** 相册信息统计路由：分析进度与本地 Pixiv 数据覆盖。 */
+export const getAlbumInfoStatsRoute = defineRoute({
+    command: 'getAlbumInfoStats',
     params: albumParamsSchema,
-    response: startAlbumAnalyzeSchema,
-})
-
-/** 缩略图预热路由。 */
-export const warmThumbnailsRoute = defineTimedRoute({
-    command: 'warmThumbnails',
-    params: albumParamsSchema,
-    body: warmThumbnailsBodySchema,
-    response: warmThumbnailsResultSchema,
-    timeout: 'long',
-})
-
-/** 缩略图清理路由。 */
-export const purgeThumbnailsRoute = defineTimedRoute({
-    command: 'purgeThumbnails',
-    params: albumParamsSchema,
-    response: purgeThumbnailsResultSchema,
-    timeout: 'long',
+    response: albumInfoStatsSchema,
 })
 
 /** 系统信息路由。 */
@@ -692,13 +658,6 @@ export const importTagsRoute = defineRoute({
     response: importTagsResultSchema,
 })
 
-/** Pixiv 资料库路由。 */
-export const listPixivLibraryRoute = defineRoute({
-    command: 'listPixivLibrary',
-    query: pageQuerySchema,
-    response: pixivIllustPageSchema,
-})
-
 /** Pixiv 作品列表路由：按本地作品缓存分页，支持搜索、作者/标签过滤与排序。 */
 export const listPixivWorksRoute = defineRoute({
     command: 'listPixivWorks',
@@ -775,13 +734,6 @@ export const importPixivRoute = defineTimedRoute({
     timeout: 'long',
 })
 
-/** Pixiv 资料库同步路由：按需轻量更新，同步返回结果，不创建任务。 */
-export const syncPixivLibraryRoute = defineTimedRoute({
-    command: 'syncPixivLibrary',
-    response: pixivLibrarySyncSchema,
-    timeout: 'long',
-})
-
 /**
  * Pixiv 图片代理路由：按用途落对应缓存分区并返回签名地址。
  *
@@ -839,30 +791,12 @@ export const convertUgoiraRoute = defineTimedRoute({
     timeout: 'long',
 })
 
-/**
- * 相册内手动补全缺页原图路由。
- *
- * 同步只同步元数据，缺页原图由用户在这里显式触发，可能耗时数十秒。
- */
-export const fillPixivPagesRoute = defineTimedRoute({
-    command: 'fillPixivPages',
-    params: z.object({ albumId: albumIdSchema }),
-    body: pixivFillBodySchema,
-    response: pixivFillResultSchema,
+/** Pixiv 批量下载路由：请求返回任务 ID，进度与结果在任务中心查看。 */
+export const downloadPixivWorksRoute = defineTimedRoute({
+    command: 'downloadPixivWorks',
+    body: pixivDownloadBodySchema,
+    response: startLongTaskSchema,
     timeout: 'long',
-})
-
-/**
- * 本地图缺失时的在线补全路由。
- *
- * 只处理被标记为文件缺失的资产，结果进任务中心（返回 taskId）并可显示逐页进度；
- * 与缺页补全的区别是不依赖上游分页地址，且可只取缩略图。只在用户显式触发时联网。
- */
-export const restoreMissingPixivRoute = defineRoute({
-    command: 'restoreMissingPixiv',
-    params: z.object({ albumId: albumIdSchema }),
-    body: pixivRestoreBodySchema,
-    response: z.object({ taskId: z.string().min(1) }),
 })
 
 /** Pixiv 作品标签查询路由：上游标签与用户自定义标签合并返回。 */
@@ -1109,21 +1043,6 @@ export const listPixivRelatedRoute = defineRoute({
     response: pixivOnlineWorkPageSchema,
 })
 
-/**
- * Pixiv 批量下载路由：按作品 ID 下载原图到相册或文件夹。
- *
- * 相册目标复用页级断点，已成功页在任务重启后直接跳过；完成后按页数与字节校验，
- * 不完整时结果带 partial / partialIllustIds / missingPages。
- * 单次最多 200 个作品，下载与转码都可能耗时，按长耗时路由登记。
- */
-export const downloadPixivWorksRoute = defineTimedRoute({
-    command: 'downloadPixivWorks',
-    body: pixivDownloadBodySchema,
-    // 下载进任务中心：请求只返回 taskId，进度与结果在任务中心查看。
-    response: startLongTaskSchema,
-    timeout: 'long',
-})
-
 /** 设置读取路由。 */
 export const getSettingsRoute = defineRoute({
     command: 'getSettings',
@@ -1295,14 +1214,6 @@ export const testPixivConnectionRoute = defineRoute({
 export const logoutPixivRoute = defineRoute({
     command: 'logoutPixiv',
     response: pixivStatusSchema,
-})
-
-/** Pixiv 同步路由。 */
-export const syncPixivRoute = defineRoute({
-    command: 'syncPixiv',
-    params: albumParamsSchema,
-    body: pixivSyncBodySchema,
-    response: startLongTaskSchema,
 })
 
 /** 回收站清理路由。 */

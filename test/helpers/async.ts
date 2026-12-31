@@ -51,6 +51,10 @@ export async function waitUntil(
  * @returns 探测到的值
  * @throws {Error} 超时仍未返回非空值时抛出
  */
+/**
+ * 公开接口。
+ * @public
+ */
 export async function waitForValue<T>(
     probe: () => Promise<T | null | undefined> | T | null | undefined,
     options: WaitUntilOptions = {},

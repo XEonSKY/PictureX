@@ -3,12 +3,9 @@
  * 单独取一份摘要作为展示覆盖项，直到列表位置发生变化。
  */
 import { computed, ref, watch } from 'vue'
-import { getAssetThumbnailRoute, type AssetSummary } from '../../contracts'
+import type { AssetSummary } from '../../contracts'
+import { thumbMediumSize } from '../../contracts/thumbnail-sizes'
 import { getAssetInfo } from '../api/assets'
-import { createRequest, requestData } from '../api/core'
-
-/** 分P 跳转取预览图时使用的缩略图档位：够看清整页，又不必取回原图。 */
-const PINNED_THUMB_SIZE = 1024
 
 /** 覆盖项依赖。 */
 export interface ViewerPinnedOptions {
@@ -20,8 +17,6 @@ export interface ViewerPinnedOptions {
     readonly baseCurrent: () => AssetSummary | null
     /** 切换到宿主列表下标。 */
     readonly navigateTo: (index: number) => void
-    /** 收起详情/标签/相似抽屉。 */
-    readonly closePanels: () => void
 }
 
 /** 创建展示覆盖项组合式。 */
@@ -46,16 +41,12 @@ export function useViewerPinnedAsset(options: ViewerPinnedOptions) {
      * @param seq 资产序号
      * @returns 可用于查看器展示的资产摘要
      */
-    async function fetchPinnedSummary(albumId: string, seq: number): Promise<AssetSummary> {
+    async function fetchPinnedSummary(albumId: number, seq: number): Promise<AssetSummary> {
         const info = await getAssetInfo(albumId, seq)
-        const thumb = await requestData<{ data: string | null }>(
-            createRequest(getAssetThumbnailRoute, {
-                albumId,
-                seq,
-                size: PINNED_THUMB_SIZE,
-            }),
-        )
-        const thumbUrl = thumb.data === null ? null : 'data:image/jpeg;base64,' + thumb.data
+        // 直接使用摘要里已签名的缩略图地址，不再经 IPC 拉回 1200 档字节。
+        const thumbUrl = info.thumbUrl ?? null
+        const thumbUrls =
+            info.thumbUrls ?? (thumbUrl === null ? null : { [thumbMediumSize]: thumbUrl })
         return {
             id: info.id,
             albumId: info.albumId,
@@ -69,7 +60,7 @@ export function useViewerPinnedAsset(options: ViewerPinnedOptions) {
             addedAt: info.addedAt,
             favorite: false,
             thumbUrl,
-            thumbUrls: thumbUrl === null ? null : { [PINNED_THUMB_SIZE]: thumbUrl },
+            thumbUrls,
             previewUrl: info.previewUrl ?? null,
             originalUrl: info.originalUrl ?? null,
         }
@@ -122,8 +113,6 @@ export function useViewerPinnedAsset(options: ViewerPinnedOptions) {
             // 列表位置变化后旧摘要请求失效，防止它把视图拉回覆盖项。
             pinnedToken += 1
             pinnedAsset.value = null
-            // 宿主换的是另一张图：详情抽屉收起，下次打开按新资产重新决定默认页。
-            options.closePanels()
         },
     )
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxTabs, type PxTabItem } from '../../design-system'
+import PxTabs from '../../design-system/components/PxTabs.vue'
+import type { PxTabItem } from '../../design-system/components/types.ts'
 import { t } from '../../util/i18n'
 import type { AlbumTab } from './types'
 

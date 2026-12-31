@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
-import { PxButton, PxIcon, vPxScrollbar } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import { vPxScrollbar } from '../../design-system/scrollbar'
 import type { AppNavItem } from '../types'
 
 /** PxIcon 接受的图标名类型。 */
@@ -524,6 +526,7 @@ function onPointerUp(event: PointerEvent): void {
 
 .app-nav--compact .app-nav__label {
     font-size: var(--px-font-size-11);
+    line-height: 16px;
 }
 
 /* 触控设备把点按目标再放大一档，并去掉 300ms 点击高亮。 */
@@ -544,6 +547,7 @@ function onPointerUp(event: PointerEvent): void {
 
 .app-nav--compact .app-nav__label {
     font-size: var(--px-font-size-11);
+    line-height: 16px;
 }
 
 @media (min-width: 840px) {

@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type { PixivCachePartition, PixivCacheStats } from '../../../contracts'
-import { PxCheckbox, PxDialog, PxIcon, PxIconButton } from '../../../design-system'
+import PxCheckbox from '../../../design-system/components/PxCheckbox.vue'
+import PxDialog from '../../../design-system/components/PxDialog.vue'
+import PxIcon from '../../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../../design-system/components/PxIconButton.vue'
 import SettingsSection from '../../../components/settings/SettingsSection.vue'
 import { formatBytes } from '../../../util/format'
 import { t } from '../../../util/i18n'
@@ -171,12 +174,14 @@ onMounted(() => {
     margin: 0;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .pixiv-cache__error {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .pixiv-cache__list {
@@ -194,6 +199,7 @@ onMounted(() => {
     justify-content: space-between;
     gap: var(--px-space-12);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .pixiv-cache__meta {
@@ -218,5 +224,6 @@ onMounted(() => {
 .pixiv-cache__ok {
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { AlbumSummary } from '../../contracts'
-import { PxIcon, PxIconButton } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
 import { renameAlbum } from '../../util/engine'
 import { t } from '../../util/i18n'
 import CoverPickerDialog from '../CoverPickerDialog.vue'
@@ -124,5 +125,6 @@ function onCoverUpdated(album: AlbumSummary): void {
     margin: var(--px-space-8) 0 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

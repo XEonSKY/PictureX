@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PxButton, PxIcon, PxIconButton, PxToolbar } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
 import AssetViewSwitch from '../../components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import PixivBulkBar from './PixivBulkBar.vue'
@@ -26,8 +29,6 @@ const props = defineProps<{
     id: string
     /** 所在页签是否可见；不可见时不请求上游，避免白烧配额 */
     active: boolean
-    /** 同步进行中：不自动重载，保持列表稳定 */
-    syncing?: boolean
 }>()
 
 /** 组件事件。 */
@@ -186,19 +187,17 @@ function downloadSelected(): void {
                     @download="downloadSelected"
                     @clear="clear"
                 />
-                <PxIconButton
-                    :label="t('common.refresh')"
-                    size="small"
-                    :disabled="loading"
-                    @click="refresh"
-                >
+                <PxIconButton :label="t('common.refresh')" :disabled="loading" @click="refresh">
                     <PxIcon name="refresh" :size="16" />
                 </PxIconButton>
-                <AssetViewSwitch :model-value="layout" @update:model-value="onLayoutChange" />
+                <AssetViewSwitch
+                    size="md"
+                    :model-value="layout"
+                    @update:model-value="onLayoutChange"
+                />
             </template>
         </PxToolbar>
 
-        <p v-if="syncing" class="online__hint">{{ t('pixiv.online.syncingHint') }}</p>
         <PixivGridView
             :items="cards"
             :layout="layout"
@@ -229,7 +228,7 @@ function downloadSelected(): void {
             @recovered="emit('recovered')"
         >
             <template #empty-actions>
-                <PxButton size="small" :loading="loading" @click="load">
+                <PxButton :loading="loading" @click="load">
                     {{ t('common.refresh') }}
                 </PxButton>
             </template>
@@ -253,13 +252,16 @@ function downloadSelected(): void {
 }
 
 .online__count {
-    padding: 0 var(--px-space-8);
-    border-radius: var(--px-radius-8);
+    display: inline-flex;
+    height: 24px;
+    align-items: center;
+    padding: 0 var(--px-space-12);
+    border-radius: var(--px-radius-full);
     background: var(--px-color-bg-2);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
     font-variant-numeric: tabular-nums;
-    line-height: 20px;
+    line-height: 24px;
 }
 
 .online__bar {
@@ -276,6 +278,7 @@ function downloadSelected(): void {
 .online__bar-text {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -283,12 +286,14 @@ function downloadSelected(): void {
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .online__alert {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .online__scroll {
@@ -329,6 +334,7 @@ function downloadSelected(): void {
     gap: var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 到底是一段明确的结束态，不再转圈。 */

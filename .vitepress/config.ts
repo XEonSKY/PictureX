@@ -8,13 +8,13 @@ export default defineConfig({
     lang: 'zh-CN',
     base,
     srcDir: 'docs',
-    cacheDir: '.dev/vitepress/cache',
+    cacheDir: '.agents/vitepress/cache',
     outDir: 'dist/out/docs',
     cleanUrls: true,
     lastUpdated: true,
-    head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/logo-small.svg' }]],
+    head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' }]],
     themeConfig: {
-        logo: '/logo-small.svg',
+        logo: '/logo.svg',
         nav: [
             { text: '指南', link: '/guide/' },
             { text: '常见问题', link: '/guide/faq' },
@@ -33,7 +33,6 @@ export default defineConfig({
                     text: '进阶',
                     items: [
                         { text: 'Pixiv', link: '/guide/pixiv' },
-                        { text: '应用外壳与基础组件', link: '/guide/app-shell' },
                         { text: '设置与数据', link: '/guide/settings' },
                     ],
                 },

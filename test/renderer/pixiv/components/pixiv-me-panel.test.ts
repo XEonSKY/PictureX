@@ -35,7 +35,9 @@ const USER_STRIDE = 56 + 4
 const FOLLOW_TOTAL = 420
 
 /** 一页用户条数，与组件内的单页条数一致。 */
-const USER_PAGE = 60
+const USER_PAGE = 30
+/** 历史列表一次渲染的窗口条数（与组件内一致）。 */
+const HISTORY_PAGE = 60
 
 /**
  * 构造账号资料。
@@ -49,6 +51,7 @@ function me(followingCount: number, followerCount: number): PixivMe {
         userId: '42',
         userName: '账号',
         account: 'account',
+        comment: '',
         avatarUrl: null,
         avatarLocalUrl: null,
         coverUrl: null,
@@ -161,6 +164,41 @@ describe('Pixiv 我的面板列表窗口化', () => {
         mocks.listPixivBookmarkTags.mockResolvedValue({ items: [] })
     })
 
+    it('收藏页签读取收藏列表并把作品交给卡片网格', async () => {
+        mocks.getPixivMe.mockResolvedValue(me(10, 20))
+        mocks.listMyPixivBookmarks.mockResolvedValue({
+            items: [
+                {
+                    illustId: '123456',
+                    title: '收藏作品',
+                    userName: '画师',
+                    userId: '42',
+                    pageCount: 2,
+                    thumbUrl: 'https://img/thumb',
+                    tags: ['风景'],
+                    translatedTags: ['landscape'],
+                    isUgoira: false,
+                    width: 1200,
+                    height: 800,
+                    xRestrict: 0,
+                    bookmarked: true,
+                },
+            ],
+            nextCursor: null,
+        })
+        const wrapper = mountPanel('bookmarks')
+        try {
+            await flushPromises()
+            expect(mocks.listMyPixivBookmarks).toHaveBeenCalledWith({ restrict: 'public' })
+            const grid = wrapper.findComponent({ name: 'PixivGridView' })
+            expect(grid.exists()).toBe(true)
+            expect(grid.props('items')).toHaveLength(1)
+            expect(wrapper.find('.me__identity-name').text()).toBe('账号')
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
     it('几百条关注数据只渲染一页，滚动条仍按完整总数计算', async () => {
         mocks.getPixivMe.mockResolvedValue(me(FOLLOW_TOTAL, 88))
         mocks.listPixivFollowing.mockResolvedValue(userPage(0, USER_PAGE))
@@ -200,15 +238,15 @@ describe('Pixiv 我的面板列表窗口化', () => {
             await vi.waitFor(() => {
                 expect(mocks.listPixivFollowing).toHaveBeenCalledTimes(2)
             })
-            // 目标下标 398 对齐到一页的 360。
+            // 目标下标 400 对齐到一页的 390。
             expect(mocks.listPixivFollowing).toHaveBeenLastCalledWith({
-                cursor: '360',
+                cursor: '390',
                 limit: USER_PAGE,
             })
 
             await flushPromises()
             expect(wrapper.find('.me__window').attributes('style')).toContain(
-                `padding-top: ${String(360 * USER_STRIDE)}px`,
+                `padding-top: ${String(390 * USER_STRIDE)}px`,
             )
             // 新窗口已覆盖可见区，不再重复请求。
             expect(mocks.listPixivFollowing).toHaveBeenCalledTimes(2)
@@ -268,9 +306,9 @@ describe('Pixiv 我的面板列表窗口化', () => {
         try {
             await flushPromises()
 
-            expect(wrapper.findAll('.me__user')).toHaveLength(USER_PAGE)
+            expect(wrapper.findAll('.me__user')).toHaveLength(HISTORY_PAGE)
             expect(wrapper.find('.me__window').attributes('style')).toContain(
-                `padding-bottom: ${String((300 - USER_PAGE) * USER_STRIDE)}px`,
+                `padding-bottom: ${String((300 - HISTORY_PAGE) * USER_STRIDE)}px`,
             )
 
             const scroller = wrapper.find('.me__scroll').element as HTMLElement
@@ -285,7 +323,7 @@ describe('Pixiv 我的面板列表窗口化', () => {
             })
             // 历史已在内存里，移动窗口不需要再读存储。
             expect(mocks.readPixivHistory).toHaveBeenCalledTimes(1)
-            expect(wrapper.findAll('.me__user')).toHaveLength(USER_PAGE)
+            expect(wrapper.findAll('.me__user')).toHaveLength(HISTORY_PAGE)
         } finally {
             wrapper.unmount()
         }

@@ -20,7 +20,8 @@ import { useViewerPinnedAsset } from '../../util/viewer/use-viewer-pinned-asset'
 import { useViewerDisplay } from '../../util/viewer/use-viewer-display'
 import { useViewerTransform } from '../../util/viewer/use-viewer-transform'
 import { useViewerChrome } from '../../util/viewer/use-viewer-chrome'
-import { PxDialog, PxInput } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
 import PxContextMenu from '../PxContextMenu.vue'
 import ViewerInfoPanel from '../ViewerInfoPanel.vue'
 import ViewerTagPanel from '../ViewerTagPanel.vue'
@@ -44,7 +45,7 @@ const props = defineProps<{
     /** Current index. */
     index: number
     /** 所属相册 ID；作为 Pixiv 扩展页的上下文 */
-    albumId?: string
+    albumId?: number
     /** 回收站模式：只提供查看与恢复，编辑/保存/详情等入口全部停用 */
     trash?: boolean
 }>()
@@ -72,7 +73,6 @@ const { pinnedAsset, current, openPageAsset, resetPinned } = useViewerPinnedAsse
     index: () => props.index,
     baseCurrent: () => props.items[props.index] ?? null,
     navigateTo: (index) => navigateTo(index),
-    closePanels: () => closePanels(),
 })
 /** 当前资产匹配的 Pixiv 扩展页；视频不提供扩展页。 */
 const matchedPanels = computed(() => {
@@ -558,6 +558,15 @@ onBeforeUnmount(() => {
                 @dblclick="onDoubleClick"
                 @pointerdown="onPointerDown"
             >
+                <!-- R-11：原图/大图解码完成前先显示已缓存的缩略图，打开查看器不空白。 -->
+                <img
+                    v-if="!imageLoaded && current?.thumbUrl"
+                    class="viewer__placeholder"
+                    :src="current.thumbUrl"
+                    alt=""
+                    aria-hidden="true"
+                    draggable="false"
+                />
                 <VideoPlayer
                     v-if="isVideo && current"
                     ref="videoPlayer"

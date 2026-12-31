@@ -1,8 +1,10 @@
 import { AppError, textValue } from '../../../renderer/contracts'
+import { setTimeout as delay } from 'node:timers/promises'
 import pRetry from 'p-retry'
 import { pixivFetch } from './pixiv-connection'
 import { pixivAppHeaders, pixivWebHeaders } from './headers'
 import { assertSpotlightArticleUrl, MAX_SPOTLIGHT_HTML_CHARS } from './spotlight'
+import { parseJsonText, readResponseTextLimited } from '../../util/json-parse-text'
 
 /** 403 响应体里的限流关键词：命中即认定是风控，而不是权限问题。 */
 const RATE_LIMIT_REASON_PATTERN = /(rate[_-]?limit|too[_-]?many|abuse|captcha|temporarily)/i
@@ -50,16 +52,6 @@ export function isPixivRateLimitError(error: unknown): boolean {
     return error instanceof AppError && error.code === 'RATE_LIMITED'
 }
 
-/**
- * 读取限流错误建议的等待时间。
- *
- * @param error 捕获的错误
- * @returns 等待毫秒；非限流错误或未提供时为 0
- */
-export function pixivRateLimitWaitMs(error: unknown): number {
-    return error instanceof RetryableError ? error.retryAfterMs : 0
-}
-
 /** 自适应间隔上限。 */
 const MAX_ADAPTIVE_INTERVAL_MS = 8_000
 
@@ -93,6 +85,12 @@ export interface PixivClientOptions {
     readonly accessToken: string
     /** 当前登录用户 ID，收藏列表接口必需 */
     readonly userId?: string | null
+    /**
+     * 动态读取当前登录用户 ID；凭据续期补上 userId 后无需重建客户端即可生效。
+     *
+     * @returns 用户 ID；未登录时为 null
+     */
+    readonly userIdProvider?: () => string | null
     /** API 基地址 */
     readonly baseUrl?: string
     /** 基础请求间隔毫秒，默认 1000（均衡档）；实际间隔会再叠加随机抖动 */
@@ -105,6 +103,8 @@ export interface PixivClientOptions {
     readonly maxRetries?: number
     /** 单次请求超时毫秒，默认 20000 */
     readonly timeoutMs?: number
+    /** 同时在途的 API 请求上限，默认 4：交互通道不叠间隔时也不能无上限并发打上游 */
+    readonly maxConcurrentRequests?: number
     /** 注入 fetch；注入后不再按连接方式解析 */
     readonly fetchImpl?: typeof fetch
     /**
@@ -148,6 +148,20 @@ function positiveOrNull(value: unknown): number | null {
  * @param value 上游原始值
  * @returns 非负整数
  */
+/**
+ * 把可选统计字段转为非负整数；字段缺失或非法时返回 null（交给界面省略而不是显示 0）。
+ *
+ * @param value 上游原始值
+ * @returns 非负整数或 null
+ */
+function optionalCount(value: unknown): number | null {
+    if (value === undefined || value === null || value === '') {
+        return null
+    }
+    const count = Number(value)
+    return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : null
+}
+
 function countOf(value: unknown): number {
     const count = Number(value)
     return Number.isInteger(count) && count > 0 ? count : 0
@@ -596,21 +610,51 @@ interface RawUser {
     readonly account?: unknown
     readonly comment?: unknown
     readonly is_followed?: unknown
-    readonly total_illusts?: unknown
-    readonly total_follow_users?: unknown
-    readonly total_follwer_users?: unknown
     readonly profile_image_urls?: {
         readonly px_170x170?: unknown
         readonly medium?: unknown
     }
-    readonly profile?: {
-        /** 主页背景图；作者页真正的背景字段，缺失时才回退到插画封面 */
-        readonly background_image_url?: unknown
-        readonly image_urls?: {
-            readonly medium?: unknown
-            readonly big?: unknown
-        }
+}
+
+/** 上游用户资料字段：`/v1/user/detail` 顶层 `profile`。 */
+interface RawUserProfileFields {
+    /** 主页背景图；作者页真正的背景字段，缺失时才回退到插画封面 */
+    readonly background_image_url?: unknown
+    readonly image_urls?: {
+        readonly medium?: unknown
+        readonly big?: unknown
     }
+    readonly total_illusts?: unknown
+    readonly total_follow_users?: unknown
+    readonly total_follower?: unknown
+    readonly total_follower_users?: unknown
+}
+
+/**
+ * 计算下一页偏移：优先解析上游 `next_url` 自带的 offset 参数，
+ * 缺失时按本次偏移与页长递推；没有 next_url 表示已到末页。
+ *
+ * @param nextUrl 上游返回的 next_url
+ * @param offset 本次请求的偏移
+ * @param fallbackStep 未给出 offset 时的页长（已返回条数或请求页长）
+ * @returns 下一页偏移；没有下一页时为 null
+ */
+function nextOffsetOf(nextUrl: unknown, offset: number, fallbackStep: number): number | null {
+    if (typeof nextUrl !== 'string' || nextUrl.length === 0) {
+        return null
+    }
+    try {
+        const raw = new URL(nextUrl).searchParams.get('offset')
+        if (raw !== null) {
+            const parsed = Number(raw)
+            if (Number.isInteger(parsed) && parsed >= 0) {
+                return parsed
+            }
+        }
+    } catch {
+        // 非法地址交给兜底步长
+    }
+    return offset + Math.max(1, fallbackStep)
 }
 
 /** 插画列表类响应（作者作品、标签搜索、收藏列表共用）。 */
@@ -682,6 +726,7 @@ function collectTagTranslations(payload: RawSearchPayload): PixivTagTranslation[
 export class PixivClient {
     private accessToken: string
     private readonly userId: string | null
+    private readonly userIdProvider: (() => string | null) | null
     private readonly baseUrl: string
     private readonly minIntervalMs: number
     private readonly jitterMs: number
@@ -707,6 +752,19 @@ export class PixivClient {
      * 之后每个成功请求回落 50ms，既不会长期卡死，也不会立刻又打满。
      */
     private adaptiveIntervalMs = 0
+    /** 同时在途的 API 请求上限。 */
+    private readonly maxConcurrentRequests: number
+    /** 当前在途的 API 请求数。 */
+    private activeRequests = 0
+    /** 等待请求名额的排队者；名额释放时直接移交，避免并发竞态超限。 */
+    private readonly requestWaiters: (() => void)[] = []
+    /**
+     * 同参数在途只读请求合并。
+     *
+     * 作品/作者/标签详情在查看器、抽屉与资料补全里会被并发请求多次；
+     * 同键共享一次上游请求，失败也共享同一个拒绝，避免重复消耗配额。
+     */
+    private readonly inflightReads = new Map<string, Promise<unknown>>()
 
     /**
      * 创建客户端。
@@ -717,18 +775,33 @@ export class PixivClient {
         this.accessToken = options.accessToken
         this.userId =
             typeof options.userId === 'string' && options.userId.length > 0 ? options.userId : null
+        this.userIdProvider = options.userIdProvider ?? null
         this.baseUrl = (options.baseUrl ?? 'https://app-api.pixiv.net').replace(/\/$/, '')
         this.minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS
         this.jitterMs = Math.max(0, options.jitterMs ?? DEFAULT_JITTER_MS)
         this.random = options.random ?? Math.random
         this.maxRetries = options.maxRetries ?? 3
         this.timeoutMs = options.timeoutMs ?? 20_000
+        this.maxConcurrentRequests = Math.max(1, Math.floor(options.maxConcurrentRequests ?? 4))
         this.fetchImpl = options.fetchImpl ?? null
         // 默认走按连接方式与代理设置解析的 fetch，且每次请求重新解析，设置更新立即生效。
         this.fetchFactory = options.fetchFactory ?? (() => pixivFetch())
         this.now = options.now ?? Date.now
-        this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+        this.sleep = options.sleep ?? ((ms) => delay(ms).then(() => undefined))
         this.onUnauthorized = options.onUnauthorized
+    }
+
+    /**
+     * 解析当前登录用户 ID；优先取动态来源，避免凭据续期后仍用旧的空值。
+     *
+     * @returns 用户 ID；未登录时为 null
+     */
+    private currentUserId(): string | null {
+        const provided = this.userIdProvider?.()
+        if (typeof provided === 'string' && provided.length > 0) {
+            return provided
+        }
+        return this.userId
     }
 
     /**
@@ -808,24 +881,20 @@ export class PixivClient {
      * @returns 无
      * @throws {Error} 信号中断时抛出 AbortError
      */
-    private waitAbortable(ms: number, signal?: AbortSignal | null): Promise<void> {
+    private async waitAbortable(ms: number, signal?: AbortSignal | null): Promise<void> {
         if (!signal) {
-            return this.sleep(ms)
+            await this.sleep(ms)
+            return
         }
         if (signal.aborted) {
-            return Promise.reject(new DOMException('已取消', 'AbortError'))
+            throw new DOMException('已取消', 'AbortError')
         }
-        return new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => {
-                signal.removeEventListener('abort', onAbort)
-                resolve()
-            }, ms)
-            const onAbort = (): void => {
-                clearTimeout(timer)
-                reject(new DOMException('已取消', 'AbortError'))
-            }
-            signal.addEventListener('abort', onAbort, { once: true })
-        })
+        try {
+            await delay(ms, undefined, { signal })
+        } catch {
+            // 统一成与其它取消路径一致的 DOMException，调用方只按 name 判断。
+            throw new DOMException('已取消', 'AbortError')
+        }
     }
 
     /**
@@ -882,6 +951,77 @@ export class PixivClient {
             ...pixivAppHeaders({ now: this.now() }),
             authorization: `Bearer ${this.accessToken}`,
         }
+    }
+
+    /**
+     * 申请一个并发请求名额，超过上限时排队。
+     *
+     * 名额在释放时直接移交给等待者，不做「先减后加」，避免多个并发者同时看到空位超限。
+     *
+     * @param signal 可选取消信号，排队期间可被打断
+     * @returns 释放函数
+     */
+    private async acquireRequestSlot(signal?: AbortSignal | null): Promise<() => void> {
+        if (signal?.aborted === true) {
+            throw new DOMException('已取消', 'AbortError')
+        }
+        if (this.activeRequests < this.maxConcurrentRequests) {
+            this.activeRequests += 1
+            return () => this.releaseRequestSlot()
+        }
+        await new Promise<void>((resolve, reject) => {
+            const grant = (): void => {
+                signal?.removeEventListener('abort', onAbort)
+                resolve()
+            }
+            const onAbort = (): void => {
+                const index = this.requestWaiters.indexOf(grant)
+                if (index >= 0) {
+                    this.requestWaiters.splice(index, 1)
+                }
+                reject(new DOMException('已取消', 'AbortError'))
+            }
+            signal?.addEventListener('abort', onAbort, { once: true })
+            this.requestWaiters.push(grant)
+        })
+        // 名额已由释放方转交，计数保持不变。
+        return () => this.releaseRequestSlot()
+    }
+
+    /**
+     * 释放并发请求名额：有等待者直接移交，否则递减计数。
+     *
+     * @returns 无
+     */
+    private releaseRequestSlot(): void {
+        const next = this.requestWaiters.shift()
+        if (next) {
+            next()
+            return
+        }
+        this.activeRequests = Math.max(0, this.activeRequests - 1)
+    }
+
+    /**
+     * 合并同键在途只读请求；请求结束后移除登记，后续调用重新回源。
+     *
+     * @typeParam T 结果类型
+     * @param key 请求键（须包含全部参数）
+     * @param load 实际加载函数
+     * @returns 共享的结果 Promise
+     */
+    private coalesceRead<T>(key: string, load: () => Promise<T>): Promise<T> {
+        const existing = this.inflightReads.get(key) as Promise<T> | undefined
+        if (existing) {
+            return existing
+        }
+        const pending = load().finally(() => {
+            if (this.inflightReads.get(key) === pending) {
+                this.inflightReads.delete(key)
+            }
+        })
+        this.inflightReads.set(key, pending)
+        return pending
     }
 
     /**
@@ -962,6 +1102,28 @@ export class PixivClient {
         path: string,
         init: RequestInit = {},
         options: { retryable?: boolean; omitAuth?: boolean } = {},
+    ): Promise<Response> {
+        const release = await this.acquireRequestSlot(init.signal ?? null)
+        try {
+            return await this.runRequest(path, init, options)
+        } finally {
+            release()
+        }
+    }
+
+    /**
+     * 在并发名额内执行请求重试、续期与状态分类。
+     *
+     * @param path 路径
+     * @param init 请求方法与请求体
+     * @param options 重试与鉴权选项
+     * @returns 成功响应
+     * @throws {AppError} 鉴权失败或重试耗尽时抛出
+     */
+    private async runRequest(
+        path: string,
+        init: RequestInit,
+        options: { retryable?: boolean; omitAuth?: boolean },
     ): Promise<Response> {
         let renewed = false
         for (;;) {
@@ -1194,16 +1356,16 @@ export class PixivClient {
     /**
      * 读取插画节点中的缩略图地址。
      *
-     * 列表页只有 `image_urls`，详情页两处都可能出现；优先 `medium`（约 540px，
-     * 保留原始比例），它足够覆盖高分屏网格，又不会像 `large` 那样明显拖慢首屏。
-     * `square_medium` 只有 360px 且被裁成方形，放大到 3:4 卡片会明显发糊，只作兜底。
+     * 列表页只有 `image_urls`，详情页两处都可能出现；优先 `large`（约 1200px 长边），
+     * 高分屏下 3:4 卡片的 540px `medium` 会被放大到明显发糊。`medium` 与
+     * `square_medium` 只在 `large` 缺失时逐级兜底。
      *
      * @param illust 插画节点
      * @returns 缩略图地址
      */
     private thumbOf(illust: RawIllust): string | null {
         const urls = illust.meta_pages?.[0]?.image_urls ?? illust.image_urls
-        const cover = urls?.medium ?? urls?.large ?? urls?.square_medium
+        const cover = urls?.large ?? urls?.medium ?? urls?.square_medium
         if (typeof cover === 'string') {
             return cover
         }
@@ -1293,7 +1455,10 @@ export class PixivClient {
     private async readJson<T>(response: Response): Promise<T> {
         let payload: unknown
         try {
-            payload = await response.json()
+            // 先按字节上限读取文本（拒绝超大/异常响应），大文本交由一次性 worker 解析，
+            // 避免几 MB 的列表 JSON 在主进程主线程上同步解析卡住 IPC 与动画。
+            const text = await readResponseTextLimited(response)
+            payload = await parseJsonText(text)
         } catch {
             throw new AppError('UNAVAILABLE', 'Pixiv 响应不是合法 JSON，请检查代理设置')
         }
@@ -1321,13 +1486,20 @@ export class PixivClient {
         payload: RawIllustListPayload,
         offset: number,
         limit: number,
+        preferReturnedCount = false,
     ): PixivIllustListPage {
         if (!isOptionalArray(payload.illusts)) {
             throw new AppError('UNAVAILABLE', 'Pixiv 响应格式异常')
         }
         const illusts = (payload.illusts ?? []).map((illust) => this.toIllustDetail(illust, ''))
-        const hasNext = typeof payload.next_url === 'string' && payload.next_url.length > 0
-        return { illusts, nextOffset: hasNext ? offset + limit : null }
+        return {
+            illusts,
+            nextOffset: nextOffsetOf(
+                payload.next_url,
+                offset,
+                preferReturnedCount && illusts.length > 0 ? illusts.length : limit,
+            ),
+        }
     }
 
     /**
@@ -1338,6 +1510,25 @@ export class PixivClient {
      * @throws {AppError} 作品不存在时为 `NOT_FOUND`；响应体异常时为可重试的 `UNAVAILABLE`
      */
     async illustDetail(illustId: string, signal?: AbortSignal): Promise<PixivIllustDetail> {
+        // 带取消信号的调用不合并：跟随者不能被单个调用方的取消连带打断。
+        if (signal) {
+            return this.loadIllustDetail(illustId, signal)
+        }
+        return this.coalesceRead(`illustDetail:${illustId}`, () => this.loadIllustDetail(illustId))
+    }
+
+    /**
+     * 实际读取插画详情。
+     *
+     * @param illustId 插画 ID
+     * @param signal 取消信号
+     * @returns 插画详情
+     * @throws {AppError} 作品不存在时为 `NOT_FOUND`；响应体异常时为可重试的 `UNAVAILABLE`
+     */
+    private async loadIllustDetail(
+        illustId: string,
+        signal?: AbortSignal,
+    ): Promise<PixivIllustDetail> {
         const response = await this.request(
             `/v1/illust/detail?filter=for_android&illust_id=${encodeURIComponent(illustId)}`,
             signal ? { signal } : {},
@@ -1368,22 +1559,24 @@ export class PixivClient {
         restrict: 'public' | 'private' = 'public',
         tag?: string,
     ): Promise<PixivBookmarksPage> {
-        if (!this.userId) {
+        const userId = this.currentUserId()
+        if (!userId) {
             throw new AppError('UNAVAILABLE', '缺少 Pixiv 用户 ID，请重新登录')
         }
+        // 与 PixEZ 的 getBookmarksIllust 对齐：该端点只认 user_id / restrict / tag / offset，
+        // 不携带 limit（上游按默认页长返回，next_url 里给出下一页偏移）。
         const query = new URLSearchParams({
-            user_id: this.userId,
+            user_id: userId,
             restrict,
             filter: 'for_android',
             offset: String(offset),
-            limit: String(limit),
         })
         if (tag !== undefined && tag.length > 0) {
             query.set('tag', tag)
         }
         const response = await this.request(`/v1/user/bookmarks/illust?${query.toString()}`)
         const payload = await this.readJson<RawIllustListPayload>(response)
-        return this.readIllustList(payload, offset, limit)
+        return this.readIllustList(payload, offset, limit, true)
     }
 
     /**
@@ -1421,33 +1614,38 @@ export class PixivClient {
         offset: number,
         limit: number,
     ): Promise<PixivUserListPage> {
-        if (!this.userId) {
+        const userId = this.currentUserId()
+        if (!userId) {
             throw new AppError('UNAVAILABLE', '缺少 Pixiv 用户 ID，请重新登录')
         }
+        // 与 PixEZ 的 getUserFollowing / getFollowUser 对齐：不携带 limit。
         const query = new URLSearchParams({
-            user_id: this.userId,
+            user_id: userId,
             restrict: 'public',
             filter: 'for_android',
             offset: String(offset),
-            limit: String(limit),
         })
         const response = await this.request(`${path}?${query.toString()}`)
         const payload = await this.readJson<{
             users?: readonly RawUser[]
+            user_previews?: readonly { readonly user?: RawUser }[]
             next_url?: unknown
         }>(response)
-        const users = (payload.users ?? []).map((user): PixivUserBrief => {
-            const avatar = user.profile_image_urls?.px_170x170 ?? user.profile_image_urls?.medium
-            return {
-                userId: normalizeId(user.id) ?? '',
-                userName: typeof user.name === 'string' ? user.name : '',
-                account: typeof user.account === 'string' ? user.account : '',
-                avatarUrl: typeof avatar === 'string' ? avatar : null,
-                following: user.is_followed === true,
-            }
-        })
-        const hasNext = typeof payload.next_url === 'string' && payload.next_url.length > 0
-        return { users, nextOffset: hasNext ? offset + limit : null }
+        // 上游真实返回 user_previews（每个元素包一层 user）；旧夹具与个别端点用 users，二者都兼容。
+        const previews = Array.isArray(payload.user_previews) ? payload.user_previews : []
+        const rawUsers =
+            previews.length > 0
+                ? previews.flatMap((item) => (item.user ? [item.user] : []))
+                : ((payload.users ?? []) as readonly RawUser[])
+        const users = rawUsers.map((user): PixivUserBrief => toUserBrief(user))
+        return {
+            users,
+            nextOffset: nextOffsetOf(
+                payload.next_url,
+                offset,
+                users.length > 0 ? users.length : limit,
+            ),
+        }
     }
 
     /**
@@ -1748,10 +1946,11 @@ export class PixivClient {
      * @returns 收藏标签列表
      */
     async bookmarkTags(): Promise<PixivBookmarkTag[]> {
-        if (this.userId === null) {
+        const userId = this.currentUserId()
+        if (userId === null) {
             throw new AppError('UNAUTHORIZED', '缺少账号信息，请重新登录 Pixiv')
         }
-        const query = new URLSearchParams({ user_id: this.userId, restrict: 'public' })
+        const query = new URLSearchParams({ user_id: userId, restrict: 'public' })
         const response = await this.request(`/v1/user/bookmark-tags/illust?${query.toString()}`)
         const payload = await this.readJson<{
             bookmark_tags?: readonly { readonly name?: unknown; readonly count?: unknown }[]
@@ -1772,11 +1971,22 @@ export class PixivClient {
      * @throws {AppError} 鉴权失败、限流重试耗尽或响应缺少作者数据时抛出
      */
     async userDetail(userId: string): Promise<PixivUserDetail> {
+        return this.coalesceRead(`userDetail:${userId}`, () => this.loadUserDetail(userId))
+    }
+
+    /**
+     * 实际读取作者资料。
+     *
+     * @param userId 作者 ID
+     * @returns 作者资料
+     * @throws {AppError} 鉴权失败、限流重试耗尽或响应缺少作者数据时抛出
+     */
+    private async loadUserDetail(userId: string): Promise<PixivUserDetail> {
         const query = new URLSearchParams({ filter: 'for_android', user_id: userId })
         const response = await this.request(`/v1/user/detail?${query.toString()}`)
         const payload = await this.readJson<{
             user?: RawUser
-            profile?: { readonly total_illusts?: unknown }
+            profile?: RawUserProfileFields
         }>(response)
         const user = payload.user
         if (!user) {
@@ -1784,14 +1994,15 @@ export class PixivClient {
             throw new AppError('UNAVAILABLE', 'Pixiv 响应缺少作者数据')
         }
         const avatar = user.profile_image_urls?.px_170x170 ?? user.profile_image_urls?.medium
-        // 背景图优先用 profile.background_image_url；image_urls 是旧版/列表响应里的封面兜底。
+        // 上游把背景图与统计放在顶层 profile，缺失时按空值处理，不回退旧字段位置。
+        const profile = payload.profile
         const cover =
-            user.profile?.background_image_url ??
-            user.profile?.image_urls?.big ??
-            user.profile?.image_urls?.medium
-        const total = Number(payload.profile?.total_illusts ?? user.total_illusts ?? 0)
-        const followingCount = Number(user.total_follow_users ?? 0)
-        const followerCount = Number(user.total_follwer_users ?? 0)
+            profile?.background_image_url ?? profile?.image_urls?.big ?? profile?.image_urls?.medium
+        const total = optionalCount(profile?.total_illusts) ?? 0
+        const followingCount = optionalCount(profile?.total_follow_users)
+        const followerCount = optionalCount(
+            profile?.total_follower_users ?? profile?.total_follower,
+        )
         return {
             userId: normalizeId(user.id) ?? userId,
             userName: textValue(user.name),
@@ -1801,9 +2012,9 @@ export class PixivClient {
             coverUrl: typeof cover === 'string' ? cover : null,
             // `is_followed` 缺失表示上游没回答，不能当成「未关注」把本地记录冲掉。
             following: typeof user.is_followed === 'boolean' ? user.is_followed : null,
-            totalWorks: Number.isFinite(total) && total > 0 ? total : 0,
-            followingCount: Number.isFinite(followingCount) ? followingCount : null,
-            followerCount: Number.isFinite(followerCount) ? followerCount : null,
+            totalWorks: total,
+            followingCount,
+            followerCount,
         }
     }
 
@@ -1873,6 +2084,17 @@ export class PixivClient {
         if (tag.length === 0) {
             throw new AppError('BAD_REQUEST', '标签不能为空')
         }
+        return this.coalesceRead(`tagDetail:${tag}`, () => this.loadTagDetail(tag))
+    }
+
+    /**
+     * 实际读取标签详情。
+     *
+     * @param tag 去除首尾空白后的标签原文
+     * @returns 标签详情
+     * @throws {AppError} 上游失败或响应异常时抛出
+     */
+    private async loadTagDetail(tag: string): Promise<PixivTagDetailInfo> {
         const target = `https://www.pixiv.net/ajax/search/tags/${encodeURIComponent(tag)}`
         const response = await this.request(
             target,
@@ -2022,8 +2244,9 @@ export class PixivClient {
             limit: String(limit),
         })
         // 带 user_id 才会返回个性化结果；未绑定用户时省略，避免发出必然失败的请求。
-        if (this.userId) {
-            query.set('user_id', this.userId)
+        const userId = this.currentUserId()
+        if (userId) {
+            query.set('user_id', userId)
         }
         const response = await this.request(`/v1/illust/recommended?${query.toString()}`)
         const payload = await this.readJson<RawIllustListPayload>(response)
@@ -2149,6 +2372,18 @@ export class PixivClient {
      * @returns 收藏状态
      */
     async bookmarkState(illustId: string): Promise<PixivBookmarkState> {
+        return this.coalesceRead(`bookmarkState:${illustId}`, () =>
+            this.loadBookmarkState(illustId),
+        )
+    }
+
+    /**
+     * 实际读取收藏状态。
+     *
+     * @param illustId 插画 ID
+     * @returns 收藏状态
+     */
+    private async loadBookmarkState(illustId: string): Promise<PixivBookmarkState> {
         const response = await this.request(
             `/v2/illust/bookmark/detail?illust_id=${encodeURIComponent(illustId)}`,
         )
@@ -2201,6 +2436,17 @@ export class PixivClient {
      * @throws {AppError} 作品不存在或响应缺少动图信息时抛出
      */
     async ugoiraMeta(illustId: string): Promise<PixivUgoiraMeta> {
+        return this.coalesceRead(`ugoiraMeta:${illustId}`, () => this.loadUgoiraMeta(illustId))
+    }
+
+    /**
+     * 实际读取动图元数据。
+     *
+     * @param illustId 插画 ID
+     * @returns 动图元数据
+     * @throws {AppError} 作品不存在或响应缺少动图信息时抛出
+     */
+    private async loadUgoiraMeta(illustId: string): Promise<PixivUgoiraMeta> {
         const response = await this.request(
             `/v1/ugoira/metadata?illust_id=${encodeURIComponent(illustId)}`,
         )

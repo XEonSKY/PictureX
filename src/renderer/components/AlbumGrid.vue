@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '../contracts'
-import { PxIcon, PxIconButton, PxPixivLogo } from '../design-system'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPixivLogo from '../design-system/components/PxPixivLogo.vue'
 import { carriesFiles, collectDroppedPaths, resolveDroppedPath } from '../util/drop-import'
 import { startImport } from '../util/engine'
 import { t } from '../util/i18n'
+import { hasActiveTask, refreshTaskIndicator } from '../util/task-indicator'
 import { pickThumbnailSize, pickThumbUrl, useDevicePixelRatio } from '../util/thumbnail-lod'
 
 const props = withDefaults(
@@ -113,7 +116,7 @@ function coverSrc(album: AlbumSummary): string | null {
 }
 
 /** 已解码完成的封面：加载后才播放进入动画，避免解码期间先闪一下。 */
-const loadedCovers = ref<Set<string>>(new Set())
+const loadedCovers = ref<Set<number>>(new Set())
 
 /**
  * 标记封面解码完成。
@@ -121,7 +124,7 @@ const loadedCovers = ref<Set<string>>(new Set())
  * @param albumId 相册 ID
  * @returns 无
  */
-function markCoverLoaded(albumId: string): void {
+function markCoverLoaded(albumId: number): void {
     if (loadedCovers.value.has(albumId)) {
         return
     }
@@ -131,10 +134,10 @@ function markCoverLoaded(albumId: string): void {
 }
 
 /** 每个卡片当前的拖拽进入深度：dragenter/dragleave 会在子元素之间成对触发，只看计数才不会误灭高亮。 */
-const dragDepthByAlbum = new Map<string, number>()
+const dragDepthByAlbum = new Map<number, number>()
 
 /** 当前高亮的相册卡片 ID；拖拽悬停期间最多只有一张卡片处于投放态。 */
-const dragOverAlbumId = ref<string | null>(null)
+const dragOverAlbumId = ref<number | null>(null)
 
 /**
  * 清理单个卡片的拖拽状态。
@@ -142,7 +145,7 @@ const dragOverAlbumId = ref<string | null>(null)
  * @param albumId 相册 ID
  * @returns 无
  */
-function clearDragState(albumId: string): void {
+function clearDragState(albumId: number): void {
     dragDepthByAlbum.delete(albumId)
     if (dragOverAlbumId.value === albumId) {
         dragOverAlbumId.value = null
@@ -225,9 +228,13 @@ async function onCardDrop(album: AlbumSummary, event: DragEvent): Promise<void> 
         emit('notice', t('album.dropFailed'))
         return
     }
+    if (hasActiveTask('import', album.id)) {
+        return
+    }
     const [first, ...rest] = paths
     try {
         await startImport(album.id, first as string, rest)
+        await refreshTaskIndicator()
     } catch (error) {
         emit('notice', error instanceof Error ? error.message : t('common.error'))
         return
@@ -367,7 +374,7 @@ onBeforeUnmount(() => {
     align-content: start;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: var(--px-space-16);
-    padding: var(--px-page-gutter);
+    padding: 0 var(--px-page-gutter) var(--px-page-gutter);
 }
 
 /* 封面满幅卡片：描边与圆角只包一层，信息区用内边距落位，观感与图库瓦片一致。 */
@@ -420,6 +427,7 @@ onBeforeUnmount(() => {
     background: color-mix(in srgb, var(--px-color-brand) 14%, transparent);
     color: var(--px-color-brand);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: 500;
     text-align: center;
     pointer-events: none;
@@ -534,6 +542,7 @@ onBeforeUnmount(() => {
     min-width: 0;
     flex: 1 1 auto;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -555,6 +564,7 @@ onBeforeUnmount(() => {
     overflow: hidden;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }

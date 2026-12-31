@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Spin } from 'antdv-next'
+import Spin from 'antdv-next/dist/spin/index'
 
 /** Spin props. */
 const props = withDefaults(

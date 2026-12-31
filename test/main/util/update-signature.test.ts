@@ -21,6 +21,7 @@ const VALID_CERT = {
 function info(overrides: Partial<AuthenticodeSignatureInfo> = {}): AuthenticodeSignatureInfo {
     return {
         status: 'UnknownError',
+        untrustedRoot: true,
         statusMessage:
             'A certificate chain processed, but terminated in a root certificate which is not trusted by the trust provider.',
         subject: 'CN=XEonSKY',
@@ -74,13 +75,19 @@ describe('parseAuthenticodeSignature', () => {
 describe('签名状态判定', () => {
     it('只把缺少根信任的 UnknownError 归为自签链', () => {
         expect(isUntrustedChain(info())).toBe(true)
+        // 只认真实结构化标志，不再根据状态文案猜测。
         expect(
             isUntrustedChain(
-                info({ statusMessage: '处理证书链，但是在不受信任提供程序信任的根证书中终止。' }),
+                info({
+                    untrustedRoot: undefined,
+                    statusMessage: '处理证书链，但是在不受信任提供程序信任的根证书中终止。',
+                }),
             ),
-        ).toBe(true)
+        ).toBe(false)
         expect(isUntrustedChain(info({ status: 'HashMismatch' }))).toBe(false)
-        expect(isUntrustedChain(info({ statusMessage: '哈希不匹配' }))).toBe(false)
+        expect(isUntrustedChain(info({ untrustedRoot: false, statusMessage: '哈希不匹配' }))).toBe(
+            false,
+        )
         expect(isTrustedOrPrivateChain(info({ status: 'Valid' }))).toBe(true)
     })
 

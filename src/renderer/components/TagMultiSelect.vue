@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { GlobalTag } from '../contracts'
-import { PxSelect } from '../design-system'
+import PxSelect from '../design-system/components/PxSelect.vue'
 import { listGlobalTags } from '../util/api/tags'
 import { t } from '../util/i18n'
 
@@ -28,6 +28,8 @@ const emit = defineEmits<{
 
 /** 当前搜索结果。 */
 const items = ref<GlobalTag[]>([])
+/** 已选集合索引，避免逐项 includes 造成 O(N×M)。 */
+const modelSet = computed<ReadonlySet<string>>(() => new Set(props.modelValue))
 
 /** 已选标签对象缓存，键为标签 ID。 */
 const selected = ref<Record<string, GlobalTag>>({})
@@ -47,7 +49,7 @@ const options = computed(() => {
     for (const tag of items.value) {
         map.set(tag.id, { label: tag.displayName || tag.name, value: tag.id })
     }
-    for (const id of props.modelValue) {
+    for (const id of modelSet.value) {
         if (map.has(id)) {
             continue
         }
@@ -76,8 +78,9 @@ async function load(keyword = ''): Promise<void> {
         }
         items.value = page.items
         const next = { ...selected.value }
+        const nextSet = new Set(props.modelValue)
         for (const tag of page.items) {
-            if (props.modelValue.includes(tag.id)) {
+            if (nextSet.has(tag.id)) {
                 next[tag.id] = tag
             }
         }
@@ -117,9 +120,10 @@ function onSearch(keyword: string): void {
  */
 function onChange(value: string | string[]): void {
     const ids = Array.isArray(value) ? value : value ? [value] : []
+    const idSet = new Set(ids)
     const next = { ...selected.value }
     for (const tag of items.value) {
-        if (ids.includes(tag.id)) {
+        if (idSet.has(tag.id)) {
             next[tag.id] = tag
         }
     }

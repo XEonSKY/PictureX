@@ -11,21 +11,19 @@ import {
     watch,
 } from 'vue'
 import type { AssetPage, AssetSummary } from '../../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxLoadBar,
-    PxPageHeader,
-    PxPopover,
-    PxStatePanel,
-    PxTabs,
-    PxTag,
-    PxToolbar,
-} from '../../design-system'
-import type { PxTabItem } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxLoadBar from '../../design-system/components/PxLoadBar.vue'
+import PxPageHeader from '../../design-system/components/PxPageHeader.vue'
+import PxPopover from '../../design-system/components/PxPopover.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
+import PxTabs from '../../design-system/components/PxTabs.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
+import type { PxTabItem } from '../../design-system/components/types.ts'
 import AssetBrowser from '../asset-view/AssetBrowser.vue'
 import AssetViewSwitch from '../AssetViewSwitch.vue'
 import BatchActionBar from '../BatchActionBar.vue'
@@ -60,6 +58,8 @@ import { describeIpcError } from '../../util/ipc-error'
 const props = defineProps<{
     /** Engine ready. */
     ready: boolean
+    /** 全局散装媒体逻辑相册 ID；用于区分只从列表移除的散图。 */
+    looseAlbumId?: number
 }>()
 
 /** 组件事件：返回相册列表。 */
@@ -77,11 +77,20 @@ const libraryTabs = computed<PxTabItem[]>(() => [
     { value: 'tags', label: t('tab.tags'), icon: 'tag' },
 ])
 const items = ref<AssetSummary[]>([])
-/** 图库里同一作品的多页合并成一张卡片。 */
-const mergedItems = computed(() => groupPixivAssets(items.value))
 const nextCursor = ref<string | null>(null)
 /** 当前过滤条件下的资产总数，用于虚拟滚动条。 */
 const total = ref<number | null>(null)
+/**
+ * 图库里同一作品的多页合并成一张卡片。
+ *
+ * 只在完整列表加载完后合并：否则每追加一页都要重扫此前全部已加载项（O(n²)），
+ * 且窗口内合并比例变化会让虚拟列表下标与总数错位。
+ */
+const mergedItems = computed(() =>
+    total.value !== null && items.value.length >= total.value
+        ? groupPixivAssets(items.value)
+        : items.value,
+)
 const {
     search,
     favoriteOnly,
@@ -155,7 +164,7 @@ let unregisterKeymap: (() => void) | null = null
 /** 全局缩略图修订号之前的批量状态见 useLibraryBatch。 */
 
 /** 单次分页请求的超时兜底；超时后解除加载态并允许重试，避免停在骨架屏。 */
-const LOAD_TIMEOUT_MS = 15000
+const LOAD_TIMEOUT_MS = 120000
 
 /** 加载请求序号：快速切换筛选条件时只保留最后一次结果。 */
 let loadRequestId = 0
@@ -355,7 +364,22 @@ const {
     removeItem,
     requestDelete,
     confirmDelete,
-} = useLibraryAssetActions({ items, viewerIndex, confirmBeforeDelete, openViewer })
+} = useLibraryAssetActions({
+    items,
+    viewerIndex,
+    confirmBeforeDelete,
+    isListOnlyRemove: (asset) =>
+        props.looseAlbumId !== undefined && asset.albumId === props.looseAlbumId,
+    openViewer,
+})
+
+/** 待删除资产是否属于散图列表：只用列表移除语义的确认文案。 */
+const deleteTargetIsListOnly = computed<boolean>(
+    () =>
+        deleteTarget.value !== null &&
+        props.looseAlbumId !== undefined &&
+        deleteTarget.value.albumId === props.looseAlbumId,
+)
 
 /**
  * 接收查看器双击标签的筛选意图：关闭查看器并应用标签筛选。
@@ -674,7 +698,6 @@ onBeforeUnmount(() => {
                     @selection-change="onSelectionChange"
                     @context-menu="openAssetMenu"
                     @load-more="loadMore"
-                    @thumbs-warmed="thumbRevision += 1"
                 />
             </div>
         </template>
@@ -693,8 +716,8 @@ onBeforeUnmount(() => {
             :confirm-delete="confirmBeforeDelete || crossAlbum"
             :hint="crossAlbum ? t('library.batchHint') : null"
             :error-message="batchError"
-            :allow-tag="singleAlbumId !== ''"
-            :allow-rename="singleAlbumId !== ''"
+            :allow-tag="singleAlbumId !== 0"
+            :allow-rename="singleAlbumId !== 0"
             :selectable-count="mergedItems.length"
             @select-all="onSelectAll"
             @cleared="clearSelection"
@@ -746,14 +769,20 @@ onBeforeUnmount(() => {
         <PxDialog
             :open="deleteTarget !== null"
             :tone="viewerIndex !== null ? 'media' : 'default'"
-            :title="t('asset.remove')"
+            :title="deleteTargetIsListOnly ? t('asset.removeFromList') : t('asset.remove')"
             :ok-text="t('common.confirm')"
             :cancel-text="t('common.cancel')"
             :confirm-loading="deleting"
             @confirm="confirmDelete"
             @cancel="deleteTarget = null"
         >
-            <p class="library__hint">{{ t('assets.deleteConfirm') }}</p>
+            <p class="library__hint">
+                {{
+                    deleteTargetIsListOnly
+                        ? t('assets.removeFromListConfirm')
+                        : t('assets.deleteConfirm')
+                }}
+            </p>
         </PxDialog>
     </section>
 </template>

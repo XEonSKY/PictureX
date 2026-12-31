@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue'
+import { ref, shallowRef, type Ref } from 'vue'
 import type { AlbumSummary, AssetSummary } from '../../contracts'
 import { listAssets } from '../engine'
 import { t } from '../i18n'
@@ -46,7 +46,7 @@ export interface UseHomeTrash {
  */
 export function useHomeTrash(options: UseHomeTrashOptions): UseHomeTrash {
     const { activeAlbum, loading, error, loadMoreError, loadingMore } = options
-    const trashAssets = ref<AssetSummary[]>([])
+    const trashAssets = shallowRef<AssetSummary[]>([])
     const trashCursor = ref<string | null>(null)
     const trashTotal = ref<number | null>(null)
     const trashLoaded = ref(false)

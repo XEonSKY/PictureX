@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { PxDialog, PxIcon, PxIconButton, PxInput, PxTag } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxTag from '../design-system/components/PxTag.vue'
 import { getAssetTags, setAssetTags } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'
@@ -8,7 +12,7 @@ import { describeIpcError } from '../util/ipc-error'
 /** Component props. */
 const props = defineProps<{
     /** Album id. */
-    albumId: string
+    albumId: number
     /** Asset sequence, null when nothing is selected. */
     seq: number | null
     /** Dialog visibility. */
@@ -195,6 +199,7 @@ watch(
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 @media (max-width: 599px) {

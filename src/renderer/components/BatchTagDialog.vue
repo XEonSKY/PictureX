@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxCheckbox, PxDialog } from '../design-system'
+import PxCheckbox from '../design-system/components/PxCheckbox.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
 import { batchAssets } from '../util/engine'
 import { ensureGlobalTags, useGlobalTags } from '../util/global-tags'
 import { t } from '../util/i18n'
@@ -10,7 +11,7 @@ const props = defineProps<{
     /** 弹窗是否可见。 */
     open: boolean
     /** 目标相册 ID。 */
-    albumId: string
+    albumId: number
     /** 选中的资产序号。 */
     seqs: number[]
     /** 标签写入方式：add 追加、remove 移除、replace 覆盖。 */
@@ -29,6 +30,8 @@ const { items, loading, error: loadError } = useGlobalTags()
 
 /** 已勾选的标签 ID。 */
 const selected = ref<string[]>([])
+/** 勾选集合索引：候选列表逐行判断 O(1)，避免 N 个候选 × M 个已选反复 includes。 */
+const selectedSet = computed<ReadonlySet<string>>(() => new Set(selected.value))
 
 /** 是否正在提交。 */
 const submitting = ref(false)
@@ -62,7 +65,7 @@ watch(
  */
 function toggle(id: string, checked: boolean): void {
     if (checked) {
-        if (!selected.value.includes(id)) {
+        if (!selectedSet.value.has(id)) {
             selected.value = [...selected.value, id]
         }
         return
@@ -82,7 +85,7 @@ function toggleFromRow(event: Event, id: string): void {
     if (target instanceof Element && target.closest('label, input') !== null) {
         return
     }
-    toggle(id, !selected.value.includes(id))
+    toggle(id, !selectedSet.value.has(id))
 }
 
 /**
@@ -136,7 +139,7 @@ async function submit(): Promise<void> {
                     :key="tag.id"
                     class="batch-tag__item"
                     role="checkbox"
-                    :aria-checked="selected.includes(tag.id)"
+                    :aria-checked="selectedSet.has(tag.id)"
                     :aria-label="tag.displayName"
                     :aria-disabled="submitting || undefined"
                     :tabindex="submitting ? -1 : 0"
@@ -145,7 +148,7 @@ async function submit(): Promise<void> {
                     @keydown.space.prevent="toggleFromRow($event, tag.id)"
                 >
                     <PxCheckbox
-                        :model-value="selected.includes(tag.id)"
+                        :model-value="selectedSet.has(tag.id)"
                         :disabled="submitting"
                         :aria-label="tag.displayName"
                         @update:model-value="toggle(tag.id, $event)"
@@ -184,6 +187,7 @@ async function submit(): Promise<void> {
     padding: var(--px-space-8) 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .batch-tag__list {
@@ -217,6 +221,7 @@ async function submit(): Promise<void> {
     overflow: hidden;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -225,11 +230,13 @@ async function submit(): Promise<void> {
     flex: 0 0 auto;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .batch-tag__error {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

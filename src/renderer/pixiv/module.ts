@@ -1,31 +1,29 @@
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import type { Component } from 'vue'
 import type { AlbumSummary, AssetSummary, StorageInfo } from '../contracts'
-import { PxPixivLogo } from '../design-system'
-import { registerMessages, t } from '../util/i18n'
-import { notifySuccess } from '../util/notify'
-import { getAssetPixiv, listPixivWorks } from './api/pixiv'
-import { fillPixivPages, hasMissingPixivPages } from './api/pixiv-fill'
-import PixivCachePanel from './components/settings/PixivCachePanel.vue'
-import SettingsPixivPanel from './components/settings/SettingsPixivPanel.vue'
-import ViewerPixivPanel from './components/viewer/ViewerPixivPanel.vue'
+import PxPixivLogo from '../design-system/components/PxPixivLogo.vue'
+import { registerMessages } from '../util/i18n'
+// Pixiv 视图、设置与查看器面板均按需加载，主应用首屏不为它们付出解析成本。
+const PixivCachePanel = defineAsyncComponent(
+    () => import('./components/settings/PixivCachePanel.vue'),
+)
+const SettingsPixivPanel = defineAsyncComponent(
+    () => import('./components/settings/SettingsPixivPanel.vue'),
+)
+const ViewerPixivPanel = defineAsyncComponent(
+    () => import('./components/viewer/ViewerPixivPanel.vue'),
+)
 import { pixivMessages } from './lib/messages'
 import { extractIllustId, illustPageUrl } from './lib/pixiv-detect'
 import { mergePixivPages } from './lib/pixiv-merge'
-import PixivView from './views/PixivView.vue'
-
-export { default as PixivAlbumModeRow } from './components/PixivAlbumModeRow.vue'
-export { default as PixivSyncPanel } from './components/PixivSyncPanel.vue'
-
-/** 探测缺页作品时最多读取多少个资产，避免一次选中上千项时打出成批请求。 */
-const MAX_FILL_PROBE = 40
+const PixivView = defineAsyncComponent(() => import('./views/PixivView.vue'))
 
 registerMessages('pixiv', pixivMessages)
 
 /** 查看器扩展面板上下文。 */
 export interface PixivPanelContext {
     /** 相册 ID；独立文件查看器未入库时为 undefined */
-    albumId?: string
+    albumId?: number
     /** 资产序号；未入库时为 undefined */
     seq?: number
     /** 资产文件名（含扩展名） */
@@ -71,37 +69,14 @@ export interface PixivBatchAction {
      * @param ctx 相册 ID 与选中资产序号
      * @returns 可用时为 true
      */
-    available(ctx: { albumId: string; seqs: number[] }): Promise<boolean>
+    available(ctx: { albumId: number; seqs: number[] }): Promise<boolean>
     /**
      * 执行批量操作。
      *
      * @param ctx 相册 ID 与选中资产序号
      * @returns 无
      */
-    run(ctx: { albumId: string; seqs: number[] }): Promise<void>
-}
-
-/**
- * 探测选中资产里是否存在缺页的 Pixiv 作品。
- *
- * 只读本地作品信息，不联网；命中一个即返回。
- *
- * @param albumId 相册 ID
- * @param seqs 选中资产序号
- * @returns 存在缺页时为 true
- */
-async function hasMissingPages(albumId: string, seqs: number[]): Promise<boolean> {
-    for (const seq of seqs.slice(0, MAX_FILL_PROBE)) {
-        try {
-            const work = await getAssetPixiv(albumId, seq)
-            if (work !== null && hasMissingPixivPages(work)) {
-                return true
-            }
-        } catch {
-            // 本地库读取失败不影响判定，继续看下一个资产。
-        }
-    }
-    return false
+    run(ctx: { albumId: number; seqs: number[] }): Promise<void>
 }
 
 const views = [
@@ -139,7 +114,9 @@ const dashboardStats = [
         icon: 'pixiv',
         view: 'pixiv',
         order: 10,
-        count: async () => (await listPixivWorks({ limit: 1 })).total,
+        // 仪表盘统计首次进入时才加载 Pixiv API，避免主应用首屏静态拖入整套路由契约。
+        count: async () =>
+            (await import('./api/pixiv')).listPixivWorks({ limit: 1 }).then((page) => page.total),
     },
 ]
 const dashboardShortcuts = [
@@ -164,8 +141,8 @@ const assetMenuItems = [
     {
         key: 'open-pixiv',
         labelKey: 'menu.openPixiv',
-        when: ({ album, asset }: { album: AlbumSummary | null; asset: AssetSummary }) =>
-            album?.pixivMode === true && extractIllustId(asset.filename) !== null,
+        when: ({ asset }: { album: AlbumSummary | null; asset: AssetSummary }) =>
+            extractIllustId(asset.filename) !== null,
         run: async ({ asset }: { album: AlbumSummary | null; asset: AssetSummary }) => {
             const illustId = extractIllustId(asset.filename)
             if (illustId) {
@@ -174,34 +151,14 @@ const assetMenuItems = [
         },
     },
 ]
-const batchActions: PixivBatchAction[] = [
-    {
-        key: 'fill-pages',
-        labelKey: 'pixiv.fill.batch',
-        icon: 'pixiv',
-        order: 10,
-        available: ({ albumId, seqs }) => hasMissingPages(albumId, seqs),
-        run: async ({ albumId, seqs }) => {
-            const result = await fillPixivPages(albumId, seqs)
-            notifySuccess(
-                t('pixiv.fill.result', {
-                    works: result.works,
-                    downloaded: result.downloaded,
-                    failed: result.failed,
-                }),
-            )
-        },
-    },
-]
+const batchActions: PixivBatchAction[] = []
 const assetGroups = [{ key: 'multi-page', group: mergePixivPages }]
-const albumBadges = [
-    {
-        key: 'pixiv',
-        labelKey: 'pixiv.badge',
-        icon: 'pixiv',
-        match: (album: AlbumSummary) => album.pixivMode,
-    },
-]
+const albumBadges: {
+    key: string
+    labelKey: string
+    icon: string
+    match(album: AlbumSummary): boolean
+}[] = []
 
 /** Pixiv 视图：关闭时为空。 */
 export const pixivViews = computed(() => views)

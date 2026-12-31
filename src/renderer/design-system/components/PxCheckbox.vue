@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Checkbox } from 'antdv-next'
+import Checkbox from 'antdv-next/dist/checkbox/index'
 
 /** Checkbox props. */
 const props = withDefaults(

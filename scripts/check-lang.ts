@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 
 const repoRoot = resolve(import.meta.dirname, '..')
-const ignoredDirs = new Set(['node_modules', '.git', 'dist', '.dev', '.agents'])
+const ignoredDirs = new Set(['node_modules', '.git', 'dist', '.agents'])
 const bannedExtensions = new Set(['.js', '.mjs', '.cjs', '.jsx', '.py', '.ps1', '.sh'])
 /** docs 里的 .js 是文档示例，不算源码 */
 const allowedInDirs = new Set(['docs'])

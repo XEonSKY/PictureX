@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { AlbumSummary } from '../../contracts'
-import { PxDropdown, PxIcon, PxIconButton, PxInput } from '../../design-system'
+import PxDropdown from '../../design-system/components/PxDropdown.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
 import type { AlbumListDirection, AlbumListSort } from '../../util/api/albums'
 import { t } from '../../util/i18n'
 import { matchedPixivAlbumBadges } from '../../pixiv/module'
@@ -338,8 +341,9 @@ defineExpose({
 
 <style scoped>
 .home__header {
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--px-space-16);
+    gap: var(--px-space-12) var(--px-space-16);
 }
 
 .home__leading {

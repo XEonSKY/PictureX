@@ -13,7 +13,8 @@ import type {
 } from '../../../renderer/contracts'
 import type { AppDatabase } from '../../data/database'
 import { assertOnlineAuthorKey } from './author-key'
-import { cachedPixivOnline } from './online-cache'
+import { fixedInPlaceholders, paddedIdChunks } from './sql-chunk'
+import { cachedPixivOnline, type PixivOnlineCacheOptions } from './online-cache'
 import type {
     PixivClient,
     PixivCommentPage,
@@ -207,11 +208,59 @@ function readBookmarked(database: AppDatabase, illustIds: readonly string[]): Se
     if (illustIds.length === 0) {
         return new Set()
     }
-    const placeholders = illustIds.map(() => '?').join(', ')
-    const rows = database
-        .prepare(`SELECT id FROM pixiv_illusts WHERE id IN (${placeholders})`)
-        .all(...illustIds) as unknown as { id: string }[]
-    return new Set(rows.map((row) => row.id))
+    // 固定块大小的 IN：同一 SQL 文本可复用预编译语句，也不受单页条数变化影响。
+    const statement = database.prepare(
+        `SELECT id FROM pixiv_illusts WHERE id IN (${fixedInPlaceholders()})`,
+    )
+    const found = new Set<string>()
+    for (const chunk of paddedIdChunks(illustIds)) {
+        for (const row of statement.all(...chunk) as unknown as { id: string }[]) {
+            found.add(row.id)
+        }
+    }
+    return found
+}
+
+/**
+ * 用本地资料库的当前状态刷新「已收藏」标记。
+ *
+ * 收藏标记不属于上游列表内容：缓存只保存上游结果，资料库同步或收藏变化后
+ * 重新叠加一次即可，不必让整份在线缓存失效后重拉上游。
+ *
+ * @param database 应用数据库
+ * @param page 在线作品分页（可能来自缓存）
+ * @returns 带最新收藏标记的分页
+ */
+function refreshBookmarked(database: AppDatabase, page: PixivOnlineWorkPage): PixivOnlineWorkPage {
+    const bookmarked = readBookmarked(
+        database,
+        page.items.map((item) => item.illustId),
+    )
+    return {
+        items: page.items.map((item) => {
+            const next = bookmarked.has(item.illustId)
+            return next === item.bookmarked ? item : { ...item, bookmarked: next }
+        }),
+        nextCursor: page.nextCursor,
+    }
+}
+
+/**
+ * 读取带缓存的在线作品分页，并在返回前叠加最新的收藏标记。
+ *
+ * @param database 应用数据库
+ * @param key 缓存键
+ * @param loader 未命中时的加载函数
+ * @param options 缓存有效期与失败回退选项
+ * @returns 带最新收藏标记的在线作品分页
+ */
+async function cachedOnlinePage(
+    database: AppDatabase,
+    key: string,
+    loader: () => Promise<PixivOnlineWorkPage>,
+    options: PixivOnlineCacheOptions = {},
+): Promise<PixivOnlineWorkPage> {
+    return refreshBookmarked(database, await cachedPixivOnline(key, loader, options))
 }
 
 /**
@@ -352,7 +401,8 @@ export async function listAuthorWorksOnline(
 ): Promise<PixivOnlineWorkPage> {
     assertOnlineAuthorKey(options.userId)
     const offset = parseOffset(options.cursor)
-    return cachedPixivOnline(
+    return cachedOnlinePage(
+        options.database,
         `author:${options.userId}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}:${shieldKey(options)}`,
         async () => {
             const page = await options.client.userIllusts(options.userId, offset, options.limit)
@@ -373,7 +423,8 @@ export async function listTagWorksOnline(
     options: ListTagWorksOnlineOptions,
 ): Promise<PixivOnlineWorkPage> {
     const offset = parseOffset(options.cursor)
-    return cachedPixivOnline(
+    return cachedOnlinePage(
+        options.database,
         `tag:${options.tag}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}:${shieldKey(options)}`,
         async () => {
             const page = await options.client.searchIllust({
@@ -401,7 +452,8 @@ export async function listRelatedWorksOnline(
     options: ListRelatedWorksOnlineOptions,
 ): Promise<PixivOnlineWorkPage> {
     const offset = parseOffset(options.cursor)
-    return cachedPixivOnline(
+    return cachedOnlinePage(
+        options.database,
         `related:${options.illustId}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}:${shieldKey(options)}`,
         async () => {
             const page = await options.client.relatedIllusts(
@@ -457,7 +509,8 @@ export async function searchWorksOnline(
             : target === 'title_and_caption'
               ? ('title_and_caption' as const)
               : ('partial_match_for_tags' as const)
-    return cachedPixivOnline(
+    return cachedOnlinePage(
+        options.database,
         `search:${options.word}:${options.sort}:${target}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}:${shieldKey(options)}`,
         async () => {
             const page = await options.client.searchIllust({
@@ -527,7 +580,8 @@ export async function listFeedOnline(options: ListFeedOnlineOptions): Promise<Pi
     const offset = parseOffset(options.cursor)
     const mode = options.mode ?? 'day'
     const date = options.date ?? ''
-    return cachedPixivOnline(
+    return cachedOnlinePage(
+        options.database,
         `feed:${options.kind}:${mode}:${date}:${String(offset)}:${String(options.limit ?? 30)}:${options.allowR18 === true ? 'r18' : 'safe'}:${shieldKey(options)}`,
         async () => {
             let page: PixivIllustListPage

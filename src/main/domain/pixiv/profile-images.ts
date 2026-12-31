@@ -7,6 +7,10 @@ import { refreshTagProfile } from './profile'
 const AVATAR_BATCH = 100
 /** 单批处理的标签封面数。 */
 const COVER_BATCH = 50
+/** 单次启动最多补的作者头像数：15k 作者的逐条同步会长时间占用主线程与缓存库。 */
+const MAX_AVATARS_PER_SYNC = 300
+/** 单次启动最多补的标签封面数。 */
+const MAX_COVERS_PER_SYNC = 100
 
 /** 自动同步结果。 */
 export interface ProfileImageSyncResult {
@@ -23,8 +27,8 @@ export interface ProfileImageSyncResult {
  * 静默补齐，离线打开时作者头像与标签图就能直接用本地签名地址。
  *
  * 每条记录都会过一遍 {@link PixivImageCache.ensure}：索引表里有行不代表 pack 里还有
- * 字节，包重建、配额淘汰或换目录都会留下指向已消失条目的记录。命中时 ensure 只读
- * 内存索引、不联网，因此按「全部记录」遍历既便宜又能把失效条目重新落盘。
+ * 字节，包重建、配额淘汰或换目录都会留下指向已消失条目的记录。每次启动只按最近
+ * 资料时间补有界的一批，避免上万作者逐条同步长时间占用主线程；其余图片由页面按需补齐。
  *
  * @param options 数据库与图片缓存
  * @returns 新落盘数量
@@ -38,17 +42,23 @@ export async function syncPixivProfileImages(options: {
     // 全量走 ensure，命中时只读内存索引，真正的缺失才会回源。
     const authors = database
         .prepare(
-            `SELECT DISTINCT avatar_url AS url FROM pixiv_authors
-             WHERE avatar_url IS NOT NULL AND avatar_url <> ''`,
+            `SELECT avatar_url AS url FROM pixiv_authors
+             WHERE avatar_url IS NOT NULL AND avatar_url <> ''
+             GROUP BY avatar_url
+             ORDER BY MAX(fetched_at) DESC
+             LIMIT ?`,
         )
-        .all() as unknown as { url: string }[]
+        .all(MAX_AVATARS_PER_SYNC) as unknown as { url: string }[]
     const tags = database
         .prepare(
-            `SELECT DISTINCT cover_url AS url FROM pixiv_tags
+            `SELECT cover_url AS url FROM pixiv_tags
              WHERE cover_source = 'pixpedia'
-               AND cover_url IS NOT NULL AND cover_url <> ''`,
+               AND cover_url IS NOT NULL AND cover_url <> ''
+             GROUP BY cover_url
+             ORDER BY MAX(cover_fetched_at) DESC
+             LIMIT ?`,
         )
-        .all() as unknown as { url: string }[]
+        .all(MAX_COVERS_PER_SYNC) as unknown as { url: string }[]
 
     /**
      * 让出事件循环，避免后台补图占满主进程与代理连接影响在线列表。
@@ -65,7 +75,11 @@ export async function syncPixivProfileImages(options: {
         const batch = authors.slice(start, start + AVATAR_BATCH)
         for (const row of batch) {
             try {
-                const entry = await cache.ensure({ partition: 'avatar', url: row.url })
+                const entry = await cache.ensure({
+                    partition: 'avatar',
+                    url: row.url,
+                    priority: 'background',
+                })
                 if (!entry.hit) {
                     cachedAuthors += 1
                 }
@@ -80,7 +94,11 @@ export async function syncPixivProfileImages(options: {
         const batch = tags.slice(start, start + COVER_BATCH)
         for (const row of batch) {
             try {
-                const entry = await cache.ensure({ partition: 'cover', url: row.url })
+                const entry = await cache.ensure({
+                    partition: 'cover',
+                    url: row.url,
+                    priority: 'background',
+                })
                 if (!entry.hit) {
                     cachedTags += 1
                 }
@@ -113,17 +131,18 @@ export async function refreshMissingPixivTagCovers(options: {
 }): Promise<number> {
     const rows = options.database
         .prepare(
-            `SELECT tag.value AS tag, COUNT(*) AS works
-             FROM pixiv_illusts AS w, json_each(w.tags_json) AS tag
-             WHERE tag.value <> ''
+            `SELECT t.tag AS tag, COUNT(DISTINCT it.illust_id) AS works
+             FROM main.pixiv_illust_tags AS it
+             JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
+             WHERE t.tag <> ''
                AND NOT EXISTS (
-                   SELECT 1 FROM pixiv_tags AS profile
-                   WHERE profile.tag = tag.value
+                   SELECT 1 FROM main.pixiv_tags AS profile
+                   WHERE profile.tag = t.tag
                      AND profile.cover_source = 'pixpedia'
                      AND profile.cover_fetched_at > 0
                )
-             GROUP BY tag.value
-             ORDER BY works DESC, tag.value ASC
+             GROUP BY t.tag
+             ORDER BY works DESC, t.tag ASC
              LIMIT ?`,
         )
         .all(MAX_TAG_PROFILES) as unknown as { tag: string; works: number }[]
@@ -135,6 +154,7 @@ export async function refreshMissingPixivTagCovers(options: {
                 tag: row.tag,
                 client: options.client,
                 cache: options.cache,
+                priority: 'background',
                 // 新鲜数据直接复用本地缓存，只有本地缺失或过期才回源。
                 refresh: false,
             })

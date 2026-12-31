@@ -112,13 +112,13 @@ export interface MainIpcContext {
      */
     resolveEngineDataDir(): string
     /**
-     * 关闭内嵌内核并释放计算池。
+     * 关闭同进程内核并释放计算/查询池。
      *
      * @returns 无
      */
     shutdownEngine(): Promise<void>
     /**
-     * 启动内嵌内核。
+     * 启动同进程内核。
      *
      * @param dataDir 显式数据目录，缺省按数据目录指针解析
      * @returns 无

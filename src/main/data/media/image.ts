@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { availableParallelism, cpus } from 'node:os'
+import type { ThumbnailTier } from '../../../renderer/contracts/thumbnail-sizes'
 
 /**
  * sharp 是原生模块，静态导入会拖慢引擎/主进程启动。
@@ -31,8 +32,8 @@ type SharpFactory = (typeof import('sharp'))['default']
 /** sharp 元数据结果类型。 */
 export type SharpMetadata = Awaited<ReturnType<ReturnType<SharpFactory>['metadata']>>
 
-/** 图像尺寸档位，限定为缩略图四档。 */
-export type ThumbnailSize = 64 | 256 | 1024 | 2048 | 4096
+/** 图像尺寸档位，限定为中图与大图两档。 */
+export type ThumbnailSize = ThumbnailTier
 
 /** 图像元数据。 */
 export interface ImageMetadata {
@@ -51,6 +52,49 @@ const videoFrameTimeoutMs = 15_000
 
 /** 单张图像允许解码的最大字节数：512MB，超过直接判失败，避免异常文件耗尽内存。 */
 const maxDecodeBytes = 512 * 1024 * 1024
+
+/** 缩略图源图最大总像素：64MP，避免小文件解压炸弹在解码阶段耗尽内存。 */
+const maxThumbnailInputPixels = 64_000_000
+
+/** 缩略图源图最大单边尺寸：超长截图/全景超过后拒绝生成缩略图。 */
+const maxThumbnailInputDimension = 32_768
+
+/** 单次缩略图解码的内存预算：256MB（按宽高、通道与位深估算）。 */
+const maxThumbnailDecodeBytes = 256 * 1024 * 1024
+
+/**
+ * 解码前检查源图元数据是否超过缩略图安全上限。
+ *
+ * @param width 源图宽（像素）
+ * @param height 源图高（像素）
+ * @param hasAlpha 是否带 alpha 通道
+ * @param depth 像素位深描述（sharp metadata.depth）
+ * @returns 无
+ * @throws {Error} 超过像素、单边或内存预算时抛出
+ */
+function assertThumbnailInputWithinLimits(
+    width: number,
+    height: number,
+    hasAlpha: boolean | undefined,
+    depth: string | undefined,
+): void {
+    if (width <= 0 || height <= 0) {
+        return
+    }
+    const pixels = width * height
+    if (
+        pixels > maxThumbnailInputPixels ||
+        width > maxThumbnailInputDimension ||
+        height > maxThumbnailInputDimension
+    ) {
+        throw new Error('图像尺寸超过缩略图安全上限，已跳过')
+    }
+    const bytesPerSample = depth === 'ushort' ? 2 : depth === 'float' ? 4 : 1
+    const channels = hasAlpha === true ? 4 : 3
+    if (pixels * bytesPerSample * channels > maxThumbnailDecodeBytes) {
+        throw new Error('图像解码内存超过缩略图安全上限，已跳过')
+    }
+}
 
 /** 是否已设置 sharp 并发上限，用于保证初始化幂等。 */
 let sharpConcurrencyConfigured = false
@@ -110,8 +154,8 @@ export async function probeImageMetadata(path: string): Promise<ImageMetadata> {
 /**
  * 从路径或内存字节渲染 WebP 缩略图。
  *
- * 统一 WebP 75：同画质下体积约为 JPEG 的六成，pack 内多档位合计更小，
- * 协议与渲染层也只需处理一种图片格式。
+ * 统一 WebP：协议与渲染层只需处理一种图片格式；编码固定 effort 0，
+ * 让缩略图生成优先速度（体积比默认 effort 略大），其余默认约 75 或调用方传入的质量。
  *
  * @param input 文件路径或图像字节
  * @param size 尺寸档位
@@ -123,13 +167,56 @@ async function renderThumbnailFrom(
     input: string | Buffer,
     size: ThumbnailSize,
     quality: number,
-): Promise<Buffer> {
+): Promise<{ data: Buffer; metadata: ImageMetadata }> {
     const sharp = await loadSharp()
-    return sharp(input)
+    const pipeline = sharp(input, {
+        limitInputPixels: maxThumbnailInputPixels,
+        sequentialRead: true,
+    })
+    const metadata = await pipeline.metadata()
+    assertThumbnailInputWithinLimits(
+        metadata.width ?? 0,
+        metadata.height ?? 0,
+        metadata.hasAlpha,
+        metadata.depth,
+    )
+    const data = await pipeline
         .rotate()
         .resize(size, size, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality })
+        .webp({ quality, effort: 0 })
         .toBuffer()
+    return {
+        data,
+        metadata: {
+            width: metadata.width ?? 0,
+            height: metadata.height ?? 0,
+            orientation: metadata.orientation ?? 1,
+            format: metadata.format ?? 'unknown',
+        },
+    }
+}
+
+/**
+ * 一次打开同时探测元数据并渲染缩略图。
+ *
+ * 分析链路原先先 `probeImageMetadata` 再 `renderThumbnail`，同一个文件被 sharp 打开两次。
+ * 这里在同一条 sharp pipeline 上先取元数据再输出目标档位，避免重复 open/解析头。
+ *
+ * @param source 图像路径或字节
+ * @param size 尺寸档位
+ * @param quality WebP 质量
+ * @returns 缩略图字节与源图元数据
+ * @throws {Error} 超过解码上限或 sharp 处理失败时抛出
+ */
+export async function renderThumbnailWithMetadata(
+    source: string | Buffer,
+    size: ThumbnailSize,
+    quality = 75,
+): Promise<{ data: Buffer; metadata: ImageMetadata }> {
+    if (typeof source === 'string' && statSync(source).size > maxDecodeBytes) {
+        throw new Error('图像文件超过解码上限')
+    }
+    return renderThumbnailFrom(source, size, quality)
 }
 
 /**
@@ -138,7 +225,7 @@ async function renderThumbnailFrom(
  * 打包版 sharp（libvips）已内置 libheif，HEIC/HEIF 直接解码，不再走 heic-convert 兜底链。
  *
  * @param source 图像路径或字节
- * @param size 尺寸档位，64、256、1024、2048 或 4096
+ * @param size 尺寸档位，540 或 1200
  * @param quality WebP 质量，默认 75
  * @returns WebP 字节
  * @throws {Error} sharp 解码失败时抛出
@@ -148,10 +235,7 @@ export async function renderThumbnail(
     size: ThumbnailSize,
     quality = 75,
 ): Promise<Buffer> {
-    if (typeof source === 'string' && statSync(source).size > maxDecodeBytes) {
-        throw new Error('图像文件超过解码上限')
-    }
-    return renderThumbnailFrom(source, size, quality)
+    return (await renderThumbnailWithMetadata(source, size, quality)).data
 }
 
 /**
@@ -187,7 +271,7 @@ export function averageHashFromRaw(raw: Uint8Array): string {
 /**
  * 计算 64 位平均值哈希（aHash）。
  *
- * 解码原图后交给 {@link averageHashFromRaw}；分析任务改用 256 档缩略图字节时
+ * 解码原图后交给 {@link averageHashFromRaw}；分析任务改用大档缩略图字节时
  * 走同一条核心，避免两套算法漂移。
  *
  * @param path 图像路径

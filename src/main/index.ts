@@ -2,13 +2,18 @@
  * 主进程入口编排。
  *
  * 只负责应用级启动顺序与模块接线：路径/凭据解析在 app-paths，
- * 窗口外壳在 window-shell，内嵌内核宿主在 bootstrap/host，菜单/托盘在 app-menu，
+ * 窗口外壳在 window-shell，同进程内核宿主在 bootstrap/host，菜单/托盘在 app-menu，
  * 安全策略在 window-security，退出清理在本文件的 performShutdown。
  */
 import { randomBytes } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { app, BrowserWindow, session } from 'electron'
-import { createViewerController, parseMediaPaths } from './viewer'
+import {
+    createViewerController,
+    parseMediaPaths,
+    setupStandaloneViewer,
+    shouldStartWithViewerOnly,
+} from './viewer'
 import { handlePixivProtocol, registerPixivAuthProtocol, registerPixivIpc } from './pixiv'
 import { configureMainLogger, mainLogger } from './util/logger'
 import { setMenuLanguage } from './util/menu-labels'
@@ -27,14 +32,10 @@ import { registerPrivilegedSchemes } from './protocols/schemes'
 import { createAppMenuController } from './app-menu'
 import { createKernelHost, registerKernelIpc } from './bootstrap/host'
 import { runBackgroundSetups } from './app-background'
+import { scheduleAfterFirstFrame } from './background-schedule'
 import { createDeveloperRuntime } from './developer-runtime'
 import { performAppShutdown } from './app-shutdown'
-import {
-    migrateLegacySettingsConfig,
-    readStartupSettings,
-    resolveConfigDir,
-    resolveEngineDataDir,
-} from './app-paths'
+import { readStartupSettings, resolveConfigDir, resolveEngineDataDir } from './app-paths'
 import {
     hardenWebContents,
     isTrustedSender,
@@ -47,6 +48,9 @@ import {
     type WindowShellController,
 } from './window-shell'
 import { runSmoke } from './smoke'
+import { markStartup } from './util/startup-marks'
+
+markStartup('process-start')
 
 registerPrivilegedSchemes()
 
@@ -77,8 +81,8 @@ const mediaSecret = randomBytes(32).toString('hex')
 // 配置单一真源：引擎的设置存储与主进程启动/更新/代理读取共用 userData/config.json。
 const configDir = resolveConfigDir()
 process.env['PX_CONFIG_DIR'] = configDir
+process.env['PX_PICTURES_DIR'] = app.getPath('pictures')
 const engineDataDir = resolveEngineDataDir(isDevMode)
-migrateLegacySettingsConfig(engineDataDir)
 const startupSettings = readStartupSettings()
 setMenuLanguage(startupSettings.language)
 // 日志目录随数据目录确定：之后的控制台输出同时落盘，早于此时的行会补写。
@@ -135,7 +139,7 @@ const shell: WindowShellController = createWindowShell({
     },
 })
 
-/** 主进程内嵌内核宿主：直接创建内核，不再派生独立进程与端口。 */
+/** 主进程内核宿主：同进程直接创建内核，粗粒度只读查询由 worker_threads 承担。 */
 const engineLifecycle = createKernelHost({
     mediaSecret,
     isDevMode,
@@ -265,6 +269,7 @@ if (!hasLock) {
     })
 
     void app.whenReady().then(async () => {
+        markStartup('app-ready')
         // 主进程兜底：未捕获异常/未处理拒绝统一记日志，避免静默崩溃与难排查的悬挂 Promise（SEC-10）。
         process.on('uncaughtException', (error: unknown) => {
             mainLogger.error('Uncaught exception in main process', error)
@@ -308,35 +313,50 @@ if (!hasLock) {
         registerDialogIpc(ipcContext)
         registerPixivIpc(ipcContext)
         registerKernelIpc(engineLifecycle, isTrustedSender)
-        // 内核先完成最小引导再建窗：窗口出现时首个数据请求即可直接返回，无需连接中状态。
-        await engineLifecycle.start().catch((error: unknown) => {
+        // 独立查看器的 IPC 与文件关联必须在打开查看器窗口前就绪：从资源管理器按文件关联
+        // 冷启动时只建查看器窗口、不创建主窗口；此后后台装配不再重复注册。
+        viewerCleanup = setupStandaloneViewer(
+            { controller: viewerController, isTrustedSender },
+            { warn: (message, meta) => mainLogger.warn(message, meta) },
+        )
+        // 先启动引擎并立即可建窗：渲染层数据请求在宿主 invoke 内等待引擎 ready，
+        // 不再让窗口创建串行等待引擎初始化、日志/凭据/数据库打开。
+        const engineStart = engineLifecycle.start().catch((error: unknown) => {
             mainLogger.error('Kernel start failed', error)
         })
-        // 主窗口。
-        shell.createWindow()
-
-        // app 已就绪：标记并一次性消费 ready 前积压的 open-file，避免在 ready 前建窗抛错（SEC-11）。
-        appIsReady = true
-        if (pendingOpenFiles.length > 0) {
-            const queued = pendingOpenFiles.splice(0)
-            if (!viewerController.openFromSystem(queued)) {
-                shell.focusMainWindow()
-            }
+        // 按文件关联冷启动：命令行（Windows/Linux）与 ready 前积压的 open-file（macOS）
+        // 携带的媒体路径只打开独立查看器窗口，不再顺带创建主窗口；路径全部无效时回退主窗口。
+        const startupMediaPaths = [...parseMediaPaths(process.argv), ...pendingOpenFiles.splice(0)]
+        const openedViewerOnly =
+            shouldStartWithViewerOnly(startupMediaPaths, smokeMode) &&
+            viewerController.openFromSystem(startupMediaPaths)
+        if (!openedViewerOnly) {
+            shell.createWindow()
+            markStartup('window-created')
         }
+        // app 已就绪：此后到达的 open-file 可以直接投递。
+        appIsReady = true
 
-        // 窗口已创建：剩余组件后台装载，单个失败只记日志。
-        void runBackgroundSetups({
-            shell,
-            menu: menuController,
-            viewer: viewerController,
-            checkpointEngine: () => engineLifecycle.checkpoint(),
-            network: startupSettings.network,
-            launchAtLogin: startupSettings.window.launchAtLogin,
-            setViewerCleanup: (cleanup) => {
-                viewerCleanup = cleanup
-            },
-            setForcedDeveloperSettings: developerRuntime.setForcedSettings,
-            applyDeveloperSettings: developerRuntime.apply,
+        // 窗口与引擎并行：其余后台组件等引擎落定、主窗口首帧后 idle 再装载，单项失败只记日志。
+        void engineStart.finally(() => {
+            markStartup('engine-ready')
+            if (quitting) {
+                return
+            }
+            scheduleAfterFirstFrame(shell.mainWindow, 350, () => {
+                if (quitting) {
+                    return
+                }
+                void runBackgroundSetups({
+                    shell,
+                    menu: menuController,
+                    checkpointEngine: () => engineLifecycle.checkpoint(),
+                    network: startupSettings.network,
+                    launchAtLogin: startupSettings.window.launchAtLogin,
+                    setForcedDeveloperSettings: developerRuntime.setForcedSettings,
+                    applyDeveloperSettings: developerRuntime.apply,
+                })
+            })
         })
 
         app.on('activate', () => {

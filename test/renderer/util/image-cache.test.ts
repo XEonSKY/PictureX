@@ -1,8 +1,29 @@
 import { describe, expect, it } from 'vitest'
 import { nextTick, ref } from 'vue'
-import { useStableImage } from '../../../src/renderer/util/image-cache'
+import { decodeImageElement, useStableImage } from '../../../src/renderer/util/image-cache'
 
 describe('useStableImage', () => {
+    it('支持 decode 的图片等待解码；不支持或失败按回退处理', async () => {
+        let calls = 0
+        expect(
+            await decodeImageElement({
+                decode: async () => {
+                    calls += 1
+                },
+            }),
+        ).toBe(true)
+        expect(calls).toBe(1)
+        expect(await decodeImageElement({})).toBe(true)
+        expect(await decodeImageElement(null)).toBe(true)
+        expect(
+            await decodeImageElement({
+                decode: async () => {
+                    throw new Error('decode failed')
+                },
+            }),
+        ).toBe(false)
+    })
+
     it('换档时保留旧图，新图解码完成后再顶替', async () => {
         const src = ref<string | null>('a')
         const image = useStableImage(() => src.value)
@@ -57,5 +78,18 @@ describe('useStableImage', () => {
         await nextTick()
         expect(image.current.value).toBeNull()
         expect(image.waiting.value).toBe(true)
+    })
+
+    it('瞬时失败后可 retry 重置错误与解码态，重新等待同一地址', () => {
+        const src = ref<string | null>('t4-a')
+        const image = useStableImage(() => src.value)
+        image.onError('t4-a')
+        expect(image.failed.value).toBe(true)
+
+        image.retry()
+        expect(image.failed.value).toBe(false)
+        expect(image.loaded.value).toBe(false)
+        expect(image.waiting.value).toBe(true)
+        expect(image.current.value).toBe('t4-a')
     })
 })

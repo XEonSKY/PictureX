@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PixivBatchAction } from '../pixiv/module'
-import { PxBulkBar, PxDialog, PxIcon, PxIconButton } from '../design-system'
+import PxBulkBar from '../design-system/components/PxBulkBar.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
 import { batchAssets } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'
@@ -34,7 +37,7 @@ type BatchAction = 'delete' | 'restore' | 'favorite' | 'unfavorite'
 const props = withDefaults(
     defineProps<{
         /** 目标相册 id；为空表示由父组件负责提交。 */
-        albumId?: string
+        albumId?: number
         /** 选中的资产序号，相册页用法。 */
         seqs?: number[]
         /** 选中数量；未给出时回落到 `seqs` 长度。 */
@@ -57,7 +60,7 @@ const props = withDefaults(
         selectableCount?: number
     }>(),
     {
-        albumId: '',
+        albumId: 0,
         seqs: () => [],
         count: 0,
         trash: false,
@@ -352,6 +355,7 @@ async function confirmBatchDelete(): Promise<void> {
 .batch-bar__count {
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: 500;
 }
 

@@ -11,7 +11,7 @@ interface EventBase {
 /** 引擎就绪事件。 */
 interface EngineReadyEvent extends EventBase {
     readonly type: 'engine.ready'
-    /** 引擎进程 ID */
+    /** 内核宿主进程 ID */
     readonly pid: number
 }
 
@@ -95,7 +95,7 @@ interface PixivRefreshEvent extends EventBase {
     /** 需要失效的数据域 */
     readonly scope: PixivRefreshScope
     /** 触发变化的相册；与相册无关时为 null */
-    readonly albumId: string | null
+    readonly albumId: number | null
     /** 变化原因，便于调试 */
     readonly reason: string
     /** 事件时间戳（毫秒） */
@@ -123,7 +123,7 @@ interface LibraryChangedEvent extends EventBase {
     /** 变更类型 */
     readonly kind: LibraryChangeKind
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 涉及的资产序号；相册级变更为空 */
     readonly seqs: readonly number[]
 }
@@ -135,6 +135,29 @@ interface EngineCrashedEvent extends EventBase {
     readonly code: number | null
 }
 
+/**
+ * Pixiv 本地资料同步进度事件。
+ *
+ * 后台队列按批给缺失资料的作品补全详情；计数按本地相册去重作品口径，首屏基数由总览提供。
+ */
+interface PixivSyncEvent extends EventBase {
+    readonly type: 'pixiv.sync'
+    /** 本地相册中去重后的 Pixiv 作品总数 */
+    readonly total: number
+    /** 本地作品中已缓存详情的数量 */
+    readonly linked: number
+    /** 仍待同步详情的本地作品数 */
+    readonly pending: number
+    /** 最近一次同步失败、正在等待重试的作品数 */
+    readonly failed: number
+    /** 当前是否有同步批次正在执行 */
+    readonly active: boolean
+    /** 用户是否暂停了后台同步 */
+    readonly paused: boolean
+    /** 事件时间戳（毫秒） */
+    readonly at: number
+}
+
 /** 引擎事件联合。 */
 export type EngineEvent =
     | EngineReadyEvent
@@ -142,5 +165,6 @@ export type EngineEvent =
     | TaskStatusEvent
     | PixivImageEvent
     | PixivRefreshEvent
+    | PixivSyncEvent
     | LibraryChangedEvent
     | EngineCrashedEvent

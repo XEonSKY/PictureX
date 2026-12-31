@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { GlobalTag } from '../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxDropdown,
-    PxEmpty,
-    PxIconButton,
-    PxIcon,
-    PxInput,
-    PxSelect,
-    PxStatePanel,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxDropdown from '../design-system/components/PxDropdown.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxInput from '../design-system/components/PxInput.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
 import {
     createTag,
     deleteTag,
@@ -944,7 +942,7 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: var(--px-space-12);
     /* 纵向节奏放这里；水平边距交给内部各段与滚动宿主，滚动条贴住窗口右缘。 */
-    padding-block: var(--px-space-12) var(--px-page-gutter);
+    padding-block: var(--px-space-8) var(--px-page-gutter);
 }
 
 .tags-panel__hint,
@@ -979,6 +977,7 @@ onBeforeUnmount(() => {
 .tags-panel__total {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -986,11 +985,13 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tags-panel__io-status {
     margin: 0;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 导入文件列表：高度受限，避免长目录把对话框撑出屏幕。 */
@@ -1035,6 +1036,7 @@ onBeforeUnmount(() => {
     overflow: hidden;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1043,6 +1045,7 @@ onBeforeUnmount(() => {
     flex: 0 0 auto;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -1061,6 +1064,7 @@ onBeforeUnmount(() => {
     background: var(--px-color-bg-2);
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1076,12 +1080,14 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tags-panel__ok {
     margin: 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tags-panel__list {
@@ -1120,6 +1126,7 @@ onBeforeUnmount(() => {
     flex: 1;
     overflow: hidden;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -1139,6 +1146,7 @@ onBeforeUnmount(() => {
 .tag-row__count {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -1165,6 +1173,7 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 颜色输入行：预览色块与输入框同一行高。 */

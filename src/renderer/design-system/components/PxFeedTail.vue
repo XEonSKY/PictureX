@@ -75,6 +75,7 @@ const emit = defineEmits<{
     gap: var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .feed-tail__text--end {

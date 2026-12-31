@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { PxIconButton, PxWindowGlyph } from '../design-system'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxWindowGlyph from '../design-system/components/PxWindowGlyph.vue'
 import logoUrl from '../assets/logo.svg'
 import { t } from '../util/i18n'
 
@@ -170,6 +171,7 @@ function onTitlebarDoubleClick(event: MouseEvent): void {
     overflow: hidden;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -177,6 +179,7 @@ function onTitlebarDoubleClick(event: MouseEvent): void {
 .titlebar__brand {
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-bold);
     letter-spacing: var(--px-tracking-tight);
     transition: color var(--px-motion-fast) var(--px-ease-standard);
@@ -215,6 +218,7 @@ function onTitlebarDoubleClick(event: MouseEvent): void {
     background: transparent;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     cursor: pointer;
     transition:
         background var(--px-motion-fast) var(--px-ease-standard),

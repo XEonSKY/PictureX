@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { PxButton, PxIcon } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
 import { t } from '../util/i18n'
 
 /**
@@ -74,6 +75,7 @@ const size = `${String(window.innerWidth)} × ${String(window.innerHeight)}`
     margin: 0;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-18);
+    line-height: 26px;
     font-weight: var(--px-font-weight-bold);
 }
 
@@ -88,6 +90,7 @@ const size = `${String(window.innerWidth)} × ${String(window.innerHeight)}`
     margin: 0 0 var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 </style>

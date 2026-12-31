@@ -1,174 +1,201 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { openAppDatabase, type AppDatabase } from '../../../../../src/main/data/database/index.ts'
+import { createAlbumPackage } from '../../../../../src/main/data/album/manifest.ts'
+import { insertAlbumRecord } from '../../../../../src/main/data/album/registry.ts'
 import {
-    closeAllAlbumDatabases,
-    createAlbumPackage,
-} from '../../../../../src/main/data/album/index.ts'
-import { openAppDatabase, type AppDatabase } from '../../../../../src/main/data/database'
-import { probeImageSize } from '../../../../../src/main/data/import/probe.ts'
-import { writeAsset } from '../../../../../src/main/data/import/writer.ts'
+    closeAllAlbumStores,
+    openAlbumStore,
+} from '../../../../../src/main/data/album/album-store.ts'
+import { runImport } from '../../../../../src/main/data/import/service.ts'
+import { copyFileAndHash } from '../../../../../src/main/data/import/hash.ts'
 
-/** 1×1 透明 PNG。 */
-const pngBase64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-
-const deviceId = '7a3f91c2'
-
-let workDir: string | undefined
-let database: AppDatabase | undefined
+const dirs: string[] = []
+const databases: AppDatabase[] = []
 
 afterEach(() => {
-    closeAllAlbumDatabases()
-    closeAllAlbumDatabases()
-    database?.close()
-    database = undefined
-    if (workDir) {
-        rmSync(workDir, { recursive: true, force: true })
-        workDir = undefined
+    closeAllAlbumStores()
+    for (const database of databases.splice(0)) {
+        database.close()
+    }
+    for (const dir of dirs.splice(0)) {
+        rmSync(dir, { recursive: true, force: true })
     }
 })
 
-describe('写入新格式', () => {
-    it('探测 PNG 尺寸', async () => {
-        workDir = mkdtempSync(join(tmpdir(), 'picturex-write-'))
-        const path = join(workDir, 'a.png')
-        writeFileSync(path, Buffer.from(pngBase64, 'base64'))
-        expect(await probeImageSize(path)).toEqual({ width: 1, height: 1 })
+const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+)
+
+describe('导入落盘', () => {
+    it('文件落到相册根目录并登记，临时目录不残留', async () => {
+        const work = mkdtempSync(join(tmpdir(), 'picturex-import-write-'))
+        dirs.push(work)
+        const engineDataDir = join(work, 'data')
+        mkdirSync(engineDataDir, { recursive: true })
+        const database = openAppDatabase(join(engineDataDir, 'app.db'))
+        databases.push(database)
+        const root = join(work, 'album')
+        const albumId = insertAlbumRecord(database, { path: root, type: 'normal', name: '测试' })
+        createAlbumPackage(root, { name: '测试', albumId })
+        const source = join(work, 'source')
+        mkdirSync(source, { recursive: true })
+        const count = 40
+        for (let index = 0; index < count; index += 1) {
+            writeFileSync(
+                join(source, `photo-${String(index)}.png`),
+                Buffer.concat([png, Buffer.from([index])]),
+            )
+        }
+
+        const destinations: string[] = []
+        const summary = await runImport(
+            {
+                database,
+                dataDir: join(root, '.px'),
+                mediaRoot: root,
+                albumId,
+                deviceId: 'test-device',
+                copyAndHash: (sourcePath, destinationPath, signal) => {
+                    destinations.push(destinationPath)
+                    return copyFileAndHash(sourcePath, destinationPath, signal)
+                },
+            },
+            { sourceRoot: source },
+        )
+
+        expect(summary).toMatchObject({
+            total: count,
+            imported: count,
+            failed: 0,
+            cancelled: false,
+        })
+        const landed = readdirSync(root).filter((name) => name.endsWith('.png'))
+        expect(landed).toHaveLength(count)
+        const rows = openAlbumStore(database, albumId).listFiles()
+        expect(rows).toHaveLength(count)
+        expect(rows.every((row) => existsSync(join(root, row.storage_key)))).toBe(true)
+        // 复制写入直接发生在相册根目录的隐藏临时文件，不经 .px 中转。
+        expect(destinations).toHaveLength(count)
+        expect(
+            destinations.every(
+                (path) => dirname(path) === root && basename(path).startsWith('.px-import-'),
+            ),
+        ).toBe(true)
+        const scratch = join(root, '.px', 'backup', 'tmp')
+        expect(existsSync(scratch) ? readdirSync(scratch) : []).toEqual([])
+        expect(readdirSync(root).filter((name) => name.startsWith('.px-import-'))).toEqual([])
     })
 
-    it('按分区命名落盘并登记资产', async () => {
-        workDir = mkdtempSync(join(tmpdir(), 'picturex-write-'))
-        const root = join(workDir, 'album')
-        const album = createAlbumPackage(root, { name: '旅行' })
-        database = openAppDatabase(join(workDir, 'app.db'))
-        database
-            .prepare(
-                `INSERT INTO albums (id, root_path, name, format_version, revision, capabilities_json,
-                    status, last_opened_at, last_synced_at)
-                 VALUES (?, ?, '旅行', 2, 0, '{}', 'online', 1, 1)`,
-            )
-            .run(album.manifest.id, root)
-        const source = join(workDir, 'source.png')
-        writeFileSync(source, Buffer.from(pngBase64, 'base64'))
-
-        const written = await writeAsset({
+    it('已有同名资产时再次导入仍落盘在相册根目录', async () => {
+        const work = mkdtempSync(join(tmpdir(), 'picturex-import-overwrite-'))
+        dirs.push(work)
+        const engineDataDir = join(work, 'data')
+        mkdirSync(engineDataDir, { recursive: true })
+        const database = openAppDatabase(join(engineDataDir, 'app.db'))
+        databases.push(database)
+        const root = join(work, 'album')
+        const albumId = insertAlbumRecord(database, { path: root, type: 'normal', name: '测试' })
+        createAlbumPackage(root, { name: '测试', albumId })
+        const first = join(work, 'first')
+        const second = join(work, 'second')
+        mkdirSync(first, { recursive: true })
+        mkdirSync(second, { recursive: true })
+        writeFileSync(join(first, 'same.png'), Buffer.concat([png, Buffer.from('old')]))
+        writeFileSync(join(second, 'same.png'), Buffer.concat([png, Buffer.from('new')]))
+        const base = {
             database,
-            albumId: album.manifest.id,
-            dataDir: album.dataDir,
-            mediaRoot: album.mediaRootPath,
-            sourcePath: source,
-            filename: '旅行 照片.png',
-            ext: 'png',
-            mime: 'image/png',
-            kind: 'image',
-            size: 68,
-            sha256: 'a'.repeat(64),
-            originDevice: deviceId,
-            now: 1000,
-        })
+            dataDir: join(root, '.px'),
+            mediaRoot: root,
+            albumId,
+            deviceId: 'test-device',
+        }
 
-        expect(written.seq).toBe(1)
-        expect(written.seqHex).toBe('00000001')
-        expect(written.storageKey).toBe('旅行 照片.png')
-        expect(existsSync(written.targetPath)).toBe(true)
+        expect((await runImport(base, { sourceRoot: first })).imported).toBe(1)
+        const secondSummary = await runImport(base, { sourceRoot: second })
 
-        const row = database
-            .prepare('SELECT * FROM assets WHERE album_id = ? AND seq = 1')
-            .get(album.manifest.id) as Record<string, unknown>
-        expect(row).toMatchObject({
-            global_id: `${deviceId}-${album.manifest.id}-00000001`,
-            width: 1,
-            height: 1,
-            sha256: 'a'.repeat(64),
-            // 原始文件名优先；重名时才在扩展名前追加相册内序号。
-            filename: '旅行 照片.png',
-            storage_key: '旅行 照片.png',
-        })
+        expect(secondSummary.imported).toBe(1)
+        const rows = openAlbumStore(database, albumId).listFiles()
+        expect(rows).toHaveLength(2)
+        expect(rows.every((row) => existsSync(join(root, row.storage_key)))).toBe(true)
+        const scratch = join(root, '.px', 'backup', 'tmp')
+        expect(existsSync(scratch) ? readdirSync(scratch) : []).toEqual([])
     })
 
-    it('传入 seq 时直接按预分配序号落盘', async () => {
-        workDir = mkdtempSync(join(tmpdir(), 'picturex-write-'))
-        const root = join(workDir, 'album')
-        const album = createAlbumPackage(root, { name: '预分配' })
-        database = openAppDatabase(join(workDir, 'app.db'))
-        database
-            .prepare(
-                `INSERT INTO albums (id, root_path, name, format_version, revision, capabilities_json,
-                    status, last_opened_at, last_synced_at)
-                 VALUES (?, ?, '预分配', 2, 0, '{}', 'online', 1, 1)`,
-            )
-            .run(album.manifest.id, root)
-        const source = join(workDir, 'source.png')
-        writeFileSync(source, Buffer.from(pngBase64, 'base64'))
-
-        const written = await writeAsset({
+    it('overwrite 覆盖同名文件后沿用原文件名，旧文件进入回收站', async () => {
+        const work = mkdtempSync(join(tmpdir(), 'picturex-import-overwrite-mode-'))
+        dirs.push(work)
+        const engineDataDir = join(work, 'data')
+        mkdirSync(engineDataDir, { recursive: true })
+        const database = openAppDatabase(join(engineDataDir, 'app.db'))
+        databases.push(database)
+        const root = join(work, 'album')
+        const albumId = insertAlbumRecord(database, { path: root, type: 'normal', name: '测试' })
+        createAlbumPackage(root, { name: '测试', albumId })
+        const first = join(work, 'first')
+        const second = join(work, 'second')
+        mkdirSync(first, { recursive: true })
+        mkdirSync(second, { recursive: true })
+        writeFileSync(join(first, 'same.png'), Buffer.concat([png, Buffer.from('old')]))
+        writeFileSync(join(second, 'same.png'), Buffer.concat([png, Buffer.from('new')]))
+        const base = {
             database,
-            albumId: album.manifest.id,
-            dataDir: album.dataDir,
-            mediaRoot: album.mediaRootPath,
-            sourcePath: source,
-            filename: 'source.png',
-            ext: 'png',
-            mime: 'image/png',
-            kind: 'image',
-            size: 68,
-            sha256: 'b'.repeat(64),
-            originDevice: deviceId,
-            seq: 42,
-            now: 1000,
-        })
+            dataDir: join(root, '.px'),
+            mediaRoot: root,
+            albumId,
+            deviceId: 'test-device',
+        }
 
-        // 42 → 0x2a；磁盘沿用原始文件名，序号只用于资产标识。
-        expect(written.seq).toBe(42)
-        expect(written.seqHex).toBe('0000002a')
-        expect(written.storageKey).toBe('source.png')
-        expect(existsSync(written.targetPath)).toBe(true)
+        await runImport(base, { sourceRoot: first })
+        const summary = await runImport(base, { sourceRoot: second, onDuplicate: 'overwrite' })
+
+        expect(summary.imported).toBe(1)
+        const rows = openAlbumStore(database, albumId).listFiles()
+        expect(rows).toHaveLength(1)
+        expect(rows[0]?.storage_key).toBe('same.png')
+        expect(existsSync(join(root, 'same.png'))).toBe(true)
+        const trashDir = join(root, '.px', 'trash')
+        expect(readdirSync(trashDir).some((name) => name.endsWith('-same.png'))).toBe(true)
     })
+})
 
-    it('预复制文件只做改名，不重复复制', async () => {
-        workDir = mkdtempSync(join(tmpdir(), 'picturex-write-'))
-        const root = join(workDir, 'album')
-        const album = createAlbumPackage(root, { name: '预复制' })
-        database = openAppDatabase(join(workDir, 'app.db'))
-        database
-            .prepare(
-                `INSERT INTO albums (id, root_path, name, format_version, revision, capabilities_json,
-                    status, last_opened_at, last_synced_at)
-                 VALUES (?, ?, '预复制', 2, 0, '{}', 'online', 1, 1)`,
-            )
-            .run(album.manifest.id, root)
-        // 源路径故意不存在：若实现仍去复制源文件就会失败。
-        const prepared = join(workDir, 'prepared.bin')
-        writeFileSync(prepared, Buffer.from(pngBase64, 'base64'))
-
-        const written = await writeAsset({
-            database,
-            albumId: album.manifest.id,
-            dataDir: album.dataDir,
-            mediaRoot: album.mediaRootPath,
-            sourcePath: join(workDir, 'missing.png'),
-            preparedPath: prepared,
-            filename: 'prepared.png',
-            ext: 'png',
-            mime: 'image/png',
-            kind: 'image',
-            size: 68,
-            width: 1,
-            height: 1,
-            sha256: 'c'.repeat(64),
-            originDevice: deviceId,
-            seq: 7,
-            now: 1000,
-        })
-
-        expect(existsSync(written.targetPath)).toBe(true)
-        expect(existsSync(prepared)).toBe(false)
-        // 已传入宽高时跳过解码探测，行内记录直接采用给定值。
-        const row = database
-            .prepare('SELECT width, height FROM assets WHERE album_id = ? AND seq = 7')
-            .get(album.manifest.id) as { width: number; height: number }
-        expect(row).toMatchObject({ width: 1, height: 1 })
+describe('导入源设备离线中止', () => {
+    it('源设备不可用时中止整批队列而不是逐文件耗尽超时', async () => {
+        const work = mkdtempSync(join(tmpdir(), 'picturex-import-offline-'))
+        dirs.push(work)
+        const engineDataDir = join(work, 'data')
+        mkdirSync(engineDataDir, { recursive: true })
+        const database = openAppDatabase(join(engineDataDir, 'app.db'))
+        databases.push(database)
+        const root = join(work, 'album')
+        const albumId = insertAlbumRecord(database, { path: root, type: 'normal', name: '测试' })
+        createAlbumPackage(root, { name: '测试', albumId })
+        const source = join(work, 'source')
+        mkdirSync(source, { recursive: true })
+        for (let index = 0; index < 8; index += 1) {
+            writeFileSync(join(source, `photo-${String(index)}.png`), png)
+        }
+        let copyCalls = 0
+        await expect(
+            runImport(
+                {
+                    database,
+                    dataDir: join(root, '.px'),
+                    mediaRoot: root,
+                    albumId,
+                    deviceId: 'test-device',
+                    copyAndHash: async () => {
+                        copyCalls += 1
+                        throw Object.assign(new Error('ENODEV: device removed'), { code: 'ENODEV' })
+                    },
+                },
+                { sourceRoot: source },
+            ),
+        ).rejects.toThrow(/设备不可用/)
+        expect(copyCalls).toBeLessThan(8)
+        expect(openAlbumStore(database, albumId).listFiles()).toHaveLength(0)
     })
 })

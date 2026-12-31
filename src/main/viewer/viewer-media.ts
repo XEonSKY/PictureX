@@ -112,6 +112,24 @@ export function parseMediaPaths(argv: readonly string[]): string[] {
 }
 
 /**
+ * 判断冷启动是否应只打开独立查看器窗口。
+ *
+ * 从文件资源管理器按文件关联启动时，命令行（Windows/Linux）或 ready 前积压的
+ * open-file（macOS）已携带媒体路径；此时不创建主窗口，只打开查看器。
+ * 冒烟模式仍需主窗口；没有媒体路径时正常启动主窗口。
+ *
+ * @param mediaPaths 启动时收集到的媒体路径
+ * @param isSmokeMode 是否冒烟模式
+ * @returns 跳过主窗口创建时为 true
+ */
+export function shouldStartWithViewerOnly(
+    mediaPaths: readonly string[],
+    isSmokeMode: boolean,
+): boolean {
+    return !isSmokeMode && mediaPaths.length > 0
+}
+
+/**
  * 计算拖拽投放的路由。
  *
  * 主窗口不显示媒体，投放的文件一律各开一个查看器窗口；

@@ -126,7 +126,11 @@ describe('设置', () => {
             theme: 'dark',
             language: 'en-US',
             thumbnailQuality: 60,
+            thumbnailCacheLimitGb: 20,
             strictThumbnails: true,
+            lowResourceMode: false,
+            concurrencyLimit: 0,
+            deviceProfile: 'auto',
             advancedVisuals: true,
             hardwareAcceleration: true,
             followSystemScale: true,
@@ -137,14 +141,14 @@ describe('设置', () => {
             proxyScope: 'all',
             proxyModules: { pixiv: true, updates: true },
             pixivConnection: 'proxy',
+            pixivDownloadTargetMode: 'ask',
             pixivDownloadAlbumId: null,
             pixivDownloadDir: '',
-            pixivDownloadAskEachTime: true,
             pixivUgoiraToGif: true,
             pixivAutoBookmarkAfterDownload: false,
-            pixivAutoDownloadBookmarked: false,
             pixivBookmarkRestrict: 'private',
             pixivSyncPace: 'balanced',
+            pixivSyncPaused: false,
             autoUpdate: true,
             updateChannel: 'stable',
             pixivShowR18: true,
@@ -176,7 +180,11 @@ describe('设置', () => {
             theme: 'dark',
             language: 'en-US',
             thumbnailQuality: 60,
+            thumbnailCacheLimitGb: 20,
             strictThumbnails: true,
+            lowResourceMode: false,
+            concurrencyLimit: 0,
+            deviceProfile: 'auto',
             advancedVisuals: true,
             hardwareAcceleration: true,
             followSystemScale: true,
@@ -187,14 +195,14 @@ describe('设置', () => {
             proxyScope: 'all',
             proxyModules: { pixiv: true, updates: true },
             pixivConnection: 'proxy',
+            pixivDownloadTargetMode: 'ask',
             pixivDownloadAlbumId: null,
             pixivDownloadDir: '',
-            pixivDownloadAskEachTime: true,
             pixivUgoiraToGif: true,
             pixivAutoBookmarkAfterDownload: false,
-            pixivAutoDownloadBookmarked: false,
             pixivBookmarkRestrict: 'private',
             pixivSyncPace: 'balanced',
+            pixivSyncPaused: false,
             autoUpdate: true,
             updateChannel: 'stable',
             pixivShowR18: true,
@@ -272,12 +280,12 @@ describe('设置', () => {
 })
 
 describe('数据目录', () => {
-    it('开发与测试固定 .dev/data', () => {
+    it('开发与测试固定 .agents/data', () => {
         expect(resolveDataDir({ mode: 'development', repoRoot: 'E:\\repo' })).toBe(
-            join('E:\\repo', '.dev', 'data'),
+            join('E:\\repo', '.agents/data'),
         )
         expect(resolveDataDir({ mode: 'test', repoRoot: '/repo' })).toBe(
-            join('/repo', '.dev', 'data'),
+            join('/repo', '.agents/data'),
         )
     })
 

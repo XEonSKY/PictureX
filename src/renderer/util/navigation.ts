@@ -58,7 +58,7 @@ export function consumePendingAlbum(): AlbumSummary | null {
 let pendingAssetSeq: number | null = null
 
 /** 待定位资产所属的相册 ID（按 ID 打开时使用）。 */
-let pendingAssetAlbumId: string | null = null
+let pendingAssetAlbumId: number | null = null
 
 /**
  * 请求打开相册并定位到某个资产。
@@ -70,9 +70,9 @@ let pendingAssetAlbumId: string | null = null
  * @param seq 资产序号
  * @returns 无
  */
-export function requestOpenAsset(album: AlbumSummary | string, seq: number): void {
+export function requestOpenAsset(album: AlbumSummary | number, seq: number): void {
     pendingAssetSeq = seq
-    if (typeof album === 'string') {
+    if (typeof album === 'number') {
         pendingAssetAlbumId = album
         pendingAlbum = null
         requestView('albums')
@@ -91,7 +91,7 @@ export function requestOpenAsset(album: AlbumSummary | string, seq: number): voi
  * @param albumId 相册 ID
  * @returns 无
  */
-export function requestOpenAlbumById(albumId: string): void {
+export function requestOpenAlbumById(albumId: number): void {
     pendingAlbum = null
     pendingAssetAlbumId = albumId
     requestView('albums')
@@ -103,7 +103,7 @@ export function requestOpenAlbumById(albumId: string): void {
  *
  * @returns 相册 ID；按摘要打开时为 null
  */
-export function consumePendingAssetAlbumId(): string | null {
+export function consumePendingAssetAlbumId(): number | null {
     const value = pendingAssetAlbumId
     pendingAssetAlbumId = null
     return value

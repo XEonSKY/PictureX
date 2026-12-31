@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onErrorCaptured, ref, watch } from 'vue'
-import { PxButton } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
 import { t } from '../util/i18n'
 
 /**
@@ -80,11 +80,13 @@ function retry(): void {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .panel-boundary__detail {
     margin: 0;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     overflow-wrap: anywhere;
 }
 </style>

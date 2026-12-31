@@ -18,7 +18,7 @@ export interface ResolveDataDirOptions {
 /**
  * 解析数据目录。
  *
- * 优先级：环境变量覆盖 > 开发/测试固定 `.dev/data` > 生产用户数据目录。
+ * 优先级：环境变量覆盖 > 开发/测试固定 `.agents/data` > 生产用户数据目录。
  *
  * @param options 解析参数
  * @returns 数据目录绝对路径
@@ -30,9 +30,11 @@ export function resolveDataDir(options: ResolveDataDirOptions): string {
     }
     if (options.mode === 'development' || options.mode === 'test') {
         if (!options.repoRoot) {
-            throw new Error('开发/测试模式必须提供仓库根目录，运行时数据只能写入仓库根 .dev')
+            throw new Error(
+                '开发/测试模式必须提供仓库根目录，运行时数据只能写入仓库根 .agents/data',
+            )
         }
-        return join(options.repoRoot, '.dev', 'data')
+        return join(options.repoRoot, '.agents/data')
     }
     if (!options.userDataDir) {
         throw new Error('生产模式必须提供用户数据目录')

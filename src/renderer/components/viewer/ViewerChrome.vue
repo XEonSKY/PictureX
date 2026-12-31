@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { PxButton, PxIcon, PxIconButton, PxPopover, PxWindowGlyph } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxPopover from '../../design-system/components/PxPopover.vue'
+import PxWindowGlyph from '../../design-system/components/PxWindowGlyph.vue'
 import { t } from '../../util/i18n'
 import type { ViewerCompareMode } from '../../util/viewer/compare'
 import type { ViewerFitMode } from '../../util/viewer/surface'
@@ -626,6 +630,7 @@ function onZoomFocus(event: FocusEvent): void {
 .chrome__zoom-unit {
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 取景方式菜单：竖排单列，选中项靠文字色与左侧指示条区分，不再加一层底。 */
@@ -647,6 +652,7 @@ function onZoomFocus(event: FocusEvent): void {
     cursor: pointer;
     font-family: inherit;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-align: start;
 }
 
@@ -769,6 +775,7 @@ function onZoomFocus(event: FocusEvent): void {
 .chrome__text {
     padding-inline: var(--px-space-8);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 对比入口开启时点亮文字：它是持续状态，不是一次性动作。 */
@@ -785,6 +792,7 @@ function onZoomFocus(event: FocusEvent): void {
     border-top: 1px solid var(--px-color-media-line);
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .chrome__compare-label {
@@ -820,6 +828,7 @@ function onZoomFocus(event: FocusEvent): void {
     background: var(--px-color-media-panel-soft);
     color: var(--px-color-text-on-accent);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     backdrop-filter: blur(var(--px-media-blur-base)) saturate(var(--px-media-saturate));

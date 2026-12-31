@@ -885,6 +885,7 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .editor__notice--error {
@@ -908,6 +909,7 @@ onBeforeUnmount(() => {
     color: var(--px-color-media-ink-1);
     font-family: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     cursor: pointer;
     transform: translateX(-50%);
     box-shadow: var(--px-color-media-shadow-3);
@@ -995,6 +997,7 @@ onBeforeUnmount(() => {
     background: var(--px-color-media-fill);
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     white-space: nowrap;
 }
 
@@ -1014,6 +1017,7 @@ onBeforeUnmount(() => {
     background: var(--px-color-media-fill);
     color: var(--px-color-media-ink-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     white-space: nowrap;
 }
 
@@ -1024,6 +1028,7 @@ onBeforeUnmount(() => {
     overflow: hidden;
     color: var(--px-color-media-ink-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }

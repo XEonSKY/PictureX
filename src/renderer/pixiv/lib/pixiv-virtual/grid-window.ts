@@ -17,18 +17,18 @@ export interface PixivFixedGridMetrics {
     readonly overscanRows: number
 }
 
-/** 作者网格：沿用 minmax(180px, 1fr) 的列语义，行高容纳头像与三行文字。 */
+/** 作者网格：沿用 minmax(200px, 1fr) 的列语义，行高容纳头像、昵称与统计两行文字。 */
 export const pixivAuthorGridMetrics: PixivFixedGridMetrics = Object.freeze({
-    minColumnWidth: 180,
-    rowHeight: 224,
+    minColumnWidth: 200,
+    rowHeight: 164,
     gap: 12,
     overscanRows: 2,
 })
 
-/** 标签网格：沿用 minmax(160px, 1fr) 的列语义，行高容纳 16:10 封面与三行文字。 */
+/** 标签网格：沿用 minmax(176px, 1fr) 的列语义，行高容纳固定高度封面与两行文字。 */
 export const pixivTagGridMetrics: PixivFixedGridMetrics = Object.freeze({
-    minColumnWidth: 160,
-    rowHeight: 232,
+    minColumnWidth: 176,
+    rowHeight: 176,
     gap: 12,
     overscanRows: 2,
 })

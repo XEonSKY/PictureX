@@ -1,4 +1,5 @@
 import { signPayload, verifyPayload } from './hmac'
+import { thumbMediumSize } from './thumbnail-sizes'
 
 /** 媒体 URL 类型：缩略图、原图与查看器可显示的原图预览。 */
 type MediaUrlKind = 'thumb' | 'original' | 'preview'
@@ -8,11 +9,13 @@ export interface SignMediaUrlInput {
     /** 媒体类型 */
     readonly kind: MediaUrlKind
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 缩略图尺寸，仅 thumb 使用 */
     readonly size?: number
+    /** 内容版本；存在时纳入签名并写入查询参数，使重建后的 URL 发生变化 */
+    readonly rev?: string
 }
 
 /** 校验结果。 */
@@ -20,15 +23,17 @@ export interface VerifiedMediaUrl {
     /** 媒体类型 */
     readonly kind: MediaUrlKind
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 资产序号 */
     readonly seq: number
     /** 缩略图尺寸 */
     readonly size: number | null
+    /** 内容版本 */
+    readonly rev: string | null
 }
 
-/** 相册 ID 正则。 */
-const albumPattern = /^[0-9a-f]{12}$/
+/** 相册 ID 文本：本地自增正整数。 */
+const albumPattern = /^[1-9][0-9]*$/
 
 /**
  * 生成带签名与有效期的媒体 URL。
@@ -48,16 +53,26 @@ export function signMediaUrl(
     ttlMs = 10 * 60_000,
     now = Date.now(),
 ): string {
-    if (!albumPattern.test(input.albumId) || !Number.isInteger(input.seq) || input.seq < 1) {
+    if (
+        !Number.isInteger(input.albumId) ||
+        input.albumId < 1 ||
+        !Number.isInteger(input.seq) ||
+        input.seq < 1
+    ) {
         throw new RangeError('媒体 URL 参数非法')
     }
     // 只有缩略图带尺寸；原图与查看器预览都走 full 段，尺寸固定为 null。
-    const size = input.kind === 'thumb' ? (input.size ?? 256) : null
+    const size = input.kind === 'thumb' ? (input.size ?? thumbMediumSize) : null
     const expiresAt = now + ttlMs
-    const payload = `${input.kind}:${input.albumId}:${String(input.seq)}:${String(size)}:${String(expiresAt)}`
+    const rev = input.rev && input.rev.length > 0 ? input.rev : null
+    const payload =
+        rev === null
+            ? `${input.kind}:${input.albumId}:${String(input.seq)}:${String(size)}:${String(expiresAt)}`
+            : `${input.kind}:${input.albumId}:${String(input.seq)}:${String(size)}:${rev}:${String(expiresAt)}`
     const signature = signPayload(secret, payload)
     const path = input.kind === 'thumb' ? `${String(size)}` : 'full'
-    return `pxasset://media/${input.kind}/${input.albumId}/${String(input.seq)}/${path}?exp=${String(expiresAt)}&sig=${signature}`
+    const revQuery = rev === null ? '' : `&rev=${encodeURIComponent(rev)}`
+    return `pxasset://media/${input.kind}/${input.albumId}/${String(input.seq)}/${path}?exp=${String(expiresAt)}${revQuery}&sig=${signature}`
 }
 
 /**
@@ -100,12 +115,17 @@ export function verifyMediaUrl(
     }
     const expiresAt = Number(parsed.searchParams.get('exp'))
     const signature = parsed.searchParams.get('sig')
+    const revParam = parsed.searchParams.get('rev')
+    const rev = revParam === null || revParam === '' ? null : revParam
     if (!Number.isFinite(expiresAt) || !signature || expiresAt <= now) {
         return null
     }
-    const payload = `${kind}:${album}:${String(seq)}:${String(size)}:${String(expiresAt)}`
+    const payload =
+        rev === null
+            ? `${kind}:${album}:${String(seq)}:${String(size)}:${String(expiresAt)}`
+            : `${kind}:${album}:${String(seq)}:${String(size)}:${rev}:${String(expiresAt)}`
     if (!verifyPayload(secret, payload, signature)) {
         return null
     }
-    return { kind, albumId: album, seq, size }
+    return { kind, albumId: Number(album), seq, size, rev }
 }

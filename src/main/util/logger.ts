@@ -1,5 +1,6 @@
-import { createWriteStream, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
+import { createWriteStream, mkdirSync } from 'node:fs'
 import type { WriteStream } from 'node:fs'
+import { readdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { formatLogValue } from '../data/util'
 import { composeConsoleLine, formatConsoleClock, resolveLogModule } from '../system/log-format'
@@ -187,17 +188,17 @@ function formatEntry(
  * @param directory 日志目录
  * @returns 无
  */
-function prune(directory: string): void {
+async function prune(directory: string): Promise<void> {
     try {
         const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000
-        for (const name of readdirSync(directory)) {
+        for (const name of await readdir(directory)) {
             if (!name.startsWith('desktop-') || !name.endsWith('.log')) {
                 continue
             }
             const path = join(directory, name)
             try {
-                if (statSync(path).mtimeMs < cutoff) {
-                    unlinkSync(path)
+                if ((await stat(path)).mtimeMs < cutoff) {
+                    await unlink(path)
                 }
             } catch {
                 // 单个文件占用不影响清理。
@@ -287,7 +288,11 @@ export function configureMainLogger(directory: string): void {
     }
     mkdirSync(directory, { recursive: true })
     logDirectory = directory
-    prune(directory)
+    // 过期日志清理延后到启动后空闲期，不占用首帧关键路径。
+    const pruneTimer = setTimeout(() => {
+        void prune(directory)
+    }, 1_500)
+    pruneTimer.unref()
     // 定时落盘 + 进程退出前兜底 flush，兼顾吞吐与不丢日志。
     if (flushTimer === null) {
         flushTimer = setInterval(flush, flushIntervalMs)
@@ -326,6 +331,14 @@ function createMainLogger(): MainLogger {
         meta?: unknown,
         moduleName?: string,
     ): void => {
+        // 默认级别 info：debug 不格式化、不写控制台；排查时用 PX_LOG_LEVEL=debug 显式打开。
+        if (
+            level === 'debug' &&
+            process.env['PX_LOG_LEVEL'] !== 'debug' &&
+            process.env['PX_DEBUG_LOG'] !== '1'
+        ) {
+            return
+        }
         write(formatEntry(level, message, meta, moduleName))
     }
     return {

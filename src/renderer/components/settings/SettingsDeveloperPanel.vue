@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import type { DebugApiStatus, Settings } from '../../contracts'
-import { PxSelect, PxSwitch } from '../../design-system'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
 import { t } from '../../util/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
+
+// 性能面板只在开关打开时加载：它带诊断读取与表格样式，不该进入设置页首屏。
+const SettingsPerformancePanel = defineAsyncComponent(
+    () => import('./SettingsPerformancePanel.vue'),
+)
 
 /** 默认调试 API 端口，与主进程保持一致。 */
 const defaultPort = 8787
@@ -49,6 +55,9 @@ const autoResumeTasks = computed({
         emit('change', { autoResumeTasks: value })
     },
 })
+
+/** 性能面板开关：仅控制本地显隐，不写入设置文件。 */
+const perfPanelOpen = ref(false)
 
 /** 日志级别选项。 */
 const logLevelOptions = [
@@ -126,6 +135,17 @@ onMounted(() => {
         </SettingsRow>
     </SettingsSection>
 
+    <SettingsSection :title="t('settings.performancePanel')">
+        <SettingsRow
+            :label="t('settings.performancePanel')"
+            :hint="t('settings.performancePanelHint')"
+        >
+            <PxSwitch v-model="perfPanelOpen" :aria-label="t('settings.performancePanel')" />
+        </SettingsRow>
+    </SettingsSection>
+    <!-- 开关式性能面板：打开后才异步加载并读取诊断数据（分段耗时/I/O 计数，无 PII）。 -->
+    <SettingsPerformancePanel v-if="perfPanelOpen" />
+
     <SettingsSection :title="t('settings.tasksAndLogs')">
         <SettingsRow
             :label="t('settings.autoResumeTasks')"
@@ -166,6 +186,7 @@ onMounted(() => {
     background: var(--px-color-bg-2);
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
     user-select: text;

@@ -5,6 +5,7 @@
 .dashboard__version {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -12,6 +13,7 @@
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .dashboard__stats {
@@ -82,12 +84,12 @@
 .stat-card__label {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .dashboard__cards {
     display: grid;
-    align-items: start;
-    grid-auto-flow: dense;
+    align-items: stretch;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--px-space-16);
 }
@@ -97,11 +99,13 @@
 }
 
 .dashboard__card {
+    height: 100%;
     gap: var(--px-space-12);
 }
 
 .dashboard__card-head {
     display: flex;
+    min-height: 28px;
     align-items: center;
     justify-content: space-between;
     gap: var(--px-space-8);
@@ -111,12 +115,14 @@
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .dashboard__heading {
     margin: 0;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-16);
+    line-height: 24px;
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -172,12 +178,14 @@
 .shortcut__label {
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .shortcut__hint {
     overflow: hidden;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -193,6 +201,7 @@
     margin: 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .dashboard__message-list {
@@ -247,6 +256,7 @@
     overflow: hidden;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -254,6 +264,7 @@
 .dashboard__message-time {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-11);
+    line-height: 16px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -263,6 +274,7 @@
     border-block-start: 1px solid var(--px-color-border-subtle);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 @media (min-width: 840px) {
@@ -274,7 +286,7 @@
 /* 最近添加：横向胶片，保持方形裁切。 */
 .asset-strip {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
     gap: var(--px-space-8);
 }
 
@@ -283,7 +295,6 @@
     display: block;
     overflow: hidden;
     width: 100%;
-    max-width: 220px;
     padding: 0;
     border: 1px solid var(--px-color-border-subtle);
     border-radius: var(--px-radius-12);
@@ -330,6 +341,7 @@
     );
     color: var(--px-color-text-on-accent);
     font-size: var(--px-font-size-11);
+    line-height: 16px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -394,6 +406,7 @@
     overflow: hidden;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -401,6 +414,7 @@
 .album-row__count {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -453,6 +467,7 @@
     gap: var(--px-space-4);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .storage__dot {
@@ -488,6 +503,7 @@
     cursor: pointer;
     font-family: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tag-cloud__chip:hover {
@@ -552,6 +568,7 @@
 .customize__label {
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .customize__actions {

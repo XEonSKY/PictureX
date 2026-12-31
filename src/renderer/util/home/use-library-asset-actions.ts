@@ -18,13 +18,15 @@ export interface LibraryAssetActionsOptions {
     readonly viewerIndex: Ref<number | null>
     /** 是否删除前弹确认。 */
     readonly confirmBeforeDelete: Ref<boolean>
+    /** 判断资产是否只从列表移除（全局相册散图不删除源文件）。 */
+    readonly isListOnlyRemove?: (asset: AssetSummary) => boolean
     /** 打开指定下标的查看器。 */
     readonly openViewer: (index: number) => void
 }
 
 /** 资产动作状态与处理器。 */
 export function useLibraryAssetActions(options: LibraryAssetActionsOptions) {
-    const { items, viewerIndex, confirmBeforeDelete, openViewer } = options
+    const { items, viewerIndex, confirmBeforeDelete, isListOnlyRemove, openViewer } = options
     /** 资产级动作错误条。 */
     const actionError = ref<string | null>(null)
     /** 正在切换收藏的资产 ID：连点时只保留第一次请求。 */
@@ -42,13 +44,16 @@ export function useLibraryAssetActions(options: LibraryAssetActionsOptions) {
         if (!menu) {
             return []
         }
+        const listOnly = isListOnlyRemove?.(menu.asset) === true
         return [
             { key: 'open', label: t('menu.open') },
             {
                 key: 'favorite',
                 label: menu.asset.favorite ? t('menu.unfavorite') : t('menu.favorite'),
             },
-            { key: 'delete', label: t('menu.delete'), danger: true },
+            listOnly
+                ? { key: 'removeFromList', label: t('menu.removeFromList') }
+                : { key: 'delete', label: t('menu.delete'), danger: true },
         ]
     })
 
@@ -128,7 +133,7 @@ export function useLibraryAssetActions(options: LibraryAssetActionsOptions) {
             void toggleFavorite(menu.asset)
             return
         }
-        if (key === 'delete') {
+        if (key === 'delete' || key === 'removeFromList') {
             requestDelete(menu.asset)
         }
     }

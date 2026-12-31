@@ -2,7 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { AssetInfo } from '../contracts'
 import type { PixivViewerPanel } from '../pixiv/module'
-import { PxDialog, PxIcon, PxIconButton, PxInput } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxInput from '../design-system/components/PxInput.vue'
 import { getAssetInfo, renameAsset } from '../util/engine'
 import { formatBytes, formatDateTime } from '../util/format'
 import { t } from '../util/i18n'
@@ -23,7 +26,7 @@ const LOCAL_PAGE = 'local'
 const props = withDefaults(
     defineProps<{
         /** Album identifier. */
-        albumId: string
+        albumId: number
         /** Asset sequence. */
         seq: number
         /** Optional preview image. */
@@ -104,15 +107,26 @@ const matchedPanels = computed(() =>
     }),
 )
 
-/** 内置模块的滑块页：一个面板可以声明多个子页，也可以只提供自身一页。 */
+/**
+ * 无子页面板的模块信息：直接并入本地基础信息页展示，不再单独占一个滑块页。
+ *
+ * Pixiv 作品信息与本地文件基础信息属于同一张详情卡，合并后切换资产时不丢上下文。
+ */
+const inlinePanels = computed(() =>
+    matchedPanels.value.filter((panel) => (panel.pages?.length ?? 0) === 0),
+)
+
+/** 带独立子页的模块页；仅这类面板保留滑块分页。 */
+const moduleSubPanels = computed(() =>
+    matchedPanels.value.filter((panel) => (panel.pages?.length ?? 0) > 0),
+)
+
+/** 内置模块的滑块页：只展开声明了独立子页的面板。 */
 const modulePages = computed<PanelPageOption[]>(() =>
-    matchedPanels.value.flatMap((panel): PanelPageOption[] => {
+    moduleSubPanels.value.flatMap((panel): PanelPageOption[] => {
         const pages = [...(panel.pages ?? [])].sort(
             (left, right) => (left.order ?? 0) - (right.order ?? 0),
         )
-        if (pages.length === 0) {
-            return [{ key: panel.key, label: t(panel.labelKey), panel, pageKey: null }]
-        }
         return pages.map((page) => ({
             key: `${panel.key}:${page.key}`,
             label: t(page.labelKey),
@@ -122,7 +136,7 @@ const modulePages = computed<PanelPageOption[]>(() =>
     }),
 )
 
-/** 滑块页：本地详情 + 匹配的扩展页。 */
+/** 滑块页：本地详情 + 带独立子页的扩展页。 */
 const pageOptions = computed<ViewerInfoPage[]>(() => [
     { key: LOCAL_PAGE, label: t('viewer.info.basic') },
     ...modulePages.value.map((entry) => ({ key: entry.key, label: entry.label })),
@@ -140,6 +154,7 @@ const activePageEntry = computed<PanelPageOption | null>(
  * 把入口场景给的页键解析成实际滑块页。
  *
  * 允许直接用面板键打开该面板的第一页，也允许指定具体子页键；
+ * 对已并入基础信息的无子页面板（如 Pixiv），保持停在本地页并直接展示合并内容。
  * 都匹配不到时停在本地详情。
  *
  * @param preferred 期望打开的页键
@@ -147,6 +162,9 @@ const activePageEntry = computed<PanelPageOption | null>(
  */
 function resolvePreferredPage(preferred: string | undefined): string {
     if (!preferred) {
+        return LOCAL_PAGE
+    }
+    if (inlinePanels.value.some((panel) => panel.key === preferred)) {
         return LOCAL_PAGE
     }
     if (modulePages.value.some((entry) => entry.key === preferred)) {
@@ -228,6 +246,10 @@ function flattenMeta(value: unknown, prefix: string, output: MetaEntry[], depth:
     }
     if (typeof value === 'object' && depth < 4) {
         for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+            // 以下划线开头的键是内部标记（如 _probed），不展示给用户。
+            if (key.startsWith('_')) {
+                continue
+            }
             flattenMeta(child, prefix ? `${prefix}.${key}` : key, output, depth + 1)
         }
     }
@@ -528,6 +550,24 @@ watch(
                     </dl>
                 </ViewerDetailSection>
 
+                <!-- Pixiv 等无独立子页的模块信息与基础信息合并展示。 -->
+                <PanelBoundary
+                    v-for="panel in inlinePanels"
+                    :key="panel.key"
+                    :panel-id="panel.key"
+                    class="info-panel__module info-panel__module--inline"
+                >
+                    <component
+                        :is="panel.component"
+                        :album-id="props.albumId"
+                        :seq="props.seq"
+                        :open="true"
+                        @open-page="emit('open-page', $event)"
+                        @navigate-author="emit('navigate-author', $event)"
+                        @navigate-tag="emit('navigate-tag', $event)"
+                    />
+                </PanelBoundary>
+
                 <ViewerDetailSection media :title="t('viewer.info.identity')">
                     <dl class="info-panel__list">
                         <div class="info-panel__row">
@@ -578,7 +618,7 @@ watch(
         </template>
 
         <ViewerDetailSection v-if="histogram" media :title="t('viewer.info.histogram')">
-            <ViewerHistogram :histogram="histogram" :label="t('viewer.info.histogram')" />
+            <ViewerHistogram media :histogram="histogram" :label="t('viewer.info.histogram')" />
         </ViewerDetailSection>
 
         <PxDialog
@@ -622,22 +662,31 @@ watch(
     padding: 0;
 }
 
+/* 并入基础信息页的模块内容按自身高度排布，不再抢占整块滚动区。 */
+.info-panel__module--inline {
+    flex: 0 0 auto;
+}
+
 .info-panel__preview {
-    width: 64px;
-    height: 64px;
+    width: 72px;
+    height: 72px;
     flex: 0 0 auto;
     overflow: hidden;
     border: 1px solid var(--px-color-media-line-strong);
-    border-radius: var(--px-radius-12);
+    border-radius: var(--px-radius-16);
     background: var(--px-color-media-fill);
     object-fit: cover;
 }
 
 .info-panel__status {
     margin: 0;
-    padding: var(--px-space-8) 0;
+    padding: var(--px-space-8) var(--px-space-12);
+    border: 1px solid var(--px-color-media-line-subtle);
+    border-radius: var(--px-radius-12);
+    background: var(--px-color-media-fill);
     color: var(--px-detail-ink-2);
-    font-size: var(--px-font-size-14);
+    font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-normal);
 }
 
 .info-panel__status--error {
@@ -654,42 +703,53 @@ watch(
     flex-direction: column;
 }
 
+/* 字段行：固定标签列 + 自适应值列，长文本可换行，行间用发丝线分隔。 */
 .info-panel__row {
-    display: flex;
-    align-items: baseline;
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    align-items: start;
     gap: var(--px-space-12);
-    padding-block: var(--px-space-8);
+    padding-block: 7px;
     border-bottom: 1px solid var(--px-color-media-line-subtle);
 }
 
 .info-panel__row:last-child {
     border-bottom: 0;
+    padding-block-end: 0;
+}
+
+.info-panel__row:first-child {
+    padding-block-start: 0;
 }
 
 .info-panel__label {
-    flex: 0 0 88px;
+    min-width: 0;
     color: var(--px-detail-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 20px;
 }
 
 .info-panel__value {
-    flex: 1;
     min-width: 0;
     margin: 0;
     color: var(--px-detail-ink-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     overflow-wrap: anywhere;
 }
 
 .info-panel__value--mono {
     font-family: ui-monospace, monospace;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     user-select: text;
     -webkit-user-select: text;
 }
 
 .info-panel__muted {
     color: var(--px-detail-ink-2);
+    font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 文件名行：名称过长时省略，重命名按钮固定在右侧。 */
@@ -707,7 +767,14 @@ watch(
 }
 
 .info-panel__rename {
+    display: inline-flex;
+    width: 28px;
+    height: 28px;
     flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: var(--px-radius-8);
     color: var(--px-detail-ink-2);
 }
 
@@ -750,5 +817,6 @@ watch(
     margin: 0;
     color: var(--px-color-danger-on-media);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

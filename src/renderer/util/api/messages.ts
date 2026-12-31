@@ -4,7 +4,7 @@ import {
     deleteSystemMessageRoute,
     listSystemMessagesRoute,
     markMessagesReadRoute,
-} from '../../contracts'
+} from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /**

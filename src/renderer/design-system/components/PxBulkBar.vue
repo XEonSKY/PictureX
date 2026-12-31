@@ -130,6 +130,7 @@ const emit = defineEmits<{
 .px-bulk__hint {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .px-bulk__spacer {
@@ -144,6 +145,7 @@ const emit = defineEmits<{
     cursor: pointer;
     font: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .px-bulk__link:disabled {
@@ -161,5 +163,6 @@ const emit = defineEmits<{
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

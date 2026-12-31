@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import {
     closeSync,
     existsSync,
@@ -10,9 +11,12 @@ import {
     writeSync,
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { writeFile as writeFileAsync } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { nowSeconds, toUnixSeconds } from '../util/time'
+import type { AppDatabase } from '../database'
+import { getAlbumRecord } from '../album/registry'
 
 /** 默认判定锁陈旧的毫秒阈值。 */
 export const DEFAULT_STALE_LOCK_MS = 10 * 60_000
@@ -61,6 +65,8 @@ export interface FileLockHandle {
     readonly owner: FileLockOwner
     /** 刷新持有时间；长任务定期调用，避免被其它进程判定为陈旧锁 */
     readonly heartbeat: () => void
+    /** 异步刷新持有时间：后台定时器使用，不阻塞主线程事件循环 */
+    readonly heartbeatAsync: () => Promise<void>
     /** 释放锁；锁已被替换时保留新持有者的文件 */
     readonly release: () => void
 }
@@ -184,7 +190,8 @@ function sameLockOwner(left: FileLockOwner | null, right: FileLockOwner | null):
 /**
  * 释放文件锁。
  *
- * 只有锁文件仍由当前持有者写入时才删除，避免误删接管者的锁。
+ * 只有锁文件仍由当前持有者写入时才删除，避免误删接管者的锁；归属按进程、
+ * 主机与单调令牌判定（心跳可能已异步推进 startedAt，不能只看旧时间戳）。
  *
  * @param lockPath 锁文件路径
  * @param owner 持有者信息
@@ -196,7 +203,6 @@ function releaseFileLock(lockPath: string, owner: FileLockOwner): boolean {
         !current ||
         current.pid !== owner.pid ||
         current.hostname !== owner.hostname ||
-        current.startedAt !== owner.startedAt ||
         current.token !== owner.token
     ) {
         return false
@@ -238,6 +244,7 @@ export async function acquireFileLock(
     const startedAt = Date.now()
     let currentStartedAt = toUnixSeconds(baseNow)
     const storedStartedAt = toUnixSeconds(baseNow)
+    let released = false
     const owner: FileLockOwner = {
         pid: options.pid ?? process.pid,
         hostname: options.hostname ?? hostname(),
@@ -245,24 +252,78 @@ export async function acquireFileLock(
         // 单调令牌：同一进程重复获取同一条目时，靠它识别「锁已换庄」。
         token: randomUUID(),
     }
+    // 心跳节流：陈旧阈值内的租约无需每 30 秒重写同一把锁，约 1/3 阈值刷新一次即可。
+    const refreshIntervalSeconds = Math.max(1, Math.floor(staleMs / 3000))
     /**
-     * 刷新锁的持有时间；仅当锁文件仍属于当前进程时写入。
+     * 计算下一次心跳是否需要写盘以及要写入的内容；仅当锁仍属于本次持有时刷新。
+     *
+     * @returns 待写入文本；无需刷新或锁已易主时为 null
+     */
+    const prepareHeartbeat = (): string | null => {
+        const current = readFileLockOwner(lockPath)
+        if (
+            !current ||
+            current.pid !== owner.pid ||
+            current.hostname !== owner.hostname ||
+            current.token !== owner.token
+        ) {
+            return null
+        }
+        const currentNow = nowSeconds()
+        if (currentNow - current.startedAt < refreshIntervalSeconds) {
+            return null
+        }
+        currentStartedAt = currentNow
+        return `${JSON.stringify({ ...owner, startedAt: toUnixSeconds(currentStartedAt) })}\n`
+    }
+    /**
+     * 同步刷新锁的持有时间；仅当锁文件仍属于当前进程时写入。
      *
      * @returns 无
      */
     const heartbeat = (): void => {
-        const current = readFileLockOwner(lockPath)
-        if (!current || current.pid !== owner.pid || current.hostname !== owner.hostname) {
+        const payload = prepareHeartbeat()
+        if (payload === null) {
             return
         }
-        currentStartedAt = nowSeconds()
         try {
-            writeFileSync(
-                lockPath,
-                `${JSON.stringify({ ...owner, startedAt: toUnixSeconds(currentStartedAt) })}\n`,
-            )
+            writeFileSync(lockPath, payload)
         } catch {
             // 心跳失败不抛出：下一轮仍会按原持有时间被判定，最坏情况退回 TTL 兜底。
+        }
+    }
+    let heartbeatInFlight = false
+    /**
+     * 异步刷新锁的持有时间，供后台定时器调用，避免同步写阻塞主线程。
+     *
+     * @returns 写盘完成时 resolve；失败不抛出
+     */
+    const heartbeatAsync = async (): Promise<void> => {
+        if (released || heartbeatInFlight) {
+            return
+        }
+        const payload = prepareHeartbeat()
+        if (payload === null) {
+            return
+        }
+        heartbeatInFlight = true
+        try {
+            await writeFileAsync(lockPath, payload)
+        } catch {
+            // 心跳失败不抛出：下一轮仍会按原持有时间被判定，最坏情况退回 TTL 兜底。
+        } finally {
+            heartbeatInFlight = false
+        }
+        if (released) {
+            // 异步写与释放并发：写完后若锁仍属于本次持有则补删，避免把已释放的锁重新写出来。
+            const latest = readFileLockOwner(lockPath)
+            if (latest && latest.token === owner.token) {
+                try {
+                    unlinkSync(lockPath)
+                } catch {
+                    // 其它进程已清理，无需处理。
+                }
+            }
         }
     }
     if (!isAbsolute(lockPath)) {
@@ -286,8 +347,10 @@ export async function acquireFileLock(
                 path: lockPath,
                 owner,
                 heartbeat,
+                heartbeatAsync,
                 release: () => {
-                    releaseFileLock(lockPath, { ...owner, startedAt: currentStartedAt })
+                    released = true
+                    releaseFileLock(lockPath, owner)
                 },
             }
         } catch (error) {
@@ -332,7 +395,7 @@ export async function acquireFileLock(
         if (elapsed >= timeoutMs) {
             throw new Error('获取相册写入锁超时')
         }
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, retryMs))
+        await delay(retryMs)
     }
 }
 
@@ -386,7 +449,10 @@ export async function withAlbumWriteLock<T>(
     options: FileLockOptions = {},
 ): Promise<T> {
     const handle = await acquireFileLock(albumWriteLockPath(dataDir), options)
-    const timer = setInterval(() => handle.heartbeat(), writeLockHeartbeatMs)
+    // 定时心跳走异步写盘：30s 一次的锁刷新不再同步阻塞主线程事件循环。
+    const timer = setInterval(() => {
+        void handle.heartbeatAsync()
+    }, writeLockHeartbeatMs)
     timer.unref()
     try {
         return await task()
@@ -394,4 +460,50 @@ export async function withAlbumWriteLock<T>(
         clearInterval(timer)
         handle.release()
     }
+}
+
+/**
+ * 按应用库中的相册登记获取对应写入锁。
+ *
+ * 普通相册继续使用 `<相册根>/.px/lock`，与导入、回收站、编辑共用同一把锁；
+ * 关联相册没有 `.px` 数据目录，使用数据根下独立的每册锁目录。
+ *
+ * @typeParam T 任务返回值类型
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param task 写操作
+ * @param options 获取参数
+ * @returns 任务返回值
+ * @throws {Error} 相册不存在、获取锁超时或任务抛出时透传
+ */
+export async function withAlbumRecordWriteLock<T>(
+    database: AppDatabase,
+    albumId: number,
+    task: () => Promise<T>,
+    options: FileLockOptions = {},
+): Promise<T> {
+    const record = getAlbumRecord(database, albumId)
+    if (!record) {
+        throw new Error(`相册不存在：${String(albumId)}`)
+    }
+    return withAlbumWriteLock(albumRecordLockDir(database, record), task, options)
+}
+
+/**
+ * 计算相册登记对应的写入锁目录。
+ *
+ * 普通相册为 `<相册根>/.px`，关联相册为数据根下 `album-locks/album-<ID>`；
+ * 形态转换需要同时锁住新旧两种目录，避免切换瞬间并发写入落到不同数据库。
+ *
+ * @param database 应用数据库（决定数据根位置）
+ * @param record 相册登记（只用到 ID、类型与路径）
+ * @returns 锁目录绝对路径
+ */
+export function albumRecordLockDir(
+    database: AppDatabase,
+    record: { readonly album_id: number; readonly type: string; readonly path: string },
+): string {
+    return record.type === 'normal'
+        ? join(record.path, '.px')
+        : join(dirname(database.path), 'album-locks', `album-${String(record.album_id)}`)
 }

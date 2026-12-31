@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { AppError, type PixivExportResult } from '../../../renderer/contracts'
@@ -17,14 +17,13 @@ export const PIXDB_FORMAT = 'picturex-pixiv-db'
 /** 当前导出格式版本；旧 .pxp 与更早的 .pixdb 一律拒绝。 */
 export const PIXDB_VERSION = 2
 
-/** 导出/导入覆盖的模块自有表。 */
+/** 导出/导入覆盖的目标全局资料表（meta + 5 张）。 */
 const PIXDB_TABLES = [
     'pixiv_illusts',
+    'pixiv_illust_tags',
+    'pixiv_illust_pages',
     'pixiv_authors',
     'pixiv_tags',
-    'pixiv_links',
-    'pixiv_marks',
-    'pixiv_custom_tags',
 ] as const
 
 /** 导出选项。 */
@@ -91,7 +90,7 @@ function timestampOf(date: Date): string {
  * @returns 行数
  */
 function countRows(handle: DatabaseSync, table: string): number {
-    const row = handle.prepare(`SELECT COUNT(*) AS total FROM "${table}"`).get() as
+    const row = handle.prepare(`SELECT COUNT(*) AS total FROM main."${table}"`).get() as
         { total: number } | undefined
     return row?.total ?? 0
 }
@@ -104,7 +103,7 @@ function countRows(handle: DatabaseSync, table: string): number {
  * @returns 列名数组，顺序与建表一致
  */
 function readColumns(handle: DatabaseSync, table: string): string[] {
-    const rows = handle.prepare(`PRAGMA table_info("${table}")`).all() as unknown as {
+    const rows = handle.prepare(`PRAGMA main.table_info("${table}")`).all() as unknown as {
         name: string
     }[]
     return rows.map((row) => row.name)
@@ -164,7 +163,7 @@ async function writePixdb(
             const values = columns.map(() => '?').join(', ')
             const insert = target.prepare(`INSERT INTO "${table}" (${quoted}) VALUES (${values})`)
             let written = 0
-            for (const row of source.prepare(`SELECT * FROM "${table}"`).iterate()) {
+            for (const row of source.prepare(`SELECT * FROM main."${table}"`).iterate()) {
                 insert.run(
                     ...columns.map((column) => (row as Record<string, unknown>)[column] as never),
                 )
@@ -258,9 +257,10 @@ export async function exportPixivData(
         .get() as { total: number } | undefined
     const tagRow = database.handle
         .prepare(
-            `SELECT COUNT(DISTINCT tag.value) AS total
-             FROM pixiv_illusts AS w, json_each(w.tags_json) AS tag
-             WHERE tag.value <> ''`,
+            `SELECT COUNT(DISTINCT t.tag) AS total
+             FROM main.pixiv_illust_tags AS it
+             JOIN main.pixiv_tags AS t ON t.pixiv_tag_id = it.pixiv_tag_id
+             WHERE t.tag <> ''`,
         )
         .get() as { total: number } | undefined
     return {
@@ -268,9 +268,9 @@ export async function exportPixivData(
         works: counts.pixiv_illusts ?? 0,
         authors: authorRow?.total ?? 0,
         tags: tagRow?.total ?? 0,
-        links: counts.pixiv_links ?? 0,
-        marks: counts.pixiv_marks ?? 0,
-        customTags: counts.pixiv_custom_tags ?? 0,
+        links: 0,
+        marks: 0,
+        customTags: 0,
         bytes: statSync(targetPath).size,
     }
 }
@@ -287,30 +287,4 @@ export function readPixivTableCounts(database: AppDatabase): Record<string, numb
         counts[table] = countRows(database.handle, table)
     }
     return counts
-}
-
-/**
- * 在导入前备份 app.db。
- *
- * 先做 WAL 检查点再复制，避免备份文件缺少尚未落盘的事务。
- *
- * @param database 应用数据库
- * @param backupDir 备份目录
- * @param now 备份时间
- * @returns 备份文件绝对路径
- */
-export function backupPixivDatabase(
-    database: AppDatabase,
-    backupDir: string,
-    now: Date = new Date(),
-): string {
-    mkdirSync(backupDir, { recursive: true })
-    try {
-        database.handle.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    } catch {
-        // 非 WAL 模式或检查点失败时仍复制当前文件，导入事务本身可回滚。
-    }
-    const path = join(backupDir, `app-${timestampOf(now)}.db`)
-    copyFileSync(database.path, path)
-    return path
 }

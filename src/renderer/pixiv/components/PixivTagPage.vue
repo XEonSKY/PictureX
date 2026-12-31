@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxButton, PxIcon, PxTag } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxTag from '../../design-system/components/PxTag.vue'
 import PixivCollectionPage from './PixivCollectionPage.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import type { PixivWorkOpenRequest } from '../lib/pixiv-viewer'
@@ -23,8 +25,6 @@ const props = defineProps<{
     revision: number
     /** 资料补全信号，递增即强制重抓一次 */
     profileRevision: number
-    /** 同步进行中：不因为同步进度重载列表 */
-    syncing: boolean
 }>()
 
 /** 组件事件。 */
@@ -128,7 +128,6 @@ async function completeProfile(): Promise<void> {
         kind="tag"
         :source="props.source"
         :revision="props.revision"
-        :syncing="props.syncing"
         :has-detail="detail !== null"
         :error="error"
         @back="emit('back')"
@@ -230,12 +229,14 @@ async function completeProfile(): Promise<void> {
 .tag-page__origin {
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
 }
 
 .tag-page__translated {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .tag-page__stats {

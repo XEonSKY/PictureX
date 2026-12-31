@@ -1,4 +1,3 @@
-export { buildQueryObject } from './client'
 export { textValue } from './text-value'
 export {
     saveBytesPayloadSchema,
@@ -101,6 +100,7 @@ export * from './album'
 
 export * from './pixiv-filename'
 export * from './media-capabilities'
+export * from './thumbnail-sizes'
 export * from './system-message-text'
 export type * from './events'
 export type * from './engine-api'

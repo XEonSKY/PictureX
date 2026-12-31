@@ -8,7 +8,6 @@ import type {
     StorageInfo,
     SystemDiagnostics,
     SystemInfo,
-    WarmThumbnailsResult,
 } from '../../contracts'
 import {
     buildQueryObject,
@@ -17,50 +16,11 @@ import {
     exportLogsRoute,
     getDiagnosticsRoute,
     listLogFilesRoute,
-    purgeThumbnailsRoute,
     readLogFileRoute,
     storageInfoRoute,
     systemInfoRoute,
-    warmThumbnailsRoute,
-} from '../../contracts'
+} from '../../contracts/commands'
 import { createRequest, requestData } from './core'
-
-/**
- * 预热相册缩略图。
- *
- * @param albumId 相册 ID
- * @param size 缩略图尺寸
- * @param seqs 可选，仅预热这些资产序号
- * @param signal 可选取消信号；切相册后中止旧相册的预热
- * @returns 处理数量
- */
-export function warmThumbnails(
-    albumId: string,
-    size: 64 | 256 | 1024 | 2048 | 4096 = 256,
-    seqs?: number[],
-    signal?: AbortSignal,
-): Promise<WarmThumbnailsResult> {
-    return requestData<WarmThumbnailsResult>(
-        createRequest(
-            warmThumbnailsRoute,
-            { albumId },
-            {
-                body: seqs && seqs.length > 0 ? { size, seqs } : { size },
-            },
-        ),
-        { signal },
-    )
-}
-
-/**
- * 清理相册缩略图索引。
- *
- * @param albumId 相册 ID
- * @returns 清理数量
- */
-export function purgeThumbnails(albumId: string): Promise<{ removed: number }> {
-    return requestData<{ removed: number }>(createRequest(purgeThumbnailsRoute, { albumId }))
-}
 
 /**
  * 读取系统信息。

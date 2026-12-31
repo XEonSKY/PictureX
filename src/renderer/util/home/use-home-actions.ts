@@ -110,7 +110,9 @@ export function useHomeAssetActions(options: UseHomeAssetActionsOptions): UseHom
             const updated = await setAssetFavorite(asset.albumId, asset.seq, !asset.favorite)
             const index = assets.value.findIndex((item) => item.id === updated.id)
             if (index >= 0) {
-                assets.value.splice(index, 1, updated)
+                const nextAssets = [...assets.value]
+                nextAssets[index] = updated
+                assets.value = nextAssets
             }
             if (updated.favorite) {
                 if (tab.value === 'favorites') {
@@ -122,7 +124,7 @@ export function useHomeAssetActions(options: UseHomeAssetActionsOptions): UseHom
                             void loadFavorites(album, false, true)
                         }
                     } else if (!favorites.value.some((item) => item.id === updated.id)) {
-                        favorites.value.unshift(updated)
+                        favorites.value = [updated, ...favorites.value]
                     }
                 }
             } else {

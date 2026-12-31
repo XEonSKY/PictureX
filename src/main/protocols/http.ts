@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { parseRangeHeader } from '../util/media-range'
 import { mainLogger } from '../util/logger'
@@ -104,9 +104,18 @@ export async function streamFileResponse(
     request: Request,
     cacheControl: string,
 ): Promise<Response> {
-    const info = await stat(filePath)
-    if (!info.isFile()) {
-        return new Response('Not Found', { status: 404 })
+    // 一次 open + fstat 完成存在性与大小检查，Range 流复用同一句柄，避免 stat+open+close 三次路径解析。
+    const handle = await open(filePath, 'r')
+    let info
+    try {
+        info = await handle.stat()
+        if (!info.isFile()) {
+            await handle.close()
+            return new Response('Not Found', { status: 404 })
+        }
+    } catch (error) {
+        await handle.close().catch(() => undefined)
+        throw error
     }
     const size = info.size
     const rangeHeader = request.headers.get('range')
@@ -114,6 +123,7 @@ export async function streamFileResponse(
     const cors = mediaCorsHeaders(request)
     if (!range) {
         if (rangeHeader !== null) {
+            await handle.close()
             // 有 Range 但无法满足：按 RFC 返回 416，避免播放器退化为整段下载。
             return new Response(null, {
                 status: 416,
@@ -125,7 +135,7 @@ export async function streamFileResponse(
             })
         }
         const stream = Readable.toWeb(
-            guardFileStream(createReadStream(filePath), filePath),
+            guardFileStream(handle.createReadStream({ autoClose: true }), filePath),
         ) as ReadableStream
         return new Response(stream, {
             status: 200,
@@ -141,7 +151,7 @@ export async function streamFileResponse(
     const length = range.end - range.start + 1
     const stream = Readable.toWeb(
         guardFileStream(
-            createReadStream(filePath, { start: range.start, end: range.end }),
+            handle.createReadStream({ start: range.start, end: range.end, autoClose: true }),
             filePath,
         ),
     ) as ReadableStream

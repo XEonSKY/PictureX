@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { PxIconButton, PxWindowGlyph } from '../design-system'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxWindowGlyph from '../design-system/components/PxWindowGlyph.vue'
 import { t } from '../util/i18n'
 
 /**

@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { GlobalTag } from '../contracts'
-import { PxButton, PxIcon, PxIconButton, PxPopover, PxSelect, PxToolbar } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxPopover from '../design-system/components/PxPopover.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxToolbar from '../design-system/components/PxToolbar.vue'
 import AssetFilterCard from './AssetFilterCard.vue'
 import type { AssetLayout } from '../util/asset-layout'
 import { useAssetSort } from '../util/asset-sort'
@@ -29,7 +34,7 @@ const DEBOUNCE_MS = 250
 /** 组件属性。 */
 const props = defineProps<{
     /** 目标相册 ID。 */
-    albumId: string
+    albumId: number
 }>()
 
 /** 检索关键词双向绑定。 */
@@ -298,7 +303,7 @@ defineExpose({
         </template>
 
         <template #right>
-            <AssetViewSwitch v-model="layout" class="toolbar__views" />
+            <AssetViewSwitch v-model="layout" class="toolbar__views" size="md" />
         </template>
     </PxToolbar>
 </template>

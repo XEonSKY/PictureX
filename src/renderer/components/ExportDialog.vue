@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { ExportFormat } from '../contracts'
-import { PxDialog, PxSelect } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
 import { exportAlbumAssets } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'
@@ -10,7 +11,7 @@ import { notifySuccess } from '../util/notify'
 /** Component props. */
 const props = defineProps<{
     /** Album to export. */
-    albumId: string
+    albumId: number
     /** Dialog visible state. */
     open: boolean
     /** Optional subset of asset sequence numbers. */
@@ -104,6 +105,7 @@ async function submit(): Promise<void> {
 .export-dialog__label {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .export-dialog__hint,
@@ -111,6 +113,7 @@ async function submit(): Promise<void> {
     margin: 0;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .export-dialog__hint {

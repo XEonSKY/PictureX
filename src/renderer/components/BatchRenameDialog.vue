@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { clamp } from 'es-toolkit'
-import { PxDialog, PxInput } from '../design-system'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxInput from '../design-system/components/PxInput.vue'
 import { batchAssets } from '../util/engine'
 import { t } from '../util/i18n'
 
@@ -10,7 +11,7 @@ const props = defineProps<{
     /** 弹窗是否可见。 */
     open: boolean
     /** 目标相册 ID。 */
-    albumId: string
+    albumId: number
     /** 选中的资产序号。 */
     seqs: number[]
 }>()
@@ -194,6 +195,7 @@ async function submit(): Promise<void> {
 .batch-rename__label {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .batch-rename__preview {
@@ -205,6 +207,7 @@ async function submit(): Promise<void> {
     color: var(--px-color-text-1);
     font-family: ui-monospace, monospace;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     overflow-wrap: anywhere;
 }
 
@@ -212,5 +215,6 @@ async function submit(): Promise<void> {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

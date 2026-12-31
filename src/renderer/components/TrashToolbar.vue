@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { PxButton, PxDialog, PxInput } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxInput from '../design-system/components/PxInput.vue'
 import { purgeTrash } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'
@@ -8,7 +10,7 @@ import { describeIpcError } from '../util/ipc-error'
 /** Component props. */
 const props = defineProps<{
     /** Target album id. */
-    albumId: string
+    albumId: number
     /** 已勾选的回收站条目；非空时只清理这些条目 */
     selectedSeqs?: number[]
     /** 回收站当前条目数；为 0 时禁用清空 */
@@ -144,17 +146,20 @@ async function submitPurge(): Promise<void> {
     margin: 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .trash-toolbar__error {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .trash-toolbar__hint {
     margin: 0;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 </style>

@@ -128,6 +128,18 @@ describe('文件锁', () => {
         expect(existsSync(path)).toBe(false)
     })
 
+    it('新鲜锁的频繁心跳不重复改写锁文件', async () => {
+        const path = albumWriteLockPath(createWorkDir())
+        const handle = await acquireFileLock(path, { now: Date.now() })
+        const before = readFileLockOwner(path)?.startedAt ?? 0
+
+        handle.heartbeat()
+        handle.heartbeat()
+
+        expect(readFileLockOwner(path)?.startedAt ?? 0).toBe(before)
+        handle.release()
+    })
+
     it('心跳不覆盖他人持有的锁', async () => {
         const path = albumWriteLockPath(createWorkDir())
         const handle = await acquireFileLock(path, { now: 1000 })
@@ -138,6 +150,33 @@ describe('文件锁', () => {
 
         expect(readFileLockOwner(path)).toEqual(foreign)
         handle.release()
+    })
+
+    it('异步心跳刷新持有时间，释放后锁文件被删除', async () => {
+        const path = albumWriteLockPath(createWorkDir())
+        const handle = await acquireFileLock(path, { now: 1000 })
+        const before = readFileLockOwner(path)?.startedAt ?? 0
+
+        await handle.heartbeatAsync()
+
+        const after = readFileLockOwner(path)?.startedAt ?? 0
+        expect(after).toBeGreaterThan(before)
+        handle.release()
+        expect(existsSync(path)).toBe(false)
+    })
+
+    it('异步心跳与释放并发时不会复活锁文件', async () => {
+        const path = albumWriteLockPath(createWorkDir())
+        const handle = await acquireFileLock(path, { now: 1000 })
+
+        const pending = handle.heartbeatAsync()
+        handle.release()
+        await pending
+
+        expect(existsSync(path)).toBe(false)
+        // 释放后的心跳调用不再写盘。
+        await handle.heartbeatAsync()
+        expect(existsSync(path)).toBe(false)
     })
 
     it('损坏锁文件按陈旧处理并可接管', async () => {

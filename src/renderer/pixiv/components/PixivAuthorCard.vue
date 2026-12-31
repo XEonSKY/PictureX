@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PixivAuthorDetail } from '../../contracts'
-import { PxButton, PxIcon } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import PixivAvatar from './PixivAvatar.vue'
 import { getPixivAuthor, refreshPixivAuthorProfile, setPixivFollowing } from '../api/pixiv'
 import { t } from '../../util/i18n'
@@ -248,6 +249,7 @@ watch(
     height: 100%;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: 600;
 }
 
@@ -262,6 +264,7 @@ watch(
     overflow: hidden;
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -271,6 +274,7 @@ watch(
     overflow: hidden;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -292,6 +296,7 @@ watch(
     background: var(--px-color-media-fill);
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     box-shadow: none;
 }
 

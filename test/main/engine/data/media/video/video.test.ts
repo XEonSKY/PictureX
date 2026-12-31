@@ -4,8 +4,7 @@ import {
     buildTranscodeArgs,
     describeTranscodeFailure,
     isChromiumPlayable,
-    parseFfprobeOutput,
-    parseFfprobeSeconds,
+    parseFfmpegProbeOutput,
     parseFfmpegClock,
     parseFfmpegProgressChunk,
     parseFfmpegProgressLine,
@@ -17,18 +16,22 @@ import {
     transcodeFingerprint,
 } from '../../../../../../src/main/data/media/video/index.ts'
 
-/** 典型 mp4+h264+aac 的 ffprobe JSON 输出。 */
-const h264Mp4Output = JSON.stringify({
-    streams: [
-        { codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080 },
-        { codec_type: 'audio', codec_name: 'aac' },
-    ],
-    format: { format_name: 'mov,mp4,m4a,3gp,3g2,mj2', duration: '62.500000' },
-})
+/** 典型 mp4+h264+aac 的 ffmpeg -i 输出。 */
+const h264Mp4Output = [
+    "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'a.mp4':",
+    '  Metadata:',
+    '    major_brand     : isom',
+    '  Duration: 00:01:02.50, start: 0.000000, bitrate: 127 kb/s',
+    '  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1920x1080 [SAR 1:1 DAR 16:9], 45 kb/s, 25 fps, 25 tbr, 12800 tbn (default)',
+    '    Metadata:',
+    '      handler_name    : VideoHandler',
+    '  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, mono, fltp, 69 kb/s (default)',
+    'At least one output file must be specified',
+].join('\n')
 
-describe('ffprobe 输出解析', () => {
+describe('ffmpeg 探测输出解析', () => {
     it('解析容器、编码、分辨率与时长', () => {
-        expect(parseFfprobeOutput(h264Mp4Output)).toEqual({
+        expect(parseFfmpegProbeOutput(h264Mp4Output)).toEqual({
             container: 'mov,mp4,m4a,3gp,3g2,mj2',
             videoCodec: 'h264',
             audioCodec: 'aac',
@@ -39,11 +42,12 @@ describe('ffprobe 输出解析', () => {
     })
 
     it('无音轨时 audioCodec 为 null', () => {
-        const silent = JSON.stringify({
-            streams: [{ codec_type: 'video', codec_name: 'hevc', width: 1280, height: 720 }],
-            format: { format_name: 'matroska,webm', duration: '3.000000' },
-        })
-        const probe = parseFfprobeOutput(silent)
+        const silent = [
+            "Input #0, matroska,webm, from 'c.mkv':",
+            '  Duration: 00:00:03.00, start: 0.000000, bitrate: 129 kb/s',
+            '  Stream #0:0: Video: hevc (Rext), gbrp(pc, gbr/unknown/unknown, progressive), 1280x720 [SAR 1:1 DAR 16:9], 30 fps',
+        ].join('\n')
+        const probe = parseFfmpegProbeOutput(silent)
         expect(probe.container).toBe('matroska,webm')
         expect(probe.videoCodec).toBe('hevc')
         expect(probe.audioCodec).toBeNull()
@@ -53,21 +57,17 @@ describe('ffprobe 输出解析', () => {
     })
 
     it('没有视频流时报错而不是静默返回', () => {
-        const audioOnly = JSON.stringify({
-            streams: [{ codec_type: 'audio', codec_name: 'mp3' }],
-            format: { format_name: 'mp3', duration: '1.0' },
-        })
-        expect(() => parseFfprobeOutput(audioOnly)).toThrow(/视频流/)
+        const audioOnly = [
+            "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'audio.m4a':",
+            '  Duration: 00:00:02.00, start: 0.000000, bitrate: 75 kb/s',
+            '  Stream #0:0[0x1](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, mono, fltp',
+        ].join('\n')
+        expect(() => parseFfmpegProbeOutput(audioOnly)).toThrow(/视频流/)
     })
 
-    it('非法 JSON 报错', () => {
-        expect(() => parseFfprobeOutput('not json')).toThrow(/JSON/)
-    })
-
-    it('秒数文本按毫秒换算', () => {
-        expect(parseFfprobeSeconds('1.50')).toBe(1500)
-        expect(parseFfprobeSeconds('0')).toBe(0)
-        expect(parseFfprobeSeconds('N/A')).toBe(0)
+    it('没有输入信息时报错', () => {
+        expect(() => parseFfmpegProbeOutput('not ffmpeg output')).toThrow(/视频信息/)
+        expect(() => parseFfmpegProbeOutput('clip.mp4: Invalid data found')).toThrow(/视频信息/)
     })
 })
 
@@ -84,7 +84,7 @@ describe('Chromium 可播放白名单', () => {
         container: string,
         videoCodec: string,
         audioCodec: string | null,
-    ): ReturnType<typeof parseFfprobeOutput> {
+    ): ReturnType<typeof parseFfmpegProbeOutput> {
         return { container, videoCodec, audioCodec, width: 1920, height: 1080, durationMs: 1000 }
     }
 
@@ -129,7 +129,7 @@ describe('转码参数与缓存键', () => {
     it('缓存文件名与路径符合约定', () => {
         expect(transcodeCacheFileName('abc123', 'deadbeef')).toBe('abc123-deadbeef.mp4')
         expect(transcodeCachePath('/data/cache', 'abc123', 'deadbeef')).toBe(
-            join('/data/cache', 'video-transcode', 'abc123-deadbeef.mp4'),
+            join('/data/cache', 'video', 'transcode', 'abc123-deadbeef.mp4'),
         )
     })
 
@@ -140,8 +140,9 @@ describe('转码参数与缓存键', () => {
             hasAudio: true,
             reportProgress: true,
         })
-        expect(withAudio).toContain('libx264')
-        expect(withAudio).toContain('veryfast')
+        expect(withAudio).toContain('libopenh264')
+        expect(withAudio).not.toContain('libx264')
+        expect(withAudio).toContain('4M')
         expect(withAudio).toContain('+faststart')
         expect(withAudio).toContain('aac')
         expect(withAudio).not.toContain('-an')

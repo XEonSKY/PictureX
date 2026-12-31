@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h } from 'vue'
-import { Segmented } from 'antdv-next'
+import Segmented from 'antdv-next/dist/segmented/index'
 import PxIcon from './PxIcon.vue'
 import type { PxSegmentedItem } from './types'
 
@@ -88,12 +88,14 @@ function onUpdateValue(value: unknown): void {
     background: var(--px-color-bg-2);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .px-segmented--sm.ant-segmented {
     height: var(--px-control-h-sm);
     border-radius: var(--px-radius-10);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .px-segmented :deep(.ant-segmented-group) {

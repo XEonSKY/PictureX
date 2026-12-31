@@ -4,7 +4,7 @@
  * 主进程不再直接 `readFile` + 原生解码（大文件读入与原生段错可能崩主进程）：解码交给一个常驻子进程，
  * 池只负责派工、把结果回传、崩溃后自动重起、并把同文件的并发请求合并成一次解码。
  *
- * 用 `utilityProcess.fork`（Electron 主进程的 Chromium 工具进程），与引擎内的计算池相互独立。
+ * 用 `utilityProcess.fork`（Electron 主进程的 Chromium 工具进程），与内核的计算/查询 worker 池相互独立。
  * 子进程入口 `decode-worker.js` 需随包解出 asar（见 electron-builder 的 asarUnpack）。
  */
 import { utilityProcess, type UtilityProcess } from 'electron'
@@ -62,8 +62,18 @@ class DecodeSlot {
         this.onDead = onDead
         this.worker = utilityProcess.fork(path, [], {
             serviceName: 'picturex-decode-worker',
-            stdio: 'ignore',
+            stdio: 'pipe',
             env: { ...process.env },
+        })
+        this.worker.stdout?.on('data', (chunk: Buffer) => {
+            mainLogger.warn('[heic] decode worker stdout', {
+                output: chunk.toString().slice(-2000),
+            })
+        })
+        this.worker.stderr?.on('data', (chunk: Buffer) => {
+            mainLogger.warn('[heic] decode worker stderr', {
+                output: chunk.toString().slice(-2000),
+            })
         })
         this.worker.on('message', (message: DecodeResponse) => {
             this.handleResponse(message)
@@ -92,6 +102,7 @@ class DecodeSlot {
             this.currentTimer = null
         }
         // 先摘除在途登记，保证 current 指向的这一条不会因异常而卡住。
+        const path = this.requestPath(message.id)
         this.handlers.delete(message.id)
         this.pathById.delete(message.id)
         if (message.ok && message.result !== undefined) {
@@ -99,7 +110,7 @@ class DecodeSlot {
         } else {
             if (!message.ok) {
                 mainLogger.warn('[heic] preview decode failed', {
-                    path: this.requestPath(message.id),
+                    path,
                     error: message.error ?? 'unknown',
                 })
             }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { AlbumSummary, AssetSummary } from '../contracts'
-import { PxButton, PxDialog, PxEmpty } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
 import { listAssets, setAlbumCover } from '../util/engine'
 import { t } from '../util/i18n'
 import { describeIpcError } from '../util/ipc-error'
@@ -12,7 +14,7 @@ const CANDIDATE_LIMIT = 60
 /** Component props. */
 const props = defineProps<{
     /** Album whose cover is being chosen. */
-    albumId: string
+    albumId: number
     /** Dialog visible state. */
     open: boolean
 }>()
@@ -154,12 +156,14 @@ watch(
     margin: 0;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .cover-picker__error {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .cover-picker__grid {

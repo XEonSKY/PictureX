@@ -130,20 +130,8 @@ export function isUntrustedChain(info: AuthenticodeSignatureInfo): boolean {
     if (info.status.toLowerCase() !== 'unknownerror') {
         return false
     }
-    // 优先使用 X509Chain 的结构化 UntrustedRoot 标志：不依赖系统语言。
-    if (info.untrustedRoot === true) {
-        return true
-    }
-    if (info.untrustedRoot === false) {
-        return false
-    }
-    // 兼容旧版读取结果（未提供结构化标志）：才退回状态文案兜底。
-    return (
-        info.untrustedRoot === undefined &&
-        /not trusted|untrusted|trusted root|root certificate|certificate chain|根证书|不受信任|证书链/i.test(
-            info.statusMessage,
-        )
-    )
+    // 只使用 X509Chain 的结构化 UntrustedRoot 标志：不依赖系统语言与状态文案。
+    return info.untrustedRoot === true
 }
 
 /**

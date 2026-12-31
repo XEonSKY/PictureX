@@ -9,6 +9,7 @@ import {
     isViewerMediaPath,
     parseMediaPaths,
     resolveDropRoute,
+    shouldStartWithViewerOnly,
     siblingMediaPaths,
     siblingMediaPathsAsync,
     viewerMediaKindOf,
@@ -50,6 +51,13 @@ describe('命令行媒体参数', () => {
     it('过滤开关、非媒体与重复项，按出现顺序保留', () => {
         const paths = parseMediaPaths(['--flag', 'a.png', 'notes.txt', 'b.mp4', 'a.png', '-x'])
         expect(paths).toEqual(['a.png', 'b.mp4'])
+    })
+
+    it('带媒体路径冷启动时只开查看器窗口，冒烟模式与常规启动仍建主窗口', () => {
+        expect(shouldStartWithViewerOnly(['a.png'], false)).toBe(true)
+        expect(shouldStartWithViewerOnly(['a.png', 'b.mp4'], false)).toBe(true)
+        expect(shouldStartWithViewerOnly([], false)).toBe(false)
+        expect(shouldStartWithViewerOnly(['a.png'], true)).toBe(false)
     })
 })
 

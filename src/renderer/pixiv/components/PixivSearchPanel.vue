@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { PixivOnlineWork, PixivWorkSummary } from '../../contracts'
-import { PxButton, PxEmpty, PxSelect, PxToolbar } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
 import AssetViewSwitch from '../../components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import { usePixivSelection } from '../lib/pixiv-selection'
@@ -251,7 +254,11 @@ function onSelectCard(item: PixivCardItem): void {
                 <span v-if="!online" class="search__count px-numeric">{{ total }}</span>
             </template>
             <template #right>
-                <AssetViewSwitch :model-value="layout" @update:model-value="onLayoutChange" />
+                <AssetViewSwitch
+                    size="md"
+                    :model-value="layout"
+                    @update:model-value="onLayoutChange"
+                />
             </template>
         </PxToolbar>
 
@@ -270,10 +277,10 @@ function onSelectCard(item: PixivCardItem): void {
                 <span class="search__selection-text">
                     {{ t('pixiv.bulk.selected', { count: selectedCount }) }}
                 </span>
-                <PxButton type="primary" size="small" @click="downloadSelected">
+                <PxButton type="primary" @click="downloadSelected">
                     {{ t('pixiv.bulk.download', { count: selectedCount }) }}
                 </PxButton>
-                <PxButton size="small" @click="clearSelection">
+                <PxButton @click="clearSelection">
                     {{ t('pixiv.online.clear') }}
                 </PxButton>
             </div>
@@ -301,6 +308,7 @@ function onSelectCard(item: PixivCardItem): void {
                 @open="onSelectCard"
                 @toggle-select="toggleSelect"
                 @selection-change="onSelectionChange"
+                @download="emit('download', [$event.illustId])"
                 @load-more="loadMore()"
                 @retry-more="loadMore()"
                 @retry="reload"
@@ -329,18 +337,22 @@ function onSelectCard(item: PixivCardItem): void {
     overflow: hidden;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .search__count {
-    padding: 0 var(--px-space-8);
-    border-radius: var(--px-radius-8);
+    display: inline-flex;
+    height: 24px;
+    align-items: center;
+    padding: 0 var(--px-space-12);
+    border-radius: var(--px-radius-full);
     background: var(--px-color-bg-2);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
     font-variant-numeric: tabular-nums;
-    line-height: 20px;
+    line-height: 24px;
 }
 
 .search__login {
@@ -368,6 +380,7 @@ function onSelectCard(item: PixivCardItem): void {
 .search__selection-text {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -375,6 +388,7 @@ function onSelectCard(item: PixivCardItem): void {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 结果区是视图里唯一的滚动容器：三种布局共用它，不会出现第二根滚动条。 */
@@ -412,5 +426,6 @@ function onSelectCard(item: PixivCardItem): void {
 .search__tail-text {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

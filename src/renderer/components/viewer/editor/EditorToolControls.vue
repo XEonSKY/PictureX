@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxPopover, PxSlider } from '../../../design-system'
+import PxPopover from '../../../design-system/components/PxPopover.vue'
+import PxSlider from '../../../design-system/components/PxSlider.vue'
 import { mosaicSizeRange } from '../../../util/editor-core'
 import type { CropAspect } from '../../../util/crop-geometry'
 import type { EraserMode } from '../../../util/editor-core'
@@ -295,6 +296,7 @@ const mosaicSizeModel = computed<number>({
     width: var(--px-space-24);
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-style: normal;
     font-variant-numeric: tabular-nums;
     text-align: end;

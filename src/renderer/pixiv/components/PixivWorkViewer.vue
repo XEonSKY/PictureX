@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PixivIllustDetail, PixivOnlineWork, PixivWorkDetail } from '../../contracts'
 import type { PixivViewerQueueItem } from '../lib/pixiv-viewer'
 import { describeIpcError } from '../../util/ipc-error'
-import { PxButton, PxIcon } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import UgoiraPlayer from './UgoiraPlayer.vue'
 import PixivThumbRing from './PixivThumbRing.vue'
 import ViewerChrome from '../../components/viewer/ViewerChrome.vue'
@@ -40,7 +41,7 @@ const offline = usePixivOfflineMode()
  * 与相册查看器共用同一套外观与手感：深色舞台 + 悬浮胶囊工具条 + 右侧可开合抽屉，
  * 缩放/平移边界来自 lib/viewer-zoom。图片按三级回退取地址，任何一级成功就上屏：
  *
- * 1. 本机已有该页资产时用 2048 档缩略图（最稳，完全不联网）；
+ * 1. 本机已有该页资产时优先原图，缺失时回退 1200 档缩略图（最稳，完全不联网）；
  * 2. 作品缓存里的分页地址或网格种子缩略图（经 `POST /pixiv/image` 代理）；
  * 3. 上游详情里的原图地址（需要登录与联网）。
  *
@@ -133,11 +134,32 @@ const stageRef = ref<HTMLElement | null>(null)
 /** 动图播放器实例：解码后由它返回画布节点。 */
 const playerEl = ref<InstanceType<typeof AnimatedImagePlayer> | null>(null)
 
+/** 当前页本地资产文件名；用于判断本地动图的真实格式。 */
+const localPageName = computed<string | null>(() => {
+    // 文件名在本地原图解析时写入非响应式 Map；借 pageUrl 变化触发重新读取。
+    void pageUrl.value
+    const entry = detail.value?.pages[pageIndex.value - 1]
+    if (entry?.seq === null || entry?.seq === undefined || !entry.albumId) {
+        return null
+    }
+    return localFileNames.get(`${entry.albumId}:${String(entry.seq)}`) ?? null
+})
+
+/**
+ * 本地已有动图文件时直接播放本地文件，不再走上游转换。
+ *
+ * 下载默认会把动图转成 GIF 落到相册；在线查看时此前仍无条件调用转换接口，
+ * 离线或未登录时会失败。本地存在该页资产时改由通用动图播放器直接展示。
+ */
+const isLocalUgoira = computed<boolean>(
+    () => isUgoira.value && quality.value === 'local' && pageUrl.value !== null,
+)
+
 /** 工具条能力：作品查看器固定提供保存/详情/标签/缩放锁定与关闭。 */
 const chromeCapabilities = computed<ViewerChromeCapability[]>(() => {
     const capabilities: ViewerChromeCapability[] = ['lockZoom', 'save', 'info', 'tags']
-    // 动图由 UgoiraPlayer 自管画布与播放，缩放/平移交给它，不叠加查看器变换。
-    if (pageUrl.value !== null && !isUgoira.value) {
+    // 在线动图由 UgoiraPlayer 自管画布与播放；本地动图与普通图片走通用图片/动图节点，可缩放。
+    if (pageUrl.value !== null && (!isUgoira.value || isLocalUgoira.value)) {
         capabilities.push('zoom')
     }
     if (playerEl.value?.supported === true) {
@@ -279,6 +301,9 @@ const {
     upgradeActive,
     upgradeProgress,
     upgradeReceivedText,
+    placeholderActive,
+    placeholderProgress,
+    placeholderReceivedText,
     upgradeTarget,
     speedText,
     ringFading,
@@ -336,7 +361,10 @@ const isUgoira = computed<boolean>(
 )
 /** 当前是否只拿到缩略图：界面标注「当前仅缩略图」。 */
 const thumbOnly = computed<boolean>(
-    () => (quality.value === 'thumb' || quality.value === 'local-thumb') && pageUrl.value !== null,
+    () =>
+        !pageLoading.value &&
+        (quality.value === 'thumb' || quality.value === 'local-thumb') &&
+        pageUrl.value !== null,
 )
 /** 当前是否只拿到 1200px 大图：标注「当前为大图」，不当作「仅缩略图」。 */
 const largeOnly = computed<boolean>(() => quality.value === 'large' && pageUrl.value !== null)
@@ -367,10 +395,40 @@ const upgradeDetail = computed<string>(() => {
     return upgradeReceivedText.value || t('pixiv.viewer.upgradePending')
 })
 
+/** 占位阶段原图下载百分比。 */
+const placeholderPercent = computed<number | null>(() =>
+    toUpgradePercent(placeholderProgress.value),
+)
+
+/** 底部是否显示下载进度：高清升级或临时缩略图占位等原图。 */
+const progressActive = computed<boolean>(() => upgradeActive.value || placeholderActive.value)
+
+/** 底部进度读数：升级与占位共用同一套百分比/字节回退。 */
+const progressPercent = computed<number | null>(() =>
+    upgradeActive.value ? upgradePercent.value : placeholderPercent.value,
+)
+
+/** 进度说明：占位阶段始终说明正在等原图。 */
+const progressLabel = computed<string>(() =>
+    upgradeActive.value ? upgradeLabel.value : t('pixiv.viewer.upgradeOriginal'),
+)
+
+/** 进度右侧读数：优先百分比，其次已下载字节，再回退连接中。 */
+const progressDetail = computed<string>(() => {
+    if (upgradeActive.value) {
+        return upgradeDetail.value
+    }
+    const percent = placeholderPercent.value
+    if (percent !== null) {
+        return percent + '%'
+    }
+    return placeholderReceivedText.value || t('pixiv.viewer.upgradePending')
+})
+
 /** 底部元信息的补充提示：大图标记、缩略图标记，或队列里的位置。 */
 const hint = computed<string | null>(() => {
-    // 正在升级高清档时，底部由进度条说明状态，不再重复「仅缩略图」。
-    if (upgradeActive.value) {
+    // 正在下载原图或升级高清档时，底部由进度条说明状态，不再重复「仅缩略图」。
+    if (progressActive.value) {
         return null
     }
     if (largeOnly.value) {
@@ -1071,10 +1129,10 @@ onBeforeUnmount(() => {
             :media-id="mediaLabel"
             :position="`${String(pageIndex)} / ${String(pageCount)}`"
             :hint="hint"
-            :progress-active="upgradeActive"
-            :progress="upgradePercent"
-            :progress-label="upgradeLabel"
-            :progress-detail="upgradeDetail"
+            :progress-active="progressActive"
+            :progress="progressPercent"
+            :progress-label="progressLabel"
+            :progress-detail="progressDetail"
             :info-active="drawerOpen"
             :tags-active="drawerOpen"
             @zoom-in="zoomBy(VIEWER_ZOOM_FACTOR)"
@@ -1149,9 +1207,9 @@ onBeforeUnmount(() => {
                 @pointerdown="onPointerDown"
                 @contextmenu="onCanvasContextMenu"
             >
-                <!-- 动图打开即转：封面先上屏，转换完成直接播放，失败给重试入口。 -->
+                <!-- 在线动图打开即转：封面先上屏，转换完成直接播放，失败给重试入口。 -->
                 <UgoiraPlayer
-                    v-if="isUgoira && activeIllustId"
+                    v-if="isUgoira && activeIllustId && !isLocalUgoira"
                     :illust-id="activeIllustId"
                     :active="Boolean(props.illustId)"
                     :cover-url="pageUrl"
@@ -1167,6 +1225,7 @@ onBeforeUnmount(() => {
                             'pixiv-viewer__image--dragging': dragging,
                         }"
                         :src="pageUrl"
+                        :filename="localPageName"
                         :label="title"
                         @load="onImageLoad"
                         @error="onImageError"
@@ -1367,6 +1426,7 @@ onBeforeUnmount(() => {
     flex: 0 0 auto;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
@@ -1406,6 +1466,7 @@ onBeforeUnmount(() => {
     flex: 0 0 auto;
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .pixiv-viewer__stage {
@@ -1418,7 +1479,7 @@ onBeforeUnmount(() => {
     justify-content: center;
 }
 
-/* 舞台铺满窗口，四周只留 24px 呼吸，不画外框。 */
+/* 舞台铺满窗口，四周只留 24px 呼吸，不画外框；抽屉展开时画布右边界收窄让图片退避。 */
 .pixiv-viewer__canvas {
     position: absolute;
     display: flex;
@@ -1429,6 +1490,11 @@ onBeforeUnmount(() => {
     overflow: hidden;
     inset: 0;
     touch-action: none;
+    transition: right 220ms var(--px-ease-emphasized);
+}
+
+.pixiv-viewer--drawer .pixiv-viewer__canvas {
+    right: min(392px, calc(100% - var(--px-space-32)));
 }
 
 .pixiv-viewer__canvas--zoomed {
@@ -1470,6 +1536,7 @@ onBeforeUnmount(() => {
     gap: var(--px-space-8);
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 /* 进度环需要一个 64px 的定位盒：环自身绝对居中，盒子只负责占位。 */
@@ -1491,6 +1558,7 @@ onBeforeUnmount(() => {
 .pixiv-viewer__speed {
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -1526,6 +1594,7 @@ onBeforeUnmount(() => {
     background: var(--px-color-media-panel-strong);
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     transform: translateX(-50%);
     pointer-events: none;
 }
@@ -1558,6 +1627,7 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: 600;
 }
 
@@ -1641,7 +1711,8 @@ onBeforeUnmount(() => {
         transform: none;
     }
 
-    .pixiv-viewer__image {
+    .pixiv-viewer__image,
+    .pixiv-viewer__canvas {
         transition: none;
     }
 }
@@ -1649,6 +1720,10 @@ onBeforeUnmount(() => {
 @media (max-width: 599px) {
     .pixiv-viewer__canvas {
         padding: var(--px-space-8);
+    }
+
+    .pixiv-viewer--drawer .pixiv-viewer__canvas {
+        right: 0;
     }
 
     .pixiv-viewer__edge {

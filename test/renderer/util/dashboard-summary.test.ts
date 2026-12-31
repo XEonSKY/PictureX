@@ -11,7 +11,6 @@ vi.mock('../../../src/renderer/util/api/assets', () => ({ listLibraryAssets: vi.
 vi.mock('../../../src/renderer/util/api/messages', () => ({ listSystemMessages: vi.fn() }))
 vi.mock('../../../src/renderer/util/api/system', () => ({
     getStorageInfo: vi.fn(),
-    warmThumbnails: vi.fn(),
 }))
 vi.mock('../../../src/renderer/util/api/tags', () => ({ listGlobalTags: vi.fn() }))
 vi.mock('../../../src/renderer/util/engine', () => ({ getSystemInfo: vi.fn(), listTasks: vi.fn() }))

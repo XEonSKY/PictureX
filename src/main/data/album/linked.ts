@@ -1,22 +1,20 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { access, readdir as readdirAsync } from 'node:fs/promises'
-import { basename, extname, resolve, sep } from 'node:path'
+import { access, readdir as readdirAsync, stat as statAsync } from 'node:fs/promises'
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import type { AppDatabase } from '../database'
-import { thumbsPrepare } from '../database/thumbs'
-import { syncAlbumAssets } from './album-db'
-import { createAssetId, formatSeq } from '../id'
-import { probeImageSize } from '../import/probe'
+import { openAlbumStore, type AlbumStore } from './album-store'
+import { probeFileMetadata, probeImageSize } from '../import/probe'
 import { scanMediaFiles } from '../import/scanner'
 import { detectMedia } from '../media/mime'
 import { probeVideoFile } from '../media/video/probe'
 import { isPathInside } from '../util'
-import { toUnixSeconds } from '../util/time'
+import { nowSeconds } from '../util/time'
+import { hashFile } from '../import/hash'
+import { clearThumbsForAsset } from '../media/thumbs/cache'
+import { yieldToEventLoop } from '../util/async'
 
 /**
- * 关联相册（linked album）。
- *
- * 与相册包不同，关联相册**不向用户目录写任何东西**：目录里只有用户自己的媒体文件，
- * 索引与缩略图全部存在本地数据根。文件消失即视为解除关联，目录重建后重新关联。
+ * 关联相册（link）：数据落数据根 `link.db`，不向用户目录写任何东西。
  */
 
 /** 一次关联扫描的结果。 */
@@ -29,6 +27,14 @@ export interface LinkedScanResult {
     readonly modified: number
 }
 
+/** 增量路径同步结果。 */
+export interface LinkedPathSyncResult extends LinkedScanResult {
+    /** 已从相册移除的资产数 */
+    readonly removed: number
+    /** 本次新增或修改的存储键，供自动监听增量登记 Pixiv 缺失作品 */
+    readonly changedStorageKeys: readonly string[]
+}
+
 /** 一次「解除失效关联」的结果。 */
 export interface LinkedUnlinkResult {
     /** 解除关联的资产数 */
@@ -39,28 +45,85 @@ export interface LinkedUnlinkResult {
     readonly reason?: 'unreadable' | 'empty' | 'ratio'
 }
 
-/**
- * 单轮扫描允许删除的最大资产比例。
- *
- * 网络盘短暂失效时目录仍然挂载但内容读不到，逐条 `existsSync` 会全部判为消失；
- * 没有比例熔断时，一次抖动就会清空整册资产。
- */
 const MAX_REMOVAL_RATIO = 0.3
-
-/** 触发比例熔断所需的最小待删条数，避免小相册的正常删除被误判。 */
 const MAX_REMOVAL_MIN_COUNT = 10
+const IGNORED_LINK_KEYS_PREFIX = 'link_ignored:'
 
 /**
- * 判断资产存储键解析后是否落在相册根内且文件存在。
+ * 读取用户从关联相册手动删除、禁止自动监听重新登记的存储键。
  *
- * 越界存储键按缺失处理，与 ENG-07 的读取守卫保持同一口径；
- * 直接 resolve 会探测到相册根之外的文件，让坏记录被误判为仍存在。
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @returns 被忽略的存储键集合
+ */
+export function readIgnoredLinkedKeys(database: AppDatabase, albumId: number): Set<string> {
+    const row = database
+        .prepare('SELECT value FROM kv WHERE key = ?')
+        .get(`${IGNORED_LINK_KEYS_PREFIX}${String(albumId)}`) as { value: string } | undefined
+    if (!row) {
+        return new Set()
+    }
+    try {
+        const parsed = JSON.parse(row.value) as unknown
+        return new Set(
+            Array.isArray(parsed)
+                ? parsed.filter((value): value is string => typeof value === 'string')
+                : [],
+        )
+    } catch {
+        return new Set()
+    }
+}
+
+/**
+ * 记录手动删除的关联资产存储键，自动监听不再把源目录里的同一文件加回。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @param storageKeys 存储键列表
+ * @returns 无
+ */
+export function addIgnoredLinkedKeys(
+    database: AppDatabase,
+    albumId: number,
+    storageKeys: readonly string[],
+): void {
+    if (storageKeys.length === 0) {
+        return
+    }
+    const ignored = readIgnoredLinkedKeys(database, albumId)
+    for (const key of storageKeys) {
+        ignored.add(key)
+    }
+    database
+        .prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)')
+        .run(`${IGNORED_LINK_KEYS_PREFIX}${String(albumId)}`, JSON.stringify([...ignored]))
+}
+
+/**
+ * 清除关联相册的自动重新登记忽略表，供用户显式重新扫描时使用。
+ *
+ * @param database 应用数据库
+ * @param albumId 相册 ID
+ * @returns 无
+ */
+export function clearIgnoredLinkedKeys(database: AppDatabase, albumId: number): void {
+    database
+        .prepare('DELETE FROM kv WHERE key = ?')
+        .run(`${IGNORED_LINK_KEYS_PREFIX}${String(albumId)}`)
+}
+
+/**
+ * 判断资产存储键解析后是否落在相册根内且文件存在；绝对路径按原路径判断。
  *
  * @param root 相册根目录
  * @param storageKey 资产存储键
  * @returns 文件存在且位于根内时返回 true
  */
 function assetExistsInside(root: string, storageKey: string): boolean {
+    if (isAbsolute(storageKey)) {
+        return existsSync(storageKey)
+    }
     const target = resolve(root, storageKey)
     return isPathInside(root, target) && existsSync(target)
 }
@@ -70,11 +133,11 @@ function assetExistsInside(root: string, storageKey: string): boolean {
  *
  * @param root 相册根目录
  * @param storageKey 资产存储键
- * @returns 文件可访问且位于根内时返回 true
+ * @returns 文件可访问且在根内时为 true
  */
 async function assetAccessibleInside(root: string, storageKey: string): Promise<boolean> {
-    const target = resolve(root, storageKey)
-    if (!isPathInside(root, target)) {
+    const target = isAbsolute(storageKey) ? storageKey : resolve(root, storageKey)
+    if (!isAbsolute(storageKey) && !isPathInside(root, target)) {
         return false
     }
     try {
@@ -96,9 +159,9 @@ export function linkedMediaRoot(root: string): string {
 }
 
 /**
- * 把相对路径规范成存储键：统一用正斜杠，避免 Windows 反斜杠进库。
+ * 把相对路径规范成存储键：统一用正斜杠。
  *
- * @param relativePath 相对源目录的路径
+ * @param relativePath 相对路径
  * @returns 存储键
  */
 export function linkedStorageKey(relativePath: string): string {
@@ -106,10 +169,7 @@ export function linkedStorageKey(relativePath: string): string {
 }
 
 /**
- * 探测媒体宽高；视频优先用 ffprobe，失败时退回 1×1 占位。
- *
- * 宽高必须为正数（资产摘要契约要求），暂时探测不出时先用占位值，
- * 后续分析任务会把真实尺寸写回。
+ * 探测媒体宽高；失败时退回 1×1 占位。
  *
  * @param path 文件绝对路径
  * @param kind 媒体类型
@@ -124,87 +184,90 @@ async function probeSize(
         return size && size.width > 0 && size.height > 0 ? size : { width: 1, height: 1 }
     }
     try {
-        // 用默认 ffprobe 解析：此前误传 ffmpeg 可执行路径，视频尺寸恒落到 1×1 占位。
         const probe = await probeVideoFile(path)
-        return {
-            width: Math.max(1, probe.width),
-            height: Math.max(1, probe.height),
-        }
+        return { width: Math.max(1, probe.width), height: Math.max(1, probe.height) }
     } catch {
         return { width: 1, height: 1 }
     }
 }
 
 /**
+ * 探测待登记文件的拍摄时间与元数据。
+ *
+ * 图片读取 EXIF 头部；视频没有 EXIF，直接写入已探测标记，避免后台分析反复回填。
+ *
+ * @param path 文件绝对路径
+ * @param kind 媒体类型
+ * @returns Unix 秒拍摄时间与 `meta_json` 文本
+ */
+async function probeLinkedMetadata(
+    path: string,
+    kind: 'image' | 'video',
+): Promise<{ takenAt: number | null; metaJson: string }> {
+    if (kind !== 'image') {
+        return { takenAt: null, metaJson: JSON.stringify({ _probed: true }) }
+    }
+    try {
+        const probed = await probeFileMetadata(path)
+        return {
+            takenAt:
+                probed.takenAt === null || probed.takenAt <= 0
+                    ? null
+                    : Math.floor(probed.takenAt / 1000),
+            metaJson: JSON.stringify(probed.meta),
+        }
+    } catch {
+        return { takenAt: null, metaJson: '{}' }
+    }
+}
+
+/**
  * 扫描源目录并把尚未登记的媒体文件登记为资产（不复制、不改名）。
  *
- * @param options 数据库、相册、源目录与设备
+ * @param options 数据库、相册、源目录与时钟
  * @returns 新增与跳过数量
  */
 export async function linkFolder(options: {
     /** 应用数据库 */
     readonly database: AppDatabase
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 源目录 */
     readonly root: string
-    /** 当前设备 ID */
-    readonly deviceId: string
     /** 最多登记的文件数 */
     readonly maxFiles?: number
-    /** 可注入时钟 */
-    readonly now?: () => number
+    /** 是否为新登记或内容变化的文件计算 SHA-256（自有相册去重需要） */
+    readonly computeSha256?: boolean
+    /** 手动删除后不自动重新登记的存储键 */
+    readonly ignoredStorageKeys?: ReadonlySet<string>
 }): Promise<LinkedScanResult> {
-    const existingRows = options.database
-        .prepare('SELECT storage_key, seq, size FROM assets WHERE album_id = ?')
-        .all(options.albumId) as { storage_key: string; seq: number; size: number }[]
+    const store = openAlbumStore(options.database, options.albumId)
+    const existingRows = store.listFiles({ includeDeleted: false })
     const existing = new Map(existingRows.map((row) => [row.storage_key, row]))
-    const maxRow = options.database
-        .prepare('SELECT MAX(seq) AS max_seq FROM assets WHERE album_id = ?')
-        .get(options.albumId) as { max_seq: number | null } | undefined
-    let seq = Math.max(0, maxRow?.max_seq ?? 0)
-    const insert = options.database.prepare(
-        `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
-            filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-    )
-    // 文件被外部编辑后，旧缩略图失效，必须一并清掉重新生成。
-    const clearThumbs = thumbsPrepare(
-        options.database,
-        'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?',
-    )
-    const updateAsset = options.database.prepare(
-        `UPDATE assets SET size = ?, width = ?, height = ?, ext = ?, mime = ?, filename = ?,
-            phash = NULL
-         WHERE album_id = ? AND seq = ?`,
-    )
+    let nextId = store.nextFileId()
     let added = 0
     let skipped = 0
     let modified = 0
-    // 本轮改动的序号：新增或刷新后必须同步进相册 index.db，否则重建/换机后关联态丢失（ENG-03）。
-    const changedSeqs: number[] = []
-    const now = options.now ?? ((): number => Date.now())
-    // 按小批事务落库并让出事件循环：避免每文件自动提交造成大量 WAL 写与长时间阻塞其它 IPC。
-    const pendingOps: (() => void)[] = []
-    const flushOps = async (): Promise<void> => {
-        if (pendingOps.length === 0) {
+    const pending: (() => void)[] = []
+    const flush = async (): Promise<void> => {
+        if (pending.length === 0) {
             return
         }
-        const ops = pendingOps.splice(0)
-        options.database.transaction(() => {
+        const ops = pending.splice(0)
+        store.transaction(() => {
             for (const op of ops) {
                 op()
             }
         })
-        await new Promise<void>((resolve) => {
-            setImmediate(resolve)
+        await new Promise<void>((resolvePromise) => {
+            setImmediate(resolvePromise)
         })
     }
-    // 每批最多 32 个条目并行探测：首次关联含大量图片 EXIF/视频 ffprobe 时不再逐文件串行等待。
     const probeConcurrency = 32
-    const scanOptions: { maxFiles?: number } =
-        options.maxFiles === undefined ? {} : { maxFiles: options.maxFiles }
-    const iterator = scanMediaFiles(options.root, scanOptions)
+    const iterator = scanMediaFiles(
+        options.root,
+        options.maxFiles === undefined ? {} : { maxFiles: options.maxFiles },
+    )
     for (;;) {
         const entries: Awaited<ReturnType<typeof iterator.next>>['value'][] = []
         for (let index = 0; index < probeConcurrency; index += 1) {
@@ -217,165 +280,296 @@ export async function linkFolder(options: {
         if (entries.length === 0) {
             break
         }
-        const planned = entries.map((entry) => {
+        let planned = entries.map((entry) => {
             const storageKey = linkedStorageKey(entry.relativePath)
             const current = existing.get(storageKey)
-            const unchanged = current !== undefined && current.size === entry.size
-            return { entry, storageKey, current, unchanged }
+            return {
+                entry,
+                storageKey,
+                current,
+                unchanged: current !== undefined && current.size === entry.size,
+            }
         })
+        const ignored = options.ignoredStorageKeys ?? new Set<string>()
+        const beforeSkip = planned.length
+        planned = planned.filter(
+            (item) => !(item.current === undefined && ignored.has(item.storageKey)),
+        )
+        skipped += beforeSkip - planned.length
         const probes = await Promise.all(
-            planned.map((item) =>
-                item.unchanged
-                    ? Promise.resolve(null)
-                    : probeSize(item.entry.path, item.entry.kind),
-            ),
+            planned.map(async (item) => {
+                if (item.unchanged) {
+                    return null
+                }
+                if (item.entry.kind === 'video') {
+                    return {
+                        size: null,
+                        metadata: await probeLinkedMetadata(item.entry.path, 'video'),
+                    }
+                }
+                const [size, metadata] = await Promise.all([
+                    probeSize(item.entry.path, item.entry.kind),
+                    probeLinkedMetadata(item.entry.path, 'image'),
+                ])
+                return { size, metadata }
+            }),
+        )
+        const hashes = await Promise.all(
+            planned.map(async (item) => {
+                if (item.unchanged || options.computeSha256 !== true) {
+                    return null
+                }
+                try {
+                    return await hashFile(item.entry.path)
+                } catch {
+                    return null
+                }
+            }),
         )
         for (let index = 0; index < planned.length; index += 1) {
-            const { entry, storageKey, current, unchanged } = planned[index]!
+            const item = planned[index]!
+            const { entry, storageKey, current, unchanged } = item
             if (unchanged) {
                 skipped += 1
                 continue
             }
-            const size = probes[index]!
+            // 图片在入库前探测真实宽高；视频仍交给后台分析，探测失败或文件不可读时
+            // 退回 1×1 占位，避免瀑布流把整页占位排成等宽方块。
+            const probe = probes[index]
+            const size = probe?.size ?? { width: 1, height: 1 }
+            const metadata = probe?.metadata ?? { takenAt: null, metaJson: '{}' }
             if (current) {
-                const targetSeq = current.seq
-                pendingOps.push(() => {
-                    updateAsset.run(
-                        entry.size,
-                        size.width,
-                        size.height,
-                        entry.ext,
-                        entry.mime,
-                        basename(entry.path),
+                pending.push(() => {
+                    store.updateFile(current.file_id, {
+                        size: entry.size,
+                        mime: entry.mime,
+                        kind: entry.kind,
+                    })
+                    store.updateFileExt(current.file_id, {
+                        width: size.width,
+                        height: size.height,
+                        phash: null,
+                        duration_ms: null,
+                        sha256: hashes[index] ?? null,
+                        taken_at: metadata.takenAt,
+                        meta_json: metadata.metaJson,
+                    })
+                    clearThumbsForAsset(
+                        join(dirname(options.database.path), 'cache'),
                         options.albumId,
-                        targetSeq,
+                        current.file_id,
                     )
-                    clearThumbs.run(options.albumId, targetSeq)
                 })
                 current.size = entry.size
-                changedSeqs.push(targetSeq)
                 modified += 1
             } else {
-                seq += 1
-                const nextSeq = seq
-                const seqHex = formatSeq(nextSeq)
-                const baseline = toUnixSeconds(now())
-                pendingOps.push(() => {
-                    insert.run(
-                        options.albumId,
-                        nextSeq,
-                        seqHex,
-                        options.deviceId,
-                        createAssetId(options.deviceId, options.albumId, nextSeq),
-                        storageKey,
-                        basename(entry.path),
-                        entry.ext,
-                        entry.mime,
-                        entry.kind,
-                        entry.size,
-                        size.width,
-                        size.height,
-                        baseline,
-                    )
+                const fileId = nextId
+                nextId += 1
+                const baseline = nowSeconds()
+                pending.push(() => {
+                    store.insertFile({
+                        file_id: fileId,
+                        storage_key: storageKey,
+                        mime: entry.mime,
+                        kind: entry.kind,
+                        size: entry.size,
+                        added_at: baseline,
+                        width: size.width,
+                        height: size.height,
+                        taken_at: metadata.takenAt,
+                        meta_json: metadata.metaJson,
+                        ...(hashes[index] === null ? {} : { sha256: hashes[index] }),
+                    })
                 })
-                existing.set(storageKey, {
-                    storage_key: storageKey,
-                    seq: nextSeq,
-                    size: entry.size,
-                })
-                changedSeqs.push(nextSeq)
                 added += 1
             }
-            if (pendingOps.length >= 200) {
-                await flushOps()
+            if (pending.length >= 200) {
+                await flush()
             }
         }
     }
-    await flushOps()
-    // 整批同步一次：把新增/刷新的关联资产写进相册 index.db。
-    syncAlbumAssets(options.database, options.albumId, changedSeqs)
+    await flush()
     return { added, skipped, modified }
 }
 
 /**
- * 登记单个外部文件。
+ * 增量同步监听事件中的少量相对路径。
  *
- * @param options 数据库、相册、源目录与文件绝对路径
- * @returns 序号与是否新建
+ * 自动监听不再因为一个文件变动就重扫整册；每个路径只做一次 stat，
+ * 变更计划先在内存中收集，随后放入单个事务所写，文件/哈希探测均在事务外。
+ *
+ * @param options 数据库、相册、源根目录、相对路径集合与去重/忽略选项
+ * @returns 增量新增、修改、移除、跳过数量及变更键
  */
-export async function linkSingleFile(options: {
+export async function syncAlbumPaths(options: {
     /** 应用数据库 */
     readonly database: AppDatabase
     /** 相册 ID */
-    readonly albumId: string
+    readonly albumId: number
     /** 源目录 */
     readonly root: string
-    /** 当前设备 ID */
-    readonly deviceId: string
-    /** 文件绝对路径 */
-    readonly filePath: string
-    /** 可注入时钟 */
-    readonly now?: () => number
-}): Promise<{ seq: number; created: boolean }> {
-    const absolute = resolve(options.filePath)
-    const rootPath = options.root.trim()
-    // 根目录为空表示散装媒体：存储键直接是绝对路径，记录可以来自任意目录。
-    let storageKey: string
-    if (rootPath === '') {
-        storageKey = linkedStorageKey(absolute)
-    } else {
-        const base = resolve(rootPath)
-        // 有根目录时文件必须位于根内：否则切片会生成以 .. 开头的越界存储键。
-        if (absolute !== base && !absolute.startsWith(`${base}${sep}`)) {
-            throw new Error('文件不在相册目录内')
+    /** 监听到的相对路径（也兼容绝对路径） */
+    readonly relativePaths: Iterable<string>
+    /** 是否计算 SHA-256 */
+    readonly computeSha256?: boolean
+    /** 手动删除后不再自动登记的存储键 */
+    readonly ignoredStorageKeys?: ReadonlySet<string>
+}): Promise<LinkedPathSyncResult> {
+    const store = openAlbumStore(options.database, options.albumId)
+    const root = resolve(options.root)
+    const ignored = options.ignoredStorageKeys ?? new Set<string>()
+    type Planned =
+        | {
+              readonly kind: 'insert'
+              readonly fileId: number
+              readonly storageKey: string
+              readonly mime: string
+              readonly mediaKind: 'image' | 'video'
+              readonly size: number
+              readonly width: number
+              readonly height: number
+              readonly sha256: string | null
+              readonly takenAt: number | null
+              readonly metaJson: string
+          }
+        | {
+              readonly kind: 'update'
+              readonly fileId: number
+              readonly storageKey: string
+              readonly mime: string
+              readonly mediaKind: 'image' | 'video'
+              readonly size: number
+              readonly width: number
+              readonly height: number
+              readonly sha256: string | null
+              readonly takenAt: number | null
+              readonly metaJson: string
+          }
+        | { readonly kind: 'remove'; readonly fileId: number }
+    const plans: Planned[] = []
+    const changedStorageKeys: string[] = []
+    let added = 0
+    let modified = 0
+    let removed = 0
+    let skipped = 0
+    let nextId = store.nextFileId()
+    const seen = new Set<string>()
+    for (const rawPath of options.relativePaths) {
+        const cleaned = rawPath.replaceAll('\\', '/')
+        if (cleaned === '' || seen.has(cleaned)) {
+            continue
         }
-        storageKey = linkedStorageKey(absolute.slice(base.length).replace(/^[\\/]+/, ''))
-    }
-    const row = options.database
-        .prepare('SELECT seq FROM assets WHERE album_id = ? AND storage_key = ?')
-        .get(options.albumId, storageKey) as { seq: number } | undefined
-    if (row) {
-        // 之前被移入回收站的记录重新关联回来，避免重复登记同一路径。
-        options.database
-            .prepare('UPDATE assets SET deleted_at = NULL WHERE album_id = ? AND seq = ?')
-            .run(options.albumId, row.seq)
-        syncAlbumAssets(options.database, options.albumId, [row.seq])
-        return { seq: row.seq, created: false }
-    }
-    const media = await probeLinkedFile(absolute)
-    if (!media) {
-        throw new Error('不是受支持的媒体文件')
-    }
-    const maxRow = options.database
-        .prepare('SELECT MAX(seq) AS max_seq FROM assets WHERE album_id = ?')
-        .get(options.albumId) as { max_seq: number | null } | undefined
-    const seq = Math.max(0, maxRow?.max_seq ?? 0) + 1
-    const seqHex = formatSeq(seq)
-    const now = options.now ?? ((): number => Date.now())
-    options.database
-        .prepare(
-            `INSERT INTO assets (album_id, seq, seq_hex, origin_device, global_id, storage_key,
-                filename, ext, mime, kind, size, width, height, sha256, taken_at, added_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-        )
-        .run(
-            options.albumId,
-            seq,
-            seqHex,
-            options.deviceId,
-            createAssetId(options.deviceId, options.albumId, seq),
+        seen.add(cleaned)
+        const absolute = isAbsolute(rawPath) ? resolve(rawPath) : resolve(root, rawPath)
+        if (absolute !== root && !absolute.startsWith(`${root}${sep}`)) {
+            continue
+        }
+        const storageKey = linkedStorageKey(absolute.slice(root.length).replace(/^[\\/]+/, ''))
+        const current = store.findFileByStorageKey(storageKey)
+        let info: Awaited<ReturnType<typeof statAsync>>
+        try {
+            info = await statAsync(absolute)
+        } catch {
+            if (current && current.deleted_at === null) {
+                plans.push({ kind: 'remove', fileId: current.file_id })
+                removed += 1
+            }
+            continue
+        }
+        if (!info.isFile()) {
+            continue
+        }
+        const media = detectMedia(extname(absolute).slice(1).toLowerCase())
+        if (!media) {
+            continue
+        }
+        const active = current?.deleted_at === null ? current : undefined
+        if (active && active.size === info.size) {
+            skipped += 1
+            continue
+        }
+        if (!active && ignored.has(storageKey)) {
+            skipped += 1
+            continue
+        }
+        let sha256: string | null = null
+        if (options.computeSha256 === true) {
+            try {
+                sha256 = await hashFile(absolute)
+            } catch {
+                sha256 = null
+            }
+        }
+        const size = await probeSize(absolute, media.kind)
+        const metadata = await probeLinkedMetadata(absolute, media.kind)
+        const base = {
             storageKey,
-            basename(absolute),
-            media.ext,
-            media.mime,
-            media.kind,
-            media.size,
-            media.width,
-            media.height,
-            toUnixSeconds(now()),
-        )
-    syncAlbumAssets(options.database, options.albumId, [seq])
-    return { seq, created: true }
+            mime: media.mime,
+            mediaKind: media.kind,
+            size: info.size,
+            width: size.width,
+            height: size.height,
+            sha256,
+            takenAt: metadata.takenAt,
+            metaJson: metadata.metaJson,
+        }
+        if (current) {
+            plans.push({ kind: 'update', fileId: current.file_id, ...base })
+            modified += 1
+        } else {
+            const fileId = nextId
+            nextId += 1
+            plans.push({ kind: 'insert', fileId, ...base })
+            added += 1
+        }
+        changedStorageKeys.push(storageKey)
+    }
+    if (plans.length > 0) {
+        store.transaction(() => {
+            for (const plan of plans) {
+                if (plan.kind === 'remove') {
+                    store.deleteFile(plan.fileId)
+                } else if (plan.kind === 'update') {
+                    store.updateFile(plan.fileId, {
+                        size: plan.size,
+                        mime: plan.mime,
+                        kind: plan.mediaKind,
+                        deleted_at: null,
+                    })
+                    store.updateFileExt(plan.fileId, {
+                        width: plan.width,
+                        height: plan.height,
+                        phash: null,
+                        duration_ms: null,
+                        sha256: plan.sha256,
+                        taken_at: plan.takenAt,
+                        meta_json: plan.metaJson,
+                    })
+                } else {
+                    store.insertFile({
+                        file_id: plan.fileId,
+                        storage_key: plan.storageKey,
+                        mime: plan.mime,
+                        kind: plan.mediaKind,
+                        size: plan.size,
+                        added_at: nowSeconds(),
+                        width: plan.width,
+                        height: plan.height,
+                        taken_at: plan.takenAt,
+                        meta_json: plan.metaJson,
+                        ...(plan.sha256 === null ? {} : { sha256: plan.sha256 }),
+                    })
+                }
+            }
+        })
+    }
+    const cacheRoot = join(dirname(options.database.path), 'cache')
+    for (const plan of plans) {
+        if (plan.kind === 'update') {
+            clearThumbsForAsset(cacheRoot, options.albumId, plan.fileId)
+        }
+    }
+    return { added, skipped, modified, removed, changedStorageKeys }
 }
 
 /**
@@ -419,6 +613,63 @@ async function probeLinkedFile(path: string): Promise<{
 }
 
 /**
+ * 登记单个外部文件。
+ *
+ * @param options 数据库、相册、源目录与文件绝对路径
+ * @returns 序号与是否新建
+ */
+export async function linkSingleFile(options: {
+    /** 应用数据库 */
+    readonly database: AppDatabase
+    /** 相册 ID */
+    readonly albumId: number
+    /** 源目录；空串表示散装媒体 */
+    readonly root: string
+    /** 文件绝对路径 */
+    readonly filePath: string
+}): Promise<{ seq: number; created: boolean }> {
+    const store = openAlbumStore(options.database, options.albumId)
+    const absolute = resolve(options.filePath)
+    const rootPath = options.root.trim()
+    let storageKey: string
+    if (rootPath === '') {
+        storageKey = linkedStorageKey(absolute)
+    } else {
+        const base = resolve(rootPath)
+        if (absolute !== base && !absolute.startsWith(`${base}${sep}`)) {
+            throw new Error('文件不在相册目录内')
+        }
+        storageKey = linkedStorageKey(absolute.slice(base.length).replace(/^[\\/]+/, ''))
+    }
+    const row = store.findFileByStorageKey(storageKey)
+    if (row) {
+        if (row.deleted_at !== null) {
+            store.updateFile(row.file_id, { deleted_at: null })
+        }
+        return { seq: row.file_id, created: false }
+    }
+    const media = await probeLinkedFile(absolute)
+    if (!media) {
+        throw new Error('不是受支持的媒体文件')
+    }
+    const fileId = store.nextFileId()
+    const metadata = await probeLinkedMetadata(absolute, media.kind)
+    store.insertFile({
+        file_id: fileId,
+        storage_key: storageKey,
+        mime: media.mime,
+        kind: media.kind,
+        size: media.size,
+        added_at: nowSeconds(),
+        width: media.width,
+        height: media.height,
+        taken_at: metadata.takenAt,
+        meta_json: metadata.metaJson,
+    })
+    return { seq: fileId, created: true }
+}
+
+/**
  * 判断本轮是否因删除比例过大而熔断。
  *
  * @param total 当前有效资产数
@@ -431,73 +682,58 @@ function shouldSkipRemoval(total: number, missing: number, force: boolean | unde
 }
 
 /**
- * 批量硬删除失效关联并广播事件。
+ * 批量硬删除失效关联。
  *
- * @param database 应用数据库
- * @param albumId 相册 ID
- * @param seqs 待删资产序号
+ * @param store 相册库
+ * @param fileIds 待删资产序号
  * @returns 删除数量
  */
-function applyMissingRemoval(
-    database: AppDatabase,
-    albumId: string,
-    seqs: readonly number[],
-): number {
-    if (seqs.length === 0) {
+function applyMissingRemoval(store: AlbumStore, fileIds: readonly number[]): number {
+    if (fileIds.length === 0) {
         return 0
     }
-    // transaction 回调是同步立即执行的，返回值就是回调结果，不需要再调用一次。
-    // 注意：解绑同时会清理 ATTACH 的 thumbs 索引，WAL 主库下跨库提交无原子性保证；
-    // 崩溃残留的索引死条目由缩略图完整性扫描（ensureThumbPackIndex）自愈（ENG-23）。
-    database.transaction((): void => {
-        for (const seq of seqs) {
-            unbindAsset(database, albumId, seq)
+    store.transaction(() => {
+        for (const fileId of fileIds) {
+            store.deleteFile(fileId)
         }
     })
-    // 硬删除只在 app.db 移除行后，index.db 仍留有旧行；这里统一同步，写库侧会删除对应行（ENG-03）。
-    syncAlbumAssets(database, albumId, [...seqs])
-    return seqs.length
+    return fileIds.length
 }
 
 /**
- * 解除所有已消失文件的关联（硬删除记录，不碰用户目录）。
- *
- * 源目录不可读、为空，或单轮待删条数超过阈值时整体跳过：这些情况多半是网络盘、
- * 移动硬盘或加密盘暂时失效，而不是用户真的删了文件。
- *
- * 仅供测试与纯同步场景使用；路由与后台扫描统一走 {@link unlinkMissingAssetsAsync}，
- * 避免逐行同步文件探测阻塞引擎事件循环。
+ * 解除所有已消失文件的关联（同步版本，供测试使用）。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @param root 源目录
- * @param options force 为真时跳过比例熔断，仅用于用户显式确认的操作
+ * @param options force 为真时跳过比例熔断
  * @returns 解除关联的资产数与是否跳过本轮
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function unlinkMissingAssets(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     root: string,
     options: { readonly force?: boolean } = {},
 ): LinkedUnlinkResult {
-    const rows = database
-        .prepare(
-            `SELECT seq, storage_key FROM assets
-             WHERE album_id = ? AND deleted_at IS NULL`,
-        )
-        .all(albumId) as { seq: number; storage_key: string }[]
+    const store = openAlbumStore(database, albumId)
+    const rows = store.listFiles({ includeDeleted: false })
     if (rows.length === 0) {
         return { removed: 0, skipped: false }
     }
-    let entries: string[]
-    try {
-        entries = readdirSync(root)
-    } catch {
-        return { removed: 0, skipped: true, reason: 'unreadable' }
-    }
-    if (entries.length === 0) {
-        // 空目录与挂载点失效无法区分：按跳过处理，等用户显式确认或文件恢复。
-        return { removed: 0, skipped: true, reason: 'empty' }
+    if (!root.startsWith('px-loose://')) {
+        let entries: string[]
+        try {
+            entries = readdirSync(root)
+        } catch {
+            return { removed: 0, skipped: true, reason: 'unreadable' }
+        }
+        if (entries.length === 0) {
+            return { removed: 0, skipped: true, reason: 'empty' }
+        }
     }
     const missing = rows.filter((row) => !assetExistsInside(root, row.storage_key))
     if (shouldSkipRemoval(rows.length, missing.length, options.force)) {
@@ -505,30 +741,15 @@ export function unlinkMissingAssets(
     }
     return {
         removed: applyMissingRemoval(
-            database,
-            albumId,
-            missing.map((row) => row.seq),
+            store,
+            missing.map((row) => row.file_id),
         ),
         skipped: false,
     }
 }
 
 /**
- * 让出一次事件循环。
- *
- * @returns 让出完成后兑现
- */
-function yieldToEventLoop(): Promise<void> {
-    return new Promise((resolve) => {
-        setTimeout(resolve, 0)
-    })
-}
-
-/**
  * 分块解除已消失文件的关联，适合启动/后台扫描。
- *
- * 与同步版本的判定完全一致，只是探测以固定并发批次（`access` 并行）执行并让出事件循环：
- * 几万张图的关联相册不会在扫描期间把引擎的其它请求全部堵住。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
@@ -538,81 +759,57 @@ function yieldToEventLoop(): Promise<void> {
  */
 export async function unlinkMissingAssetsAsync(
     database: AppDatabase,
-    albumId: string,
+    albumId: number,
     root: string,
     options: { readonly force?: boolean } = {},
 ): Promise<LinkedUnlinkResult> {
-    // 先把整个扫描推到下一帧：调用方（图库首屏）拿回响应之前一行都不查。
     await yieldToEventLoop()
-    const rows = database
-        .prepare(
-            `SELECT seq, storage_key FROM assets
-             WHERE album_id = ? AND deleted_at IS NULL`,
-        )
-        .all(albumId) as { seq: number; storage_key: string }[]
+    const store = openAlbumStore(database, albumId)
+    const rows = store.listFiles({ includeDeleted: false })
     if (rows.length === 0) {
         return { removed: 0, skipped: false }
     }
-    let entries: string[]
-    try {
-        entries = await readdirAsync(root)
-    } catch {
-        return { removed: 0, skipped: true, reason: 'unreadable' }
-    }
-    if (entries.length === 0) {
-        // 空目录与挂载点失效无法区分：按跳过处理，等用户显式确认或文件恢复。
-        return { removed: 0, skipped: true, reason: 'empty' }
+    if (!root.startsWith('px-loose://')) {
+        let entries: string[]
+        try {
+            entries = await readdirAsync(root)
+        } catch {
+            return { removed: 0, skipped: true, reason: 'unreadable' }
+        }
+        if (entries.length === 0) {
+            return { removed: 0, skipped: true, reason: 'empty' }
+        }
     }
     const missing: number[] = []
-    // 每批并行探测 64 个路径：比逐行串行快一个数量级，又不会瞬间发起上万次系统调用。
     const probeBatch = 64
     for (let start = 0; start < rows.length; start += probeBatch) {
         const batch = rows.slice(start, start + probeBatch)
         const results = await Promise.all(
             batch.map(async (row) =>
-                (await assetAccessibleInside(root, row.storage_key)) ? null : row.seq,
+                (await assetAccessibleInside(root, row.storage_key)) ? null : row.file_id,
             ),
         )
-        for (const seq of results) {
-            if (seq !== null) {
-                missing.push(seq)
+        for (const fileId of results) {
+            if (fileId !== null) {
+                missing.push(fileId)
             }
         }
-        // 批间让出：后台扫描不应长时间独占事件循环。
         await yieldToEventLoop()
     }
     if (shouldSkipRemoval(rows.length, missing.length, options.force)) {
         return { removed: 0, skipped: true, reason: 'ratio' }
     }
-    return { removed: applyMissingRemoval(database, albumId, missing), skipped: false }
+    return { removed: applyMissingRemoval(store, missing), skipped: false }
 }
 
 /**
- * 资产硬删除需要一并清空的关联表；全库没有外键，漏表就会留下永久孤儿行。
- *
- * 模块自有表（如 Pixiv 关联）由模块订阅 `album.unlinked` / `album.deleted` 自行清理。
- */
-const assetLinkTables = ['asset_tags'] as const
-
-/**
- * 硬删除一条资产记录并清空它的全部关联行。
- *
- * 计数表由 `asset_tags` 的删除触发器维护：被删资产仍是活动状态，所以这次删除要正常扣减。
+ * 硬删除一条资产记录及其全部关联行。
  *
  * @param database 应用数据库
  * @param albumId 相册 ID
  * @param seq 资产序号
  * @returns 无
  */
-export function unbindAsset(database: AppDatabase, albumId: string, seq: number): void {
-    thumbsPrepare(database, 'DELETE FROM thumb_index WHERE album_id = ? AND asset_seq = ?').run(
-        albumId,
-        seq,
-    )
-    for (const table of assetLinkTables) {
-        database
-            .prepare(`DELETE FROM ${table} WHERE album_id = ? AND asset_seq = ?`)
-            .run(albumId, seq)
-    }
-    database.prepare('DELETE FROM assets WHERE album_id = ? AND seq = ?').run(albumId, seq)
+export function unbindAsset(database: AppDatabase, albumId: number, seq: number): void {
+    openAlbumStore(database, albumId).deleteFile(seq)
 }

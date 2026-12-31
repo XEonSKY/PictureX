@@ -28,7 +28,7 @@ export interface PixivCardItem {
     /** 本地封面（pxasset 签名地址），本机有资产时优先使用 */
     coverUrl: string | null
     /** 本地封面所在的相册；没有本地资产时为 null */
-    localAlbumId: string | null
+    localAlbumId: number | null
     /** 本地封面对应的资产序号；没有本地资产时为 null */
     localSeq: number | null
     /** 上游缩略图原始地址，必须经代理后展示 */
@@ -65,22 +65,48 @@ function toAspect(
 }
 
 /**
- * 把旧的方形缩略图地址升级为同源的 540 档地址。
+ * 把列表缩略图地址升级为同源的 1200 档地址。
  *
- * 早期同步把 `square_medium`（360px 方形裁切）写进本地缓存；新版改用 `medium`
- * 保留原始比例，但旧记录不会被默认同步刷新。这里按 Pixiv CDN 的固定路径规则
- * 就地改写，避免旧库一直显示糊图；不是方形地址时原样返回。
+ * 高分屏下 540px 的 `medium` 与 360px 的方形缩略图放大到卡片尺寸都会发糊。
+ * 这里按 Pixiv CDN 的固定路径规则就地升级到 `/c/1200x1200/`（方形裁切同时
+ * 换回 `_master1200` 保留原始比例），旧缓存无需重新同步即可变清晰；
+ * 不匹配的地址原样返回。
  *
  * @param url 上游缩略图地址
  * @returns 升级后的地址；不需要升级或输入为空时原样返回
  */
 export function upgradePixivThumbUrl(url: string | null): string | null {
-    if (!url || !url.includes('_square1200')) {
+    if (!url) {
+        return null
+    }
+    if (!url.includes('_square1200') && !url.includes('_master1200')) {
         return url
     }
-    return url
-        .replace(/\/c\/\d+x\d+(?:_\d+)?\//, '/c/540x540_70/')
-        .replace('_square1200.', '_master1200.')
+    const upgraded = url.replace(/\/c\/\d+x\d+(?:_\d+)?\//, '/c/1200x1200/')
+    return upgraded.includes('_square1200')
+        ? upgraded.replace('_square1200.', '_master1200.')
+        : upgraded
+}
+
+/**
+ * 把小尺寸卡片用的缩略图地址改到指定档位。
+ *
+ * 相关作品每格仅约 110px 宽，1200 档会拖慢代理下载并长时间停在骨架；
+ * 这里提供显式降到 540 档的能力，主列表仍走 `upgradePixivThumbUrl` 保留清晰度。
+ *
+ * @param url 上游缩略图地址
+ * @param size 目标档位：medium（540）或 large（1200）
+ * @returns 调整后的地址；输入为空时返回 null
+ */
+export function resizePixivThumbUrl(url: string | null, size: 'medium' | 'large'): string | null {
+    if (!url) {
+        return null
+    }
+    const target = size === 'large' ? '/c/1200x1200/' : '/c/540x540_70/'
+    const resized = url.replace(/\/c\/\d+x\d+(?:_\d+)?\//, target)
+    return resized.includes('_square1200')
+        ? resized.replace(/_square1200\./, '_master1200.')
+        : resized
 }
 
 /**
@@ -162,7 +188,7 @@ export function cardAsAsset(card: PixivCardItem, index: number): AssetSummary {
     const width = Math.max(1, Math.round(1000 * aspect))
     return {
         id: card.illustId,
-        albumId: card.localAlbumId ?? '',
+        albumId: card.localAlbumId ?? 0,
         seq: card.localSeq ?? index,
         filename: card.title,
         kind: 'image',

@@ -134,7 +134,7 @@ export interface ViewerEditState {
     /** 另存到用户选择的位置 */
     readonly saveToPath: () => Promise<void>
     /** 存入另一个相册 */
-    readonly saveToAlbum: (targetAlbumId: string, targetName: string) => Promise<void>
+    readonly saveToAlbum: (targetAlbumId: number, targetName: string) => Promise<void>
     /** 确认弹窗：返回继续编辑 */
     readonly promptBack: () => void
     /** 确认弹窗：放弃并继续原导航 */
@@ -589,7 +589,7 @@ export function useViewerEdit(options: ViewerEditOptions): ViewerEditState {
      * @param targetName 目标相册名称
      * @returns 无
      */
-    async function saveToAlbum(targetAlbumId: string, targetName: string): Promise<void> {
+    async function saveToAlbum(targetAlbumId: number, targetName: string): Promise<void> {
         const asset = options.current.value
         if (!asset || savingEdit.value) {
             return

@@ -83,6 +83,7 @@ const emit = defineEmits<{
     gap: var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .state-panel__loading-text {

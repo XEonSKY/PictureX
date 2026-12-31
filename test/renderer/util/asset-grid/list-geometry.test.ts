@@ -9,13 +9,13 @@ import {
 describe('list geometry', () => {
     it('行高固定 48，画布高度按总数计算', () => {
         expect(listRowHeight).toBe(48)
-        expect(listContentHeight(100, 16)).toBe(100 * 48 + 8 + 16)
-        expect(listContentHeight(0, 16)).toBe(8 + 16)
+        expect(listContentHeight(100, 16)).toBe(100 * 48 + 16)
+        expect(listContentHeight(0, 16)).toBe(16)
     })
 
-    it('行偏移包含顶部留白', () => {
-        expect(listRowY(0)).toBe(8)
-        expect(listRowY(2)).toBe(8 + 96)
+    it('首行从画布顶部开始，顶部间距由滚动容器留出', () => {
+        expect(listRowY(0)).toBe(0)
+        expect(listRowY(2)).toBe(96)
     })
 
     it('可见区间覆盖视口与缓冲', () => {

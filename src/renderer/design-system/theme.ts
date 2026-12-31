@@ -1,4 +1,4 @@
-import { theme } from 'antdv-next'
+import theme from 'antdv-next/dist/theme/index'
 import type { ThemeConfig } from 'antdv-next'
 import {
     pxAccentPresets as accentPresets,

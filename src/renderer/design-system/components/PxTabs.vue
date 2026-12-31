@@ -256,6 +256,7 @@ function onKeydown(event: KeyboardEvent): void {
     cursor: pointer;
     font: inherit;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     transition: color var(--px-motion-fast) var(--px-ease-standard);
 }
 
@@ -281,6 +282,7 @@ function onKeydown(event: KeyboardEvent): void {
 .px-tabs__badge {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     font-weight: var(--px-font-weight-regular);
 }

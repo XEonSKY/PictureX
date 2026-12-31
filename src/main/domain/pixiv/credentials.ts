@@ -63,7 +63,7 @@ interface SealedCredentials {
 /**
  * 读取主进程注入的凭据加密密钥。
  *
- * 密钥由 Electron `safeStorage` 保护后落盘，引擎进程只拿到解密后的 32 字节，
+ * 密钥由 Electron `safeStorage` 保护后落盘，主进程内核只拿到解密后的 32 字节，
  * 因此即使数据目录被拷贝，没有当前系统账户也无法还原 refresh token。
  *
  * @returns 32 字节密钥；未注入或长度非法时返回 null
@@ -343,26 +343,6 @@ export function savePixivCredentials(dataDir: string, credentials: PixivCredenti
     }
     const payload = key ? sealCredentials(stored, key) : stored
     writeCredentialFile(path, payload)
-}
-
-/**
- * 仅更新凭据的最近同步时间戳。
- *
- * 长同步/刷新任务结束时不能整份回写任务开始时读取的旧凭据对象：若期间共享客户端因 401
- * 触发刷新并落盘了新令牌（Pixiv 会作废旧 refresh token），整份回写会用旧 refresh token
- * 覆盖掉新值，导致下次刷新必失败、用户被迫重新登录。这里改为重新读取磁盘上的最新凭据，
- * 只改写 `lastSyncAt` 字段，其余令牌原样保留。
- *
- * @param dataDir 数据目录
- * @param lastSyncAt 最近同步时间戳
- * @returns 无
- */
-export function touchPixivLastSync(dataDir: string, lastSyncAt: number): void {
-    const latest = readPixivCredentials(dataDir)
-    if (!latest) {
-        return
-    }
-    savePixivCredentials(dataDir, { ...latest, lastSyncAt })
 }
 
 /**

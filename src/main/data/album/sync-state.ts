@@ -1,10 +1,10 @@
 import { mkdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
 import {
     albumIndexJsonPath,
     createAlbumIndexJson,
     readAlbumIndexJson,
     updateAlbumIndexJson,
+    updateAlbumIndexJsonCoalesced,
     writeAlbumIndexJson,
 } from './index-json'
 import { nowSeconds, toUnixSeconds } from '../util/time'
@@ -26,20 +26,18 @@ export interface SequenceState {
  * 不能把读盘故障当成「没有清单」而重置序号。
  *
  * @param dataDir 相册数据目录
- * @returns 存在 index.json 或旧版 album.json 时为 true
+ * @returns 存在 index.json 时为 true
  */
 function hasAlbumManifest(dataDir: string): boolean {
-    for (const path of [albumIndexJsonPath(dataDir), join(dataDir, 'album.json')]) {
-        try {
-            statSync(path)
-            return true
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                throw error
-            }
+    try {
+        statSync(albumIndexJsonPath(dataDir))
+        return true
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw error
         }
+        return false
     }
-    return false
 }
 
 /**
@@ -83,11 +81,11 @@ export function writeSequenceState(dataDir: string, state: SequenceState): void 
     }
     // 仅在无清单的测试/临时目录中落一份最小 index.json；已有清单的读写失败必须抛出。
     mkdirSync(dataDir, { recursive: true })
-    const base = createAlbumIndexJson({ id: '000000000000', name: 'Album' })
+    const base = createAlbumIndexJson({ albumId: 1, name: 'Album' })
     writeAlbumIndexJson(dataDir, apply(base))
 }
 
-/** 已合并日志段（历史字段，仅迁移时保留兼容）。 */
+/** 已合并日志段。 */
 export interface SyncIncludedSegment {
     readonly device: string
     readonly file: string
@@ -143,7 +141,8 @@ export function writeAlbumSyncMeta(
         readonly maxAssetSeq: number
     },
 ): void {
-    updateAlbumIndexJson(dataDir, (current) => ({
+    // 计数/最大序号是高频派生同步状态：合并去抖写，读取仍立即看到内存新值。
+    updateAlbumIndexJsonCoalesced(dataDir, (current) => ({
         ...current,
         includedSegments: state.includedSegments.map((item) => ({ ...item })),
         counts: { files: state.counts.assets, tags: state.counts.tags },

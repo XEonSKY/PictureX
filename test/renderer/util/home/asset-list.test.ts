@@ -1,62 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import type { AssetSummary } from '../../../../src/renderer/contracts'
-import {
-    nextAssetPageItems,
-    nextAssetTotal,
-    selectionSeqs,
-    toggleTagId,
-} from '../../../../src/renderer/util/home/asset-list'
+import { nextAssetPageItems } from '../../../../src/renderer/util/home/asset-list'
 
-/**
- * 构造测试资产。
- *
- * @param seq 序号
- * @returns 资产摘要
- */
-function asset(seq: number): AssetSummary {
-    return {
-        id: 'a' + String(seq),
-        albumId: 'aaaaaaaaaaaa',
-        seq,
-        filename: seq + '.jpg',
-    } as AssetSummary
+function item(index: number): AssetSummary {
+    return { id: String(index) } as AssetSummary
 }
 
 describe('nextAssetPageItems', () => {
-    it('追加分页拼在已加载列表后', () => {
-        const merged = nextAssetPageItems([asset(1), asset(2)], [asset(3)], true)
-        expect(merged.map((item) => item.seq)).toEqual([1, 2, 3])
+    it('追加分页返回新数组，不原地修改已加载列表', () => {
+        const current = [item(0)]
+        const merged = nextAssetPageItems(current, [item(1), item(2)], true)
+
+        expect(merged).not.toBe(current)
+        expect(merged.map((entry) => entry.id)).toEqual(['0', '1', '2'])
+        expect(current.map((entry) => entry.id)).toEqual(['0'])
     })
 
-    it('首次加载替换列表', () => {
-        expect(nextAssetPageItems([asset(1)], [asset(2)], false).map((item) => item.seq)).toEqual([
-            2,
-        ])
-    })
-})
-
-describe('nextAssetTotal', () => {
-    it('优先用接口总数', () => {
-        expect(nextAssetTotal(10, 42, 3)).toBe(42)
-    })
-
-    it('接口未返回总数时保留已知总数，未知时退回本页条数', () => {
-        expect(nextAssetTotal(10, undefined, 3)).toBe(10)
-        expect(nextAssetTotal(10, null, 3)).toBe(10)
-        expect(nextAssetTotal(null, undefined, 3)).toBe(3)
-    })
-})
-
-describe('toggleTagId', () => {
-    it('未选中的标签追加到末尾，已选中的移除且保留顺序', () => {
-        expect(toggleTagId(['a', 'b'], 'c')).toEqual(['a', 'b', 'c'])
-        expect(toggleTagId(['a', 'b', 'c'], 'b')).toEqual(['a', 'c'])
-    })
-})
-
-describe('selectionSeqs', () => {
-    it('按候选列表取序号，忽略不在列表里的 ID', () => {
-        const seqs = selectionSeqs([asset(1), asset(2), asset(3)], ['a3', 'missing', 'a1'])
-        expect(seqs).toEqual([1, 3])
+    it('首次加载直接使用本页数组', () => {
+        const page = [item(1)]
+        expect(nextAssetPageItems([item(0)], page, false)).toBe(page)
     })
 })

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Settings, SystemDiagnostics, TaskStatus } from '../../contracts'
-import { PxButton, PxIcon, PxIconButton } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
 import LogViewerDialog from '../LogViewerDialog.vue'
 import { getDiagnostics } from '../../util/engine'
 import { formatBytes } from '../../util/format'
@@ -250,6 +252,7 @@ onMounted(() => {
     margin: 0;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -283,6 +286,7 @@ onMounted(() => {
     margin: 0;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 }
@@ -302,6 +306,7 @@ onMounted(() => {
     background: var(--px-color-bg-2);
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     overflow-wrap: anywhere;
     word-break: break-word;
 }
@@ -331,6 +336,7 @@ onMounted(() => {
 .diag__task-label {
     color: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .diag__task-count {
@@ -346,6 +352,7 @@ onMounted(() => {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 @media (max-width: 599px) {

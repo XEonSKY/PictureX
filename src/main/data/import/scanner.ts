@@ -28,6 +28,8 @@ export interface MediaFile {
     readonly relativePath: string
     /** 字节大小 */
     readonly size: number
+    /** 最后修改时间（毫秒），与路径和大小一起作为内容哈希缓存的失效键 */
+    readonly mtimeMs: number
     /** 小写扩展名，不含点 */
     readonly ext: string
     /** MIME 类型 */
@@ -57,6 +59,9 @@ const temporarySuffixes = ['.tmp', '.part', '.crdownload', '.download', '~']
  * @returns 是否跳过
  */
 function shouldSkip(name: string, includeHidden: boolean): boolean {
+    if (name === '.px' || name.startsWith('.px-import-')) {
+        return true
+    }
     if (!includeHidden && name.startsWith('.')) {
         return true
     }
@@ -65,14 +70,20 @@ function shouldSkip(name: string, includeHidden: boolean): boolean {
 }
 
 /**
- * 读取文件大小。
+ * 读取文件大小与修改时间。
+ *
+ * 一次 stat 同时拿到大小和 mtime：后者让预览与正式导入共享的已知哈希缓存
+ * 能在源文件被改写后自动失效，而不是只凭大小误用旧摘要。
  *
  * @param path 文件路径
- * @returns 字节数；读取失败返回 null
+ * @returns 大小与修改时间；读取失败返回 null
  */
-async function readFileSize(path: string): Promise<number | null> {
-    const size = (await statOrNull(path))?.size
-    return typeof size === 'number' ? size : null
+async function readFileInfo(path: string): Promise<{ size: number; mtimeMs: number } | null> {
+    const info = await statOrNull(path)
+    if (info === null || info === undefined || typeof info.size !== 'number') {
+        return null
+    }
+    return { size: info.size, mtimeMs: Number(info.mtimeMs) }
 }
 
 /**
@@ -101,6 +112,7 @@ export async function* scanMediaFiles(
                 path: root,
                 relativePath: name,
                 size: Number(rootStat.size),
+                mtimeMs: Number(rootStat.mtimeMs),
                 ext: extname(name).slice(1).toLowerCase(),
                 mime: media.mime,
                 kind: media.kind,
@@ -164,10 +176,10 @@ export async function* scanMediaFiles(
                 return
             }
             const batch = mediaFiles.slice(start, start + statBatch)
-            const sizes = await Promise.all(batch.map((item) => readFileSize(item.fullPath)))
+            const infos = await Promise.all(batch.map((item) => readFileInfo(item.fullPath)))
             for (let offset = 0; offset < batch.length; offset += 1) {
-                const size = sizes[offset]
-                if (size === null || size === undefined) {
+                const info = infos[offset]
+                if (info === null || info === undefined) {
                     continue
                 }
                 const item = batch[offset]!
@@ -175,7 +187,8 @@ export async function* scanMediaFiles(
                 yield {
                     path: item.fullPath,
                     relativePath: relative(root, item.fullPath),
-                    size,
+                    size: info.size,
+                    mtimeMs: info.mtimeMs,
                     ext: extname(item.name).slice(1).toLowerCase(),
                     mime: item.media.mime,
                     kind: item.media.kind,

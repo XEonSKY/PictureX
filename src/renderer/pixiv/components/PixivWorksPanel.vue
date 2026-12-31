@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { PxSelect, PxToolbar } from '../../design-system'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
 import AssetViewSwitch from '../../components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import PixivBulkBar from './PixivBulkBar.vue'
@@ -252,7 +253,11 @@ onMounted(() => {
                     :max-width="110"
                     @update:model-value="onDirectionChange"
                 />
-                <AssetViewSwitch :model-value="layout" @update:model-value="onLayoutChange" />
+                <AssetViewSwitch
+                    size="md"
+                    :model-value="layout"
+                    @update:model-value="onLayoutChange"
+                />
             </template>
         </PxToolbar>
 
@@ -318,13 +323,16 @@ onMounted(() => {
 
 /* 计数与筛选控件同一条视觉线，不额外占一行。 */
 .works__count {
-    padding: 0 var(--px-space-8);
-    border-radius: var(--px-radius-8);
+    display: inline-flex;
+    height: 24px;
+    align-items: center;
+    padding: 0 var(--px-space-12);
+    border-radius: var(--px-radius-full);
     background: var(--px-color-bg-2);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
     font-variant-numeric: tabular-nums;
-    line-height: 20px;
+    line-height: 24px;
 }
 
 /* 批量工具条：与在线列表同一套读法，选中即出现、清空即消失。 */
@@ -342,6 +350,7 @@ onMounted(() => {
 .works__bar-text {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -349,6 +358,7 @@ onMounted(() => {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 首屏骨架：与作品网格同宽，加载完成后无缝换成真实卡片。 */
@@ -391,6 +401,7 @@ onMounted(() => {
     gap: var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 到底是一段明确的结束态，不再转圈。 */

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AssetSummary } from '../../contracts'
-import { PxEmpty } from '../../design-system'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
 import type { AssetLayout } from '../../util/asset-layout'
 import { t } from '../../util/i18n'
 import AssetBrowser from '../asset-view/AssetBrowser.vue'
@@ -16,7 +16,7 @@ defineProps<{
     /** 缩略图版本号。 */
     thumbRevision: number
     /** 相册 id，用于视口预热缩略图。 */
-    albumId: string
+    albumId: number
     /** 当前过滤条件下的资产总数，用于虚拟滚动条。 */
     total?: number
     /** 受控选中集合（资产 ID），由宿主页面持有。 */
@@ -46,7 +46,6 @@ const emit = defineEmits<{
     /** 请求加载更多。 */
     'load-more': []
     /** 视口预热生成了新缩略图。 */
-    'thumbs-warmed': []
     /** 请求直接跳到完整列表的某个下标。 */
     seek: [index: number]
 }>()
@@ -70,7 +69,6 @@ const emit = defineEmits<{
         @selection-change="emit('selection-change', $event)"
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
-        @thumbs-warmed="emit('thumbs-warmed')"
         @seek="emit('seek', $event)"
     />
     <div v-else class="px-empty-fill">

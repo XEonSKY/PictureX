@@ -6,7 +6,7 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { looseAlbumRootPath, type AlbumSummary } from '../../contracts'
-import type { PxSegmentedItem } from '../../design-system'
+import type { PxSegmentedItem } from '../../design-system/components/types.ts'
 import type { AlbumTab } from '../../components/home/types'
 import { useAssetPages, type AssetLayout } from '../asset-layout'
 import { useAssetSort } from '../asset-sort'
@@ -30,6 +30,7 @@ import { describeIpcError } from '../ipc-error'
 import { notifyError, notifySuccess } from '../notify'
 import { usePreferences } from '../preferences'
 import { resetScrollTop, useNavHome } from '../use-nav-home'
+import { hasActiveTask, refreshTaskIndicator } from '../task-indicator'
 
 /** 工作区宿主回调。 */
 export interface HomeWorkspaceOptions {
@@ -81,7 +82,19 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @returns 无
      */
     let albumReloadTimer: ReturnType<typeof setTimeout> | null = null
+    let assetReloadTimer: ReturnType<typeof setTimeout> | null = null
     let libraryListening = false
+
+    /** 合并短时间内的多次资产列表刷新，避免每个变更事件都回放全部已加载页。 */
+    function scheduleAssetsReload(): void {
+        if (assetReloadTimer !== null) {
+            return
+        }
+        assetReloadTimer = setTimeout(() => {
+            assetReloadTimer = null
+            void refreshAssetsWindow()
+        }, 300)
+    }
 
     /**
      * 合并短时间内的多次相册列表刷新。
@@ -133,8 +146,8 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
             void loadTrash(album)
             return
         }
-        // 保留已加载页数与起始偏移，只刷新当前窗口内容。
-        void refreshAssets()
+        // 保留已加载页数与起始偏移；多个连续事件合并为一次刷新。
+        scheduleAssetsReload()
     }
 
     function bindLibraryListener(): void {
@@ -149,6 +162,10 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         if (albumReloadTimer !== null) {
             clearTimeout(albumReloadTimer)
             albumReloadTimer = null
+        }
+        if (assetReloadTimer !== null) {
+            clearTimeout(assetReloadTimer)
+            assetReloadTimer = null
         }
         if (!libraryListening) {
             return
@@ -242,6 +259,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         loadMoreAssets,
         loadMoreFavorites,
         refreshAssets,
+        refreshAssetsWindow,
         applyFilters,
         onSearchQuery,
         filterByTag,
@@ -442,6 +460,9 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         if (!album) {
             return
         }
+        if (hasActiveTask('import', album.id)) {
+            return
+        }
         try {
             let sources: string[] = []
             if (mode === 'folder') {
@@ -459,7 +480,11 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
             if (!primary) {
                 return
             }
+            if (hasActiveTask('import', album.id)) {
+                return
+            }
             await startImport(album.id, primary, rest, { onDuplicate: 'auto' })
+            await refreshTaskIndicator()
             onImportStarted()
         } catch (caught) {
             notifyError(describeIpcError(caught, t('common.error')))
@@ -536,7 +561,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @param albumId 相册 ID
      * @returns 打开的相册；清单里没有该相册时为 null
      */
-    async function openAlbumById(albumId: string): Promise<AlbumSummary | null> {
+    async function openAlbumById(albumId: number): Promise<AlbumSummary | null> {
         let album = albums.value.find((item) => item.id === albumId) ?? null
         if (!album) {
             await loadAlbums(true)
@@ -555,7 +580,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @param payload 相册 ID 与资产序号
      * @returns 无
      */
-    async function openRecentAsset(payload: { albumId: string; seq: number }): Promise<void> {
+    async function openRecentAsset(payload: { albumId: number; seq: number }): Promise<void> {
         const album = await openAlbumById(payload.albumId)
         if (album) {
             await revealAsset(payload.seq)
@@ -730,7 +755,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
      * @param albumId 被移除的相册 ID
      * @returns 无
      */
-    async function onAlbumRemoved(albumId: string): Promise<void> {
+    async function onAlbumRemoved(albumId: number): Promise<void> {
         if (activeAlbum.value?.id === albumId) {
             goHome()
         }
@@ -946,7 +971,7 @@ export function useHomeWorkspace(options: HomeWorkspaceOptions) {
         openAlbum,
         openAlbumById,
         revealAsset,
-        refreshAssets,
+        refreshAssetsWindow,
         loadAlbums,
         dispose: () => {
             disposeSelection()

@@ -14,6 +14,7 @@
 
 .asset-collection__head {
     flex: 0 0 auto;
+    margin-top: var(--px-space-8);
     border-bottom: 1px solid var(--px-color-border-subtle);
     background: transparent;
 }
@@ -28,6 +29,7 @@
     color: var(--px-color-text-3);
     column-gap: var(--px-space-12);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .asset-collection__head-cell {
@@ -46,6 +48,8 @@
 
 .asset-collection__scroller {
     position: relative;
+    /* 顶部间距留在滚动容器之外：内容滚动时始终裁切在这 8px 下方，不会被挤平。 */
+    margin-top: var(--px-space-8);
     flex: 1;
     background: transparent;
     scrollbar-width: none;
@@ -77,6 +81,15 @@
     left: 0;
 }
 
+.asset-collection__waiting {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border-radius: var(--tile-radius, var(--px-radius-4));
+    background: var(--px-color-bg-3);
+    pointer-events: none;
+}
+
 .asset-collection__tile > .asset-tile {
     position: absolute;
     width: 100%;
@@ -92,31 +105,16 @@
 }
 
 .asset-collection__canvas > * {
-    animation: asset-tile-in 220ms var(--px-ease-emphasized) both;
-    animation-delay: var(--enter-delay, 0ms);
+    contain: layout paint style;
 }
 
 /* 缩放过场中不再播放瓦片进场动画，避免合成层整屏闪动。 */
-.asset-collection--zooming .asset-collection__canvas > * {
-    animation: none;
-}
-
 /* 瀑布流只在列宽/排序变化时滑动到新位置；滚动窗口复用同一批 DOM。 */
 .asset-collection--masonry .asset-collection__canvas > .asset-tile {
     transition: transform 220ms var(--px-ease-emphasized);
 }
 
-@keyframes asset-tile-in {
-    from {
-        opacity: 0;
-    }
-}
-
 @media (prefers-reduced-motion: reduce) {
-    .asset-collection__canvas > * {
-        animation: none;
-    }
-
     .asset-collection--masonry .asset-collection__canvas > .asset-tile {
         transition: none;
     }
@@ -138,36 +136,6 @@
     justify-content: center;
     inset: 0;
     color: var(--px-color-text-3);
-}
-
-.asset-collection__footer {
-    position: absolute;
-    right: 0;
-    left: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--px-space-8);
-    padding: var(--px-space-12);
-    color: var(--px-color-text-3);
-    font-size: var(--px-font-size-12);
-}
-
-.asset-collection__filling {
-    position: sticky;
-    bottom: var(--px-space-12);
-    display: flex;
-    width: fit-content;
-    align-items: center;
-    gap: var(--px-space-8);
-    margin-inline: auto;
-    padding: var(--px-space-4) var(--px-space-12);
-    border: 1px solid var(--px-color-border-subtle);
-    border-radius: var(--px-radius-16);
-    background: color-mix(in srgb, var(--px-color-bg-1) 92%, transparent);
-    color: var(--px-color-text-2);
-    font-size: var(--px-font-size-12);
-    pointer-events: none;
 }
 
 .asset-collection__zoom {

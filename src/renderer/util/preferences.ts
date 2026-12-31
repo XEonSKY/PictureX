@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import type { Settings } from '../contracts'
-import { defaultKeybindings } from '../contracts'
+import { defaultKeybindings } from '../contracts/defaults'
 import { defineStore } from './store'
 
 /** 渲染层共享偏好 store：7 项设置镜像，`applyPreferences` 写入。 */
@@ -19,6 +19,8 @@ const preferencesStore = defineStore(
         strictThumbnails: ref(true),
         /** 列表是否模糊敏感内容封面（R-18 / R-18G）。 */
         pixivBlurSensitive: ref(true),
+        /** 低资源模式：降低预取与视觉特效。 */
+        lowResourceMode: ref(false),
         /** 按键绑定：查看器与全局快捷键共用，含 WSAD 热区的开关与步长。 */
         keybindings: ref<Settings['keybindings']>(defaultKeybindings),
     }),
@@ -30,6 +32,7 @@ const preferencesStore = defineStore(
             state.videoMutedByDefault.value = false
             state.strictThumbnails.value = true
             state.pixivBlurSensitive.value = true
+            state.lowResourceMode.value = false
             state.keybindings.value = defaultKeybindings
         },
     },
@@ -42,6 +45,7 @@ const {
     videoMutedByDefault,
     strictThumbnails,
     pixivBlurSensitive,
+    lowResourceMode,
     keybindings,
 } = preferencesStore
 
@@ -59,6 +63,7 @@ export function applyPreferences(settings: Settings): void {
     strictThumbnails.value = settings.strictThumbnails
     keybindings.value = settings.keybindings
     pixivBlurSensitive.value = settings.pixivBlurSensitive
+    lowResourceMode.value = settings.lowResourceMode
 }
 
 /**
@@ -74,6 +79,7 @@ export function usePreferences(): {
     strictThumbnails: typeof strictThumbnails
     keybindings: typeof keybindings
     pixivBlurSensitive: typeof pixivBlurSensitive
+    lowResourceMode: typeof lowResourceMode
 } {
     return {
         confirmBeforeDelete,
@@ -83,5 +89,6 @@ export function usePreferences(): {
         strictThumbnails,
         keybindings,
         pixivBlurSensitive,
+        lowResourceMode,
     }
 }

@@ -195,13 +195,10 @@ describe('Pixiv 客户端', () => {
             minIntervalMs: 0,
             fetchImpl: (async () =>
                 jsonResponse({
-                    user: {
-                        id: '77',
-                        name: '画师',
-                        profile: {
-                            background_image_url: 'https://bg',
-                            image_urls: { big: 'https://cover' },
-                        },
+                    user: { id: '77', name: '画师' },
+                    profile: {
+                        background_image_url: 'https://bg',
+                        image_urls: { big: 'https://cover' },
                     },
                 })) as typeof fetch,
         })
@@ -215,15 +212,109 @@ describe('Pixiv 客户端', () => {
             minIntervalMs: 0,
             fetchImpl: (async () =>
                 jsonResponse({
-                    user: {
-                        id: '77',
-                        name: '画师',
-                        profile: { image_urls: { big: 'https://cover' } },
-                    },
+                    user: { id: '77', name: '画师' },
+                    profile: { image_urls: { big: 'https://cover' } },
                 })) as typeof fetch,
         })
         const detail = await client.userDetail('77')
         expect(detail.coverUrl).toBe('https://cover')
+    })
+
+    it('作者详情从顶层 profile 读取封面、作品与关注/粉丝统计', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                jsonResponse({
+                    user: { id: '88', name: '画师', account: 'artist', comment: '签名' },
+                    profile: {
+                        total_illusts: 12,
+                        total_follow_users: 34,
+                        total_follower: 56,
+                        background_image_url: 'https://bg/top',
+                    },
+                })) as typeof fetch,
+        })
+        const detail = await client.userDetail('88')
+        expect(detail).toMatchObject({
+            userId: '88',
+            userName: '画师',
+            account: 'artist',
+            comment: '签名',
+            coverUrl: 'https://bg/top',
+            totalWorks: 12,
+            followingCount: 34,
+            followerCount: 56,
+        })
+    })
+
+    it('统计字段缺失时返回 null 而不是 0', async () => {
+        const client = new PixivClient({
+            accessToken: 'token',
+            minIntervalMs: 0,
+            fetchImpl: (async () =>
+                jsonResponse({ user: { id: '89', name: '画师' } })) as typeof fetch,
+        })
+        const detail = await client.userDetail('89')
+        expect(detail.followingCount).toBeNull()
+        expect(detail.followerCount).toBeNull()
+    })
+
+    it('收藏与关注请求不带 limit，并按 next_url 的 offset 翻页', async () => {
+        const urls: string[] = []
+        const client = new PixivClient({
+            accessToken: 'token',
+            userId: '42',
+            minIntervalMs: 0,
+            fetchImpl: (async (input: string | URL | Request) => {
+                const url = String(input)
+                urls.push(url)
+                if (url.includes('/v1/user/bookmarks/illust')) {
+                    return jsonResponse({
+                        illusts: [detailPayload.illust],
+                        next_url:
+                            'https://app-api.pixiv.net/v1/user/bookmarks/illust?user_id=42&offset=30&restrict=public',
+                    })
+                }
+                if (url.includes('/v1/user/following') || url.includes('/v1/user/follower')) {
+                    return jsonResponse({
+                        user_previews: [
+                            {
+                                user: {
+                                    id: '7',
+                                    name: '画师',
+                                    account: 'p',
+                                    profile_image_urls: { px_170x170: 'https://a' },
+                                },
+                            },
+                        ],
+                        next_url:
+                            'https://app-api.pixiv.net/v1/user/following?user_id=42&offset=30',
+                    })
+                }
+                return jsonResponse({})
+            }) as typeof fetch,
+        })
+
+        const bookmarks = await client.bookmarks(0, 60, 'public')
+        expect(urls[0]).toContain('/v1/user/bookmarks/illust?')
+        expect(urls[0]).toContain('user_id=42')
+        expect(urls[0]).toContain('restrict=public')
+        expect(urls[0]).toContain('offset=0')
+        expect(urls[0]).not.toContain('limit=')
+        expect(bookmarks.nextOffset).toBe(30)
+
+        const following = await client.following(0, 60)
+        expect(urls[1]).toContain('/v1/user/following?')
+        expect(urls[1]).toContain('user_id=42')
+        expect(urls[1]).not.toContain('limit=')
+        expect(following.users[0]).toMatchObject({ userId: '7', userName: '画师' })
+        expect(following.nextOffset).toBe(30)
+
+        const followers = await client.followers(0, 60)
+        expect(urls[2]).toContain('/v1/user/follower?')
+        expect(urls[2]).not.toContain('limit=')
+        expect(followers.nextOffset).toBe(30)
     })
 
     it('403 带限流头时按限流重试，不判定登录失效', async () => {

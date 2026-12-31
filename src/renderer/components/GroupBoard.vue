@@ -1,18 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { AssetGroup, AssetSummary } from '../contracts'
-import { PxButton, PxDialog, PxEmpty, PxStatePanel } from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDialog from '../design-system/components/PxDialog.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
 import ViewerOverlay from './viewer/ViewerOverlay.vue'
 import AssetThumb from './asset-view/AssetThumb.vue'
-import {
-    cleanupDuplicateGroup,
-    listDuplicateGroups,
-    listSimilarGroups,
-    warmThumbnails,
-} from '../util/engine'
+import { cleanupDuplicateGroup, listDuplicateGroups, listSimilarGroups } from '../util/engine'
 import { t } from '../util/i18n'
 import { usePreferences } from '../util/preferences'
 import { describeIpcError } from '../util/ipc-error'
+import { pickThumbnailSize, pickThumbUrl, useDevicePixelRatio } from '../util/thumbnail-lod'
 
 /** 分组方式：重复项或相似。 */
 type Mode = 'duplicates' | 'similar'
@@ -37,23 +36,34 @@ interface KeepBestPlan {
 
 const props = defineProps<{
     /** 目标相册 ID。 */
-    albumId: string
+    albumId: number
 }>()
 
 const emit = defineEmits<{
     changed: []
+    /** 页头按钮所需状态：是否可一键保留最佳、是否执行中 */
+    'keep-best-state': [state: { available: boolean; running: boolean }]
 }>()
 
 const { confirmBeforeDelete } = usePreferences()
+const devicePixelRatio = useDevicePixelRatio()
+/** 分组缩略图档位：按 104px 卡片与当前 DPR 选择多档地址。 */
+const groupThumbSize = computed(() => pickThumbnailSize(devicePixelRatio.value, 104))
+
+/**
+ * 取分组卡片的缩略图地址。
+ *
+ * @param asset 资产摘要
+ * @returns 缩略图地址；没有封面时为 null
+ */
+function groupThumbSrc(asset: AssetSummary): string | null {
+    return pickThumbUrl(asset, groupThumbSize.value)
+}
 
 /** 当前二级标签；由相册页头的切换器控制。 */
 const mode = defineModel<Mode>('mode', { default: 'duplicates' })
 
 const groups = ref<AssetGroup[]>([])
-/** 命中分组总数；可能大于当前展示的分组数。 */
-const groupTotal = ref(0)
-/** 是否因为数量上限只展示了前一部分分组。 */
-const truncated = ref(false)
 /** 当前渲染的分组数：一次挂 300 组 × 12 张会生成上千个节点。 */
 const groupLimit = ref(60)
 
@@ -85,10 +95,6 @@ const batchPlan = ref<KeepBestPlan | null>(null)
 const batchRunning = ref(false)
 /** 一键保留最佳失败时的错误文案，与加载错误分开以免盖住列表。 */
 const batchError = ref<string | null>(null)
-/** 缩略图版本号：预热补齐后递增，让失败的瓦片重新取图。 */
-const thumbRevision = ref(0)
-/** 预热轮次标记，重新加载列表时作废旧轮次，避免继续补已不在列表里的图。 */
-let warmToken = 0
 /** 大图预览队列：当前分组内的全部资产。 */
 const previewItems = ref<AssetSummary[]>([])
 /** 大图预览当前下标；null 表示关闭。 */
@@ -122,6 +128,14 @@ const confirmOpen = computed(() => pendingGroup.value !== null)
 
 /** 是否存在多于一张的分组；没有时一键按钮无意义。 */
 const hasKeepBest = computed(() => groups.value.some((group) => group.length > 1))
+
+// 按钮移到相册页头后由宿主展示：这里只同步可用与执行中状态。
+watch([hasKeepBest, batchRunning, loading, error], () => {
+    emit('keep-best-state', {
+        available: !loading.value && error.value === null && hasKeepBest.value,
+        running: batchRunning.value,
+    })
+})
 
 /** 空状态图标随分组方式变化，区分重复项与相似场景。 */
 const emptyIcon = computed<'picture' | 'star'>(() =>
@@ -323,53 +337,6 @@ watch(mode, () => {
 })
 
 /**
- * 读取分组内的缩略图地址。
- *
- * 预热补齐后带上版本参数，浏览器才会重新请求刚生成的缩略图。
- *
- * @param asset 资产摘要
- * @returns 缩略图地址；引擎尚未给出地址时为 null
- */
-function thumbSrc(asset: AssetSummary): string | null {
-    if (!asset.thumbUrl) {
-        return null
-    }
-    return thumbRevision.value > 0
-        ? `${asset.thumbUrl}&v=${String(thumbRevision.value)}`
-        : asset.thumbUrl
-}
-
-/**
- * 补齐分组内缺失的缩略图。
- *
- * 重复与相似页不走资产网格的视口预热，未就绪的缩略图会一直显示空占位；
- * 这里按批请求预热，每完成一批就递增版本号，让对应瓦片重新取图。
- *
- * @returns 无
- */
-async function warmGroupThumbs(): Promise<void> {
-    const token = ++warmToken
-    const seqs = [...new Set(groups.value.flatMap((group) => group.map((asset) => asset.seq)))]
-    // 分组可能很多，单次进页面先补前 240 张；其余等下次切换或重新加载时继续。
-    const limit = Math.min(seqs.length, 240)
-    let generated = 0
-    for (let offset = 0; offset < limit; offset += 40) {
-        if (token !== warmToken) {
-            return
-        }
-        try {
-            const result = await warmThumbnails(props.albumId, 256, seqs.slice(offset, offset + 40))
-            generated += result.queued
-        } catch {
-            return
-        }
-        if (generated > 0) {
-            thumbRevision.value += 1
-        }
-    }
-}
-
-/**
  * 按当前分组方式加载列表。
  *
  * @returns 无
@@ -377,9 +344,6 @@ async function warmGroupThumbs(): Promise<void> {
 async function load(): Promise<void> {
     // 先占号再请求：之后每次状态写入都要确认自己仍是最新一次加载。
     const current = ++requestId
-    // 列表重建后旧缩略图地址失效，回到不带版本的地址，避免沿用上一轮的补图结果。
-    warmToken += 1
-    thumbRevision.value = 0
     loading.value = true
     error.value = null
     notice.value = null
@@ -395,8 +359,6 @@ async function load(): Promise<void> {
             return
         }
         groups.value = result.items
-        groupTotal.value = result.total ?? result.items.length
-        truncated.value = result.truncated === true
         groupLimit.value = 60
         const nextKeep: Record<string, number> = {}
         for (const group of result.items) {
@@ -406,7 +368,6 @@ async function load(): Promise<void> {
             }
         }
         keepSeqs.value = nextKeep
-        void warmGroupThumbs()
     } catch (caught) {
         // 过期请求的错误同样丢弃，避免旧失败盖住新列表。
         if (current !== requestId) {
@@ -494,26 +455,15 @@ watch(
     },
     { immediate: true },
 )
+
+defineExpose({
+    /** 打开一键保留最佳的二次确认。 */
+    requestKeepBest,
+})
 </script>
 
 <template>
     <section v-px-scrollbar class="group-board">
-        <div v-if="!loading && !error && groups.length > 0" class="group-board__toolbar">
-            <PxButton
-                size="small"
-                :loading="batchRunning"
-                :disabled="!hasKeepBest"
-                :title="t('groups.keepBestHint')"
-                @click="requestKeepBest"
-            >
-                {{ t('groups.keepBest') }}
-            </PxButton>
-            <p class="group-board__hint">{{ t('groups.keepBestHint') }}</p>
-        </div>
-
-        <p v-if="!loading && !error && truncated" class="group-board__hint" role="status">
-            {{ t('groups.truncated', { total: groupTotal, shown: groups.length }) }}
-        </p>
         <p v-if="batchError" class="group-board__batch-error" role="alert">{{ batchError }}</p>
         <p v-if="notice" class="group-board__notice" role="status">{{ notice }}</p>
 
@@ -561,7 +511,12 @@ watch(
                             :aria-label="t('groups.openLarge')"
                             @click="openPreview(group, asset)"
                         >
-                            <AssetThumb :src="thumbSrc(asset)" :animate="false" contain />
+                            <AssetThumb
+                                :src="groupThumbSrc(asset)"
+                                :animate="false"
+                                priority="low"
+                                contain
+                            />
                         </button>
                         <PxButton
                             class="group-item__keep"
@@ -636,7 +591,7 @@ watch(
     min-height: 0;
     flex-direction: column;
     gap: var(--px-space-12);
-    padding: var(--px-page-gutter);
+    padding: var(--px-space-8) var(--px-page-gutter) var(--px-page-gutter);
     overflow-y: auto;
 }
 
@@ -655,6 +610,7 @@ watch(
     color: var(--px-color-text-2);
     font-family: inherit;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     cursor: pointer;
     transition: color var(--px-motion-fast);
 }
@@ -696,23 +652,18 @@ watch(
     gap: var(--px-space-12);
 }
 
-.group-board__hint {
-    margin: 0;
-    color: var(--px-color-text-3);
-    font-size: var(--px-font-size-12);
-    line-height: var(--px-line-height-relaxed);
-}
-
 .group-board__batch-error {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .group-board__notice {
     margin: 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .group-board__more {
@@ -753,6 +704,7 @@ watch(
     margin: 0;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: 500;
 }
 
@@ -799,12 +751,7 @@ watch(
 
 @media (max-width: 599px) {
     .group-board {
-        padding: var(--px-space-12);
-    }
-
-    /* 窄屏只留按钮，说明文字靠 title 提示，避免挤压工具栏。 */
-    .group-board__hint {
-        display: none;
+        padding: var(--px-space-8) var(--px-space-12) var(--px-space-12);
     }
 }
 </style>

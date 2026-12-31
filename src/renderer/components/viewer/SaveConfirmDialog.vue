@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { PxDialog } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
 import { formatBytes } from '../../util/format'
 import { t } from '../../util/i18n'
 
@@ -152,6 +152,7 @@ function confirm(): void {
     overflow: hidden;
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -160,6 +161,7 @@ function confirm(): void {
     margin: 0;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .save-confirm__options {
@@ -206,6 +208,7 @@ function confirm(): void {
 
 .save-confirm__option-title {
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -219,5 +222,6 @@ function confirm(): void {
     margin: 0;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

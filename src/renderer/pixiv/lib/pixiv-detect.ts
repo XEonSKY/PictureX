@@ -6,7 +6,7 @@
  *
  * 规则与引擎共用 `src/shared` 的实现，避免"能同步但不显示徽标"。
  */
-import { extractPixivIllustId, pixivIllustPageUrl } from '../../contracts'
+import { extractPixivIllustId, pixivIllustPageUrl } from '../../contracts/pixiv-filename'
 
 /**
  * 从文件名提取 Pixiv 插画编号。

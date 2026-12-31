@@ -2,7 +2,7 @@ import type { PictureXUpdateApi } from './update-api'
 import type { DebugApiStatus } from './schemas'
 import type { PictureXEngineApi } from './engine-api'
 
-/** 主进程内嵌内核与渲染层通信的 IPC 通道名。 */
+/** 主进程内核与渲染层通信的 IPC 通道名。 */
 export const kernelChannels = {
     /** 请求/响应：直接调用主进程领域命令 */
     invoke: 'kernel:invoke',
@@ -401,6 +401,13 @@ interface PictureXAppApi {
      * @returns 无
      */
     openDataDirectory(): Promise<void>
+    /**
+     * 在系统文件管理器中显示文件所在位置并选中该文件。
+     *
+     * @param path 文件绝对路径
+     * @returns 无
+     */
+    showItemInFolder(path: string): Promise<void>
     /**
      * 订阅整个应用的实时占用推送（CPU 百分比与工作集内存）。
      *

@@ -66,6 +66,16 @@ describe('Pixiv 瀑布流走共享资产几何', () => {
         expect(tile?.height).toBe(Math.round((metrics().columnWidth * 1000) / 750))
     })
 
+    it('1×1 尺寸占位按 3:4 回落，不再排成等宽方块', () => {
+        const placeholder = cardAsAsset(card('1', null), 0)
+        placeholder.width = 1
+        placeholder.height = 1
+        const geometry = buildMasonryGeometry([placeholder], metrics(), 16)
+        const tile = geometry.tiles[0]
+        expect(tile?.height).toBe(Math.round((metrics().columnWidth * 1000) / 750))
+        expect(tile?.height).not.toBe(tile?.width)
+    })
+
     it('一万条作品仍只裁剪出视口附近的瓦片', () => {
         const items = Array.from({ length: 10_000 }, (_, index) =>
             cardAsAsset(card(String(index), 0.75), index),

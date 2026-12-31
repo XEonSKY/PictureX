@@ -542,6 +542,7 @@ onBeforeUnmount(stopPointerListeners)
     color: var(--px-color-media-ink-1);
     font-family: var(--px-font-family);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.02em;
 }
@@ -587,6 +588,7 @@ onBeforeUnmount(stopPointerListeners)
 .color-field__heading {
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: var(--px-font-weight-medium);
 }
 

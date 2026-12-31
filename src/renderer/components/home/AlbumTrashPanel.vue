@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { AssetSummary } from '../../contracts'
-import { PxDialog, PxEmpty } from '../../design-system'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
 import { purgeTrash } from '../../util/engine'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
 import AssetBrowser from '../asset-view/AssetBrowser.vue'
-import TrashToolbar from '../TrashToolbar.vue'
 
 /** 组件属性。 */
 const props = defineProps<{
     /** 相册 id。 */
-    albumId: string
+    albumId: number
     /** 回收站素材列表。 */
     items: AssetSummary[]
     /** 是否还有下一页。 */
@@ -45,7 +45,6 @@ const emit = defineEmits<{
     /** 请求加载更多。 */
     'load-more': []
     /** 视口预热生成了新缩略图。 */
-    'thumbs-warmed': []
 }>()
 
 /** 待彻底删除的单条资产；为 null 时不显示确认框。 */
@@ -103,24 +102,6 @@ async function confirmPurge(): Promise<void> {
 </script>
 
 <template>
-    <div class="trash-head">
-        <div class="trash-head__text">
-            <h2 class="trash-head__title">{{ t('trash.title') }}</h2>
-            <p class="trash-head__meta">
-                <span v-if="total !== undefined">{{ t('trash.count', { count: total }) }}</span>
-                <span v-if="purgeError" class="trash-head__error" role="alert">{{
-                    purgeError
-                }}</span>
-                <span class="trash-head__hint">{{ t('trash.hint') }}</span>
-            </p>
-        </div>
-        <TrashToolbar
-            :album-id="albumId"
-            :selected-seqs="selectedSeqs"
-            :item-count="items.length"
-            @purged="emit('purged')"
-        />
-    </div>
     <AssetBrowser
         v-if="items.length > 0"
         :items="items"
@@ -138,7 +119,6 @@ async function confirmPurge(): Promise<void> {
         @selection-change="emit('selection-change', $event)"
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
-        @thumbs-warmed="emit('thumbs-warmed')"
     />
     <div v-else class="px-empty-fill">
         <PxEmpty :description="t('trash.empty')" :hint="t('trash.emptyHint')" />
@@ -162,49 +142,10 @@ async function confirmPurge(): Promise<void> {
     margin: 0;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .panel-hint--danger {
-    color: var(--px-color-danger-fg);
-}
-
-.trash-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--px-space-12);
-    padding: var(--px-space-12) var(--px-page-gutter) var(--px-space-8);
-}
-
-.trash-head__text {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 2px;
-}
-
-.trash-head__title {
-    margin: 0;
-    color: var(--px-color-text-1);
-    font-size: var(--px-font-size-16);
-    font-weight: var(--px-font-weight-medium);
-}
-
-.trash-head__meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--px-space-8);
-    margin: 0;
-    color: var(--px-color-text-3);
-    font-size: var(--px-font-size-12);
-}
-
-.trash-head__hint {
-    color: var(--px-color-text-2);
-}
-
-.trash-head__error {
     color: var(--px-color-danger-fg);
 }
 </style>

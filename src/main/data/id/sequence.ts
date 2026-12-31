@@ -1,9 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { acquireFileLock, albumWriteLockPath } from '../locks'
-import { albumStateDir } from '../album/layout'
 import { readSequenceState, writeSequenceState, type SequenceState } from '../album/sync-state'
-import { nowSeconds } from '../util/time'
 
 /** 序号状态（对外类型别名）。 */
 
@@ -29,36 +25,6 @@ export interface SequenceRange {
 }
 
 /**
- * 读取序号状态；`index.db` 尚未写入时回退旧的 `sequence.json` 一次。
- *
- * @param dataDir 相册数据目录
- * @returns 序号状态
- */
-function readStateWithLegacy(dataDir: string): SequenceState {
-    const current = readSequenceState(dataDir)
-    if (current.next > 1) {
-        return current
-    }
-    const legacyPath = join(albumStateDir(dataDir), 'sequence.json')
-    if (!existsSync(legacyPath)) {
-        return current
-    }
-    try {
-        const raw = JSON.parse(readFileSync(legacyPath, 'utf8')) as Partial<SequenceState>
-        return {
-            next: Number.isInteger(raw.next) && (raw.next ?? 0) > 0 ? (raw.next as number) : 1,
-            blockSize:
-                Number.isInteger(raw.blockSize) && (raw.blockSize ?? 0) > 0
-                    ? (raw.blockSize as number)
-                    : 256,
-            updatedAt: raw.updatedAt ?? nowSeconds(),
-        }
-    } catch {
-        return current
-    }
-}
-
-/**
  * 读取序号状态并分配一段连续序号，调用方必须已持有相册写入锁。
  *
  * @param dataDir 相册数据目录
@@ -75,7 +41,7 @@ export function allocateSequenceLocked(
     if (!Number.isInteger(count) || count < 1) {
         throw new RangeError('分配数量必须为正整数')
     }
-    const state = readStateWithLegacy(dataDir)
+    const state: SequenceState = readSequenceState(dataDir)
     const blockSize = options.blockSize ?? state.blockSize
     const floor = (options.maxAssetSeq ?? 0) + 1
     let start = Math.max(state.next, floor)

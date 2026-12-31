@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PixivFeedKind, PixivRankingMode } from '../../contracts'
-import {
-    PxButton,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxInput,
-    PxSegmented,
-    PxSelect,
-    PxToolbar,
-} from '../../design-system'
-import type { PxSegmentedItem } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxSegmented from '../../design-system/components/PxSegmented.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxToolbar from '../../design-system/components/PxToolbar.vue'
+import type { PxSegmentedItem } from '../../design-system/components/types.ts'
 import AssetViewSwitch from '../../components/AssetViewSwitch.vue'
 import PixivGridView from './PixivGridView.vue'
 import PixivBulkBar from './PixivBulkBar.vue'
@@ -328,13 +326,16 @@ function onSelectCard(item: PixivCardItem): void {
                 />
                 <PxIconButton
                     :label="t('common.refresh')"
-                    size="small"
                     :disabled="loading"
                     @click="refreshCurrent"
                 >
                     <PxIcon name="refresh" :size="16" />
                 </PxIconButton>
-                <AssetViewSwitch :model-value="layout" @update:model-value="onLayoutChange" />
+                <AssetViewSwitch
+                    size="md"
+                    :model-value="layout"
+                    @update:model-value="onLayoutChange"
+                />
             </template>
         </PxToolbar>
 
@@ -360,7 +361,7 @@ function onSelectCard(item: PixivCardItem): void {
                     @keydown.enter="applyRankingDate"
                     @blur="applyRankingDate"
                 />
-                <PxButton size="small" type="text" @click="clearRankingDate">
+                <PxButton type="text" @click="clearRankingDate">
                     {{ t('pixiv.ranking.today') }}
                 </PxButton>
             </template>
@@ -464,6 +465,7 @@ function onSelectCard(item: PixivCardItem): void {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .feed__scroll {
@@ -505,6 +507,7 @@ function onSelectCard(item: PixivCardItem): void {
     gap: var(--px-space-8);
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 到底是一段明确的结束态，不再转圈，也不留一个空白的加载位。 */

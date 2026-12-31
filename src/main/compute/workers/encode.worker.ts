@@ -2,6 +2,7 @@ import { loadSharp, renderThumbnail } from '../../data/media/image'
 import { encodeProfileImage } from '../../domain/pixiv/profile-pack'
 import type { ProfileImageKind } from '../../domain/pixiv/profile-pack'
 import { createWorkerTransport } from '../transport'
+import { thumbMediumSize } from '../../../renderer/contracts/thumbnail-sizes'
 
 /** 缩略图编码任务消息。 */
 interface EncodeTaskMessage {
@@ -42,14 +43,14 @@ port.onMessage((message) => {
                     task.payload.imageKind ?? 'thumb',
                     Buffer.from(task.payload.input ?? new Uint8Array()),
                 )
-                port.postMessage({
-                    ok: true,
-                    result: {
-                        data: new Uint8Array(encoded.data),
-                        width: encoded.width,
-                        height: encoded.height,
+                const data = new Uint8Array(encoded.data)
+                port.postMessage(
+                    {
+                        ok: true,
+                        result: { data, width: encoded.width, height: encoded.height },
                     },
-                })
+                    [data.buffer],
+                )
                 return
             }
             const source =
@@ -58,10 +59,11 @@ port.onMessage((message) => {
                     : (task.payload.filePath ?? '')
             const data = await renderThumbnail(
                 source,
-                (task.payload.size ?? 256) as Parameters<typeof renderThumbnail>[1],
+                (task.payload.size ?? thumbMediumSize) as Parameters<typeof renderThumbnail>[1],
                 task.payload.quality ?? 75,
             )
-            port.postMessage({ ok: true, result: { data: new Uint8Array(data) } })
+            const bytes = new Uint8Array(data)
+            port.postMessage({ ok: true, result: { data: bytes } }, [bytes.buffer])
         } catch (error) {
             port.postMessage({
                 ok: false,

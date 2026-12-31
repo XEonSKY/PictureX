@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { PixivWorkSummary } from '../../contracts'
-import { PxTag } from '../../design-system'
+import PxTag from '../../design-system/components/PxTag.vue'
 import PixivCollectionPage from './PixivCollectionPage.vue'
 import { cardFromWork, type PixivCardItem } from './pixiv-card'
 import { orderSeriesWorks } from './pixiv-series-order'
@@ -29,8 +29,6 @@ const props = withDefaults(
         source: 'local' | 'online'
         /** 本地列表刷新信号 */
         revision: number
-        /** 同步进行中：不因为同步进度重载列表 */
-        syncing: boolean
         /** 系列内的本地作品：按 series.order 排序交给页面 */
         works?: PixivWorkSummary[]
     }>(),
@@ -77,7 +75,6 @@ const total = computed<number>(() => ordered.value.length)
         :items="items"
         :source="props.source"
         :revision="props.revision"
-        :syncing="props.syncing"
         has-detail
         @back="emit('back')"
         @select="emit('select', $event)"
@@ -118,6 +115,7 @@ const total = computed<number>(() => ordered.value.length)
 .series__id {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .series__profile {
@@ -132,6 +130,7 @@ const total = computed<number>(() => ordered.value.length)
     margin: 0;
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
     text-overflow: ellipsis;
     white-space: nowrap;

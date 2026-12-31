@@ -1,36 +1,38 @@
 import {
     AppError,
-    pixivRestoreResultSchema,
     type EngineEvent,
     type Router,
     type TaskSummary,
 } from '../../../renderer/contracts'
 import { signMediaUrl } from '../../../renderer/contracts/signing'
+import { thumbLargeSize } from '../../../renderer/contracts/thumbnail-sizes'
 import type { AppDatabase } from '../../data/database'
 
-import { getOrCreateMachineId } from '../../data/id'
-import { isTerminalTaskStatus, type TaskCenter } from '../../data/jobs'
+import type { TaskCenter } from '../../data/jobs'
 import { getSettingsStore } from '../../data/settings'
 import { createFailureThrottle } from '../../data/net/log-throttle'
 import { createPixivImageCache } from './image-cache'
 import { pixivPaceProfile } from './pace'
-import { syncAlbumPixiv } from './sync'
 import { refreshMissingPixivTagCovers, syncPixivProfileImages } from './profile-images'
-import { syncPixivLibrary } from './library'
-import { countMissingLibraryWorks, fillMissingLibraryWorks } from './library-fill'
-import { restorePixivMissing } from './restore'
+import { bumpPixivDataRevision } from './query-version'
+import { bindLocalMatchCore, localIllustIds, localPagesOf } from './local-match'
+import { upsertPixivWork } from './store'
+import { readPixivSyncCounts } from './works'
 import { readPixivStatus } from './status'
-import { PixivClient } from './client'
-import { ensurePixivCredentials } from './credentials'
+import { isPixivRateLimitError, PixivClient } from './client'
+import { ensurePixivCredentials, readPixivCredentials } from './credentials'
 import { configurePixivConnection, describePixivRequestRoute, pixivFetch } from './pixiv-connection'
 import { configurePixivLanguage } from './headers'
-import { cleanupLegacyPixivData } from './cache-db'
-import { clearPixivOnlineCache, configurePixivOnlineCache } from './online-cache'
+import { configurePixivOnlineCache } from './online-cache'
 import { registerPixivRoutes } from './route/pixiv.route.ts'
-import type { PixivReadQuery } from './works'
-import { cleanupUnlinkedAlbum } from './unbind'
-import { pixivSchema, upgradePixivSchema } from './schema'
-
+import { dirname, join } from 'node:path'
+import { openSqliteDatabase } from '../../data/database/sqlite'
+import {
+    pixivDatabaseSchemaSql,
+    pixivDatabaseSchemaVersion,
+} from '../../data/database/pixiv-schema'
+import { attachPixivAppViews } from './database-views'
+import type { QueryPool } from '../../query/query-pool'
 /** 媒体签名有效期：7 天，与引擎媒体地址一致。 */
 const mediaUrlTtl = 7 * 24 * 60 * 60 * 1000
 
@@ -89,6 +91,8 @@ async function pixivClientFor(
             jitterMs: pace.jitterMs,
             accessToken: credentials.accessToken,
             userId: credentials.userId ?? null,
+            // 凭据续期可能补齐 userId：每次请求时按磁盘最新值解析，避免客户端长期持有旧空值。
+            userIdProvider: () => readPixivCredentials(dataDir)?.userId ?? null,
             onUnauthorized: async () => {
                 const renewed = await ensurePixivCredentials(dataDir, { forceRefresh: true })
                 // 续期可能补齐了 user_id：原地更新，客户端实例保持不变。
@@ -140,8 +144,8 @@ export interface PixivModuleContext {
     readonly taskCenter: TaskCenter
     /** 媒体签名密钥 */
     readonly mediaSecret: string
-    /** 只读查询 worker 执行器；缺失时重查询退回同步执行 */
-    readonly readQuery?: PixivReadQuery
+    /** 同进程只读查询池；省略时路由直接内联查询（测试） */
+    readonly queryPool?: QueryPool
     /** 日志 */
     readonly logger: PixivLogger
     /**
@@ -165,20 +169,33 @@ export interface PixivModuleContext {
      * @param handler 相册删除回调，载荷为相册 ID
      * @returns 取消订阅函数
      */
-    onAlbumDeleted: (handler: (albumId: string) => void) => () => void
+    onAlbumDeleted: (handler: (albumId: number) => void) => () => void
     /**
      * 订阅相册解除关联事件。
      *
      * @param handler 相册解除关联回调，载荷为相册 ID
      * @returns 取消订阅函数
      */
-    onAlbumUnlinked: (handler: (albumId: string) => void) => () => void
+    onAlbumUnlinked: (handler: (albumId: number) => void) => () => void
+    /** 下载写入相册资产后通知图库刷新。 */
+    onAssetsWritten?: (albumId: number, seqs: readonly number[]) => void
+}
+
+/**
+ * 判断同步队列错误是否属于终态：作品已删除/无权访问（404、403 permission）或参数被上游拒绝（400）。
+ * 这类错误重试不会成功，继续重试只会让「待同步」数量长期不降。
+ *
+ * @param error 捕获的错误
+ * @returns 终态时为 true
+ */
+function isTerminalPixivQueueError(error: unknown): boolean {
+    return error instanceof AppError && (error.code === 'NOT_FOUND' || error.code === 'BAD_REQUEST')
 }
 
 /**
  * 注册 Pixiv 引擎模块。
  *
- * 生命周期与引擎进程一致：登记 Pixiv 数据表、路由与任务重启器，订阅相册删除 / 解绑清理。
+ * 生命周期与内核一致：登记 Pixiv 数据表、路由与任务重启器，订阅相册删除 / 解绑清理。
  * 引擎不再把 Pixiv 当作外部模块热装载，而是启动即注册，是否可用由设置在各入口判定。
  *
  * @param context 引擎注入的模块上下文
@@ -187,28 +204,91 @@ export interface PixivModuleContext {
 export function registerPixivModule(context: PixivModuleContext): () => void {
     const {
         dataDir,
-        database,
+        database: coreDatabase,
         router,
         taskCenter,
         mediaSecret,
-        readQuery,
+        queryPool,
         logger,
         emit,
-        registerTaskLauncher,
         onAlbumDeleted,
         onAlbumUnlinked,
+        onAssetsWritten,
     } = context
 
     const effects: (() => void)[] = []
 
-    database.handle.exec(pixivSchema)
-    upgradePixivSchema(database)
+    const pixivConnection = openSqliteDatabase(join(dirname(coreDatabase.path), 'pixiv.db'), {
+        schema: pixivDatabaseSchemaSql,
+        schemaVersion: pixivDatabaseSchemaVersion,
+        foreignKeys: false,
+    })
+    attachPixivAppViews(pixivConnection.handle, coreDatabase.path)
+
+    const rawPrepare = pixivConnection.prepare
+    const database: AppDatabase = {
+        handle: pixivConnection.handle,
+        path: coreDatabase.path,
+        prepare: (sql) => {
+            if (/^\s*(INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql)) {
+                const statement = rawPrepare(sql)
+                return {
+                    run: (...args: unknown[]) => {
+                        const result = statement.run(...(args as never[]))
+                        // 未命中任何行的 INSERT OR IGNORE / UPDATE 不改变数据，不应让聚合缓存整体失效。
+                        if (Number(result.changes) > 0) {
+                            bumpPixivDataRevision()
+                        }
+                        return result
+                    },
+                    get: (...args: unknown[]) => statement.get(...(args as never[])),
+                    all: (...args: unknown[]) => statement.all(...(args as never[])),
+                } as unknown as ReturnType<typeof rawPrepare>
+            }
+            return rawPrepare(sql)
+        },
+        transaction: pixivConnection.transaction,
+        close: () => pixivConnection.close(),
+    }
+    bindLocalMatchCore(database, coreDatabase)
+
+    /**
+     * 为上游已删除/不可见的作品写入最小本地资料行。
+     *
+     * 本地相册仍保留原图；若不落行，Pixiv 作品库、查看器详情与同步统计都会把它当成缺失。
+     * 行状态标记 missing，界面提示「已删除或不可见」，但本地页、封面与详情仍可正常读取。
+     *
+     * @param illustId 作品 ID
+     * @returns 无
+     */
+    function recordMissingWork(illustId: string): void {
+        const existing = database
+            .prepare('SELECT 1 AS found FROM main.pixiv_illusts WHERE illust_id = ?')
+            .get(illustId)
+        if (existing !== undefined) {
+            return
+        }
+        let pageCount = 1
+        for (const pageIndex of localPagesOf(database, illustId).keys()) {
+            pageCount = Math.max(pageCount, pageIndex + 1)
+        }
+        const nowSec = Math.floor(Date.now() / 1000)
+        database
+            .prepare(
+                `INSERT OR IGNORE INTO main.pixiv_illusts (
+                    illust_id, title, user_name, user_id, page_count, thumb_url, fetched_at,
+                    status, updated_at, illust_type, create_date, width, height, x_restrict,
+                    sanity_level, stats_json, description, origin, has_local_ever,
+                    local_first_seen_at, local_last_seen_at
+                 ) VALUES (?, '', '', NULL, ?, NULL, ?, 'missing', ?, 'illust', NULL, NULL,
+                    NULL, 0, 1, '{}', '', 'local', 1, ?, ?)`,
+            )
+            .run(illustId, pageCount, nowSec, nowSec, nowSec, nowSec)
+    }
 
     const settingsStore = getSettingsStore(dataDir)
     configurePixivConnection(settingsStore.get('pixiv.connection'))
     configurePixivLanguage(settingsStore.get('appearance.language'))
-    // 旧布局的图片与 JSON 缓存都能联网重建：升级时直接删除，不做迁移。
-    cleanupLegacyPixivData(dataDir)
     configurePixivOnlineCache(dataDir)
     logger.info(`Pixiv request proxy: ${describePixivRequestRoute()}`)
     const unsubscribeSettings = settingsStore.subscribe((settings, changed) => {
@@ -218,36 +298,125 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         if (changed.includes('appearance.language')) {
             configurePixivLanguage(settings.language)
         }
+        if (changed.includes('pixiv.syncPaused')) {
+            emitPixivSync(pixivQueueRunning)
+            // 恢复同步时不必等下一次轮询，立刻接着处理队列。
+            if (!isSyncPaused()) {
+                scheduleSyncKick(0)
+            }
+        }
+        if (changed.includes('pixiv.syncPace')) {
+            // 节奏档位决定客户端限速与并发：重建后台通道，下一次请求按新档位放行。
+            clientLanes.background.delete(dataDir)
+            scheduleSyncKick(0)
+        }
     })
     effects.push(() => unsubscribeSettings)
 
     const pixivImageCache = createPixivImageCache({
         dataDir,
-        database,
         // 每次取图按当前连接方式解析 fetch：注册时固定 `pixivFetch()` 会让运行期切换代理/镜像不生效（PIX-10）。
         fetchFactory: () => pixivFetch(),
         imageHost: () => settingsStore.get('pixiv.imageHost'),
         events: (event) => {
             emit(event)
         },
+        onError: (error) => {
+            logger.debug('Pixiv image index flush failed', {
+                error: error instanceof Error ? error.message : String(error),
+            })
+        },
     })
 
     /** 引擎事件序号；pixiv.refresh 与 pixiv.image 共用单调递增序。 */
     let refreshEventSeq = 0
+    /** Pixiv 同步进度事件序号。 */
+    let syncEventSeq = 0
+    /** 后台同步批次是否正在执行。 */
+    let pixivQueueRunning = false
+    /** 同步唤醒定时器；已有排队时复用。 */
+    let syncKickTimer: ReturnType<typeof setTimeout> | null = null
+    /** 限流冷却截止时间（毫秒）；冷却期间跳过同步请求。 */
+    let syncCooldownUntil = 0
+
+    /**
+     * 尽快唤醒一次后台同步队列检查。
+     *
+     * @param delayMs 延迟毫秒
+     * @returns 无
+     */
+    function scheduleSyncKick(delayMs: number): void {
+        if (syncKickTimer !== null) {
+            return
+        }
+        syncKickTimer = setTimeout(
+            () => {
+                syncKickTimer = null
+                void drainPixivQueue()
+            },
+            Math.max(0, delayMs),
+        )
+        syncKickTimer.unref?.()
+    }
+
+    /**
+     * 判断用户是否暂停了后台 Pixiv 同步。
+     *
+     * @returns 已暂停时为 true
+     */
+    function isSyncPaused(): boolean {
+        return getSettingsStore(dataDir).get('pixiv.syncPaused') === true
+    }
+
+    /**
+     * 广播 Pixiv 本地资料同步进度快照。
+     *
+     * @param active 当前批次是否仍在执行
+     * @param stats 可选的增量快照；省略时重新读取本地进度
+     * @returns 无
+     */
+    function emitPixivSync(
+        active: boolean,
+        stats?: {
+            readonly total: number
+            readonly linked: number
+            readonly pending: number
+            readonly failed: number
+        },
+    ): void {
+        const snapshot = stats ?? readPixivSyncCounts(database)
+        syncEventSeq += 1
+        emit({
+            type: 'pixiv.sync',
+            seq: syncEventSeq,
+            total: snapshot.total,
+            linked: snapshot.linked,
+            pending: snapshot.pending,
+            failed: snapshot.failed,
+            active,
+            paused: isSyncPaused(),
+            at: Date.now(),
+        })
+    }
 
     /**
      * 广播 Pixiv 本地数据变化，让渲染层重读对应列表。
      *
      * @param reason 变化原因
      * @param albumId 相关相册；与相册无关时为 null
+     * @param scope 刷新范围；作品资料首次入库只推进作品库代次，避免重算作者/标签聚合
      * @returns 无
      */
-    function emitPixivRefresh(reason: string, albumId: string | null): void {
+    function emitPixivRefresh(
+        reason: string,
+        albumId: number | null,
+        scope: 'works' | 'all' = 'all',
+    ): void {
         refreshEventSeq += 1
         emit({
             type: 'pixiv.refresh',
             seq: refreshEventSeq,
-            scope: 'all',
+            scope,
             albumId,
             reason,
             at: Date.now(),
@@ -295,20 +464,22 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
             })
     }
 
-    // 登录状态下启动即补一轮：之前同步过作品但图片还没落盘的记录会在这里补齐。
-    if (readPixivStatus(dataDir).configured) {
-        // 启动先让首屏与在线列表跑起来，再在后台慢慢补图。
-        setTimeout(syncProfileImages, 5_000).unref()
-    }
+    // 凭据解密与补图延后到启动稳定后：不在引擎创建路径触发 DPAPI，也不抢首屏 I/O。
+    const startupImageSyncTimer = setTimeout(() => {
+        if (readPixivStatus(dataDir).configured) {
+            syncProfileImages()
+        }
+    }, 8_000)
+    startupImageSyncTimer.unref?.()
+    effects.push(() => () => clearTimeout(startupImageSyncTimer))
     effects.push(() => () => {
-        clearPixivOnlineCache()
         resetPixivClient(dataDir)
     })
 
     // 同一资产在进程内复用同一签名地址，渲染层才能命中磁盘缓存。
     const coverUrlCache = new Map<string, { url: string; expiresAt: number }>()
-    /** 封面用第一条本地资产的 1024 档缩略图签名地址；缺失档位由引擎就近回退。 */
-    const pixivCoverUrl = (albumId: string, seq: number): string | null => {
+    /** 封面用第一条本地资产的 1200 档大图签名地址；缺失档位由引擎就近回退。 */
+    const pixivCoverUrl = (albumId: number, seq: number): string | null => {
         const key = `${albumId}:${String(seq)}`
         const now = Date.now()
         const cached = coverUrlCache.get(key)
@@ -317,7 +488,7 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         }
         const url = signMediaUrl(
             mediaSecret,
-            { kind: 'thumb', albumId, seq, size: 1024 },
+            { kind: 'thumb', albumId, seq, size: thumbLargeSize },
             mediaUrlTtl,
         )
         coverUrlCache.set(key, { url, expiresAt: now + mediaUrlTtl })
@@ -386,471 +557,12 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         return Number.isInteger(value) && value >= 0 ? value : 0
     }
 
-    /**
-     * 后台同步相册 Pixiv 元数据。
-     *
-     * @param taskId 任务 ID
-     * @param albumId 相册 ID
-     * @param seqs 限定资产序号
-     * @param limit 单批大小
-     * @param downloadMissingPages 是否下载缺失分P
-     * @returns 无
-     */
-    function launchPixivSync(
-        taskId: string,
-        albumId: string,
-        seqs: number[] | undefined,
-        limit: number | undefined,
-        downloadMissingPages: boolean,
-    ): void {
-        try {
-            taskCenter.start(taskId)
-        } catch (error) {
-            logger.error(
-                'Pixiv sync failed to start',
-                error instanceof Error ? error.message : error,
-            )
-            taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-            return
-        }
-        logger.info(`Pixiv request proxy: ${describePixivRequestRoute()}`)
-        const signal = taskCenter.signal(taskId)
-        let lastSyncStage: string | undefined
-        void (async () => {
-            try {
-                const result = await syncAlbumPixiv({
-                    database,
-                    dataDir,
-                    albumId,
-                    seqs,
-                    limit,
-                    prefetchDetails: true,
-                    prefetchLanes: pixivPaceProfile(
-                        settingsStore.get('pixiv.syncPace') as string | undefined,
-                    ).lanes,
-                    downloadMissingPages,
-                    deviceId: getOrCreateMachineId(dataDir),
-                    signal,
-                    waitIfPaused: () => taskCenter.waitIfPaused(taskId, signal),
-                    autoBookmarkAfterDownload: settingsStore.get('pixiv.autoBookmarkAfterDownload'),
-                    logger,
-                    onProgress: (progress) => {
-                        const stage = progress.stage
-                        const force = stage !== undefined && stage !== lastSyncStage
-                        if (stage !== undefined) {
-                            lastSyncStage = stage
-                        }
-                        taskCenter.reportProgress(
-                            taskId,
-                            progress.done,
-                            progress.total,
-                            progress.current,
-                            force,
-                        )
-                    },
-                })
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                if (result.truncated) {
-                    // 熔断是「部分完成」而不是成功：进度停在真实处理数，断点已保存，可继续同步。
-                    taskCenter.partial(taskId, result, result.processed ?? 0)
-                    return
-                }
-                taskCenter.complete(taskId, result)
-                // 相册同步只补已有作品的元数据与缺页：同步的就是自动下载目标相册时，
-                // 顺手把资料库里还没有本地副本的作品补进来，作品数才会真的增长。
-                if (albumId === pixivDownloadAlbumId()) {
-                    startPixivLibraryFill()
-                }
-            } catch (error) {
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                logger.error('Pixiv sync failed', error instanceof Error ? error.message : error)
-                // 认证失效是终态：直接落脚在「重新登录」，不要再走熔断/重试。
-                if (error instanceof AppError && error.code === 'UNAUTHORIZED') {
-                    taskCenter.fail(taskId, 'PIXIV_AUTH_REQUIRED')
-                    return
-                }
-                taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-            } finally {
-                const settled = taskCenter.get(taskId)
-                if (settled && !isTerminalTaskStatus(settled.status)) {
-                    taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-                }
-            }
-        })().catch((error: unknown) => {
-            logger.error(
-                'Pixiv sync background task failed unexpectedly',
-                error instanceof Error ? error.message : error,
-            )
-        })
-    }
-
-    /**
-     * 后台补全本地缺失的 Pixiv 资产。
-     *
-     * @param taskId 任务 ID
-     * @param albumId 相册 ID
-     * @param body 补全请求
-     * @returns 无
-     */
-    function launchPixivRestore(
-        taskId: string,
-        albumId: string,
-        body: {
-            seqs?: readonly number[]
-            target: 'thumb' | 'original'
-            minIntervalMs?: number
-        },
-    ): void {
-        try {
-            taskCenter.start(taskId)
-        } catch (error) {
-            logger.error(
-                'Pixiv restore failed to start',
-                error instanceof Error ? error.message : error,
-            )
-            taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-            return
-        }
-        const signal = taskCenter.signal(taskId)
-        taskCenter.progress(taskId, 0)
-        void (async () => {
-            let failed = 0
-            try {
-                const result = await restorePixivMissing({
-                    database,
-                    dataDir,
-                    albumId,
-                    target: body.target,
-                    ...(body.seqs === undefined ? {} : { seqs: body.seqs }),
-                    signal,
-                    onProgress: (done, total, current) => {
-                        taskCenter.progress(taskId, done, total)
-                        taskCenter.setCurrent(taskId, current)
-                    },
-                    onError: (illustId, error) => {
-                        failed += 1
-                        logger.warn('Pixiv restore single page failed', {
-                            illustId,
-                            detail: error instanceof Error ? error.message : error,
-                        })
-                    },
-                })
-                const filled = pixivRestoreResultSchema.parse({
-                    works: result.works,
-                    linked: result.linked,
-                    downloaded: result.downloaded,
-                    failed: Math.max(result.failed, failed),
-                    skipped: 0,
-                    fileMissing: result.fileMissing,
-                    thumbs: result.linked,
-                    originals: body.target === 'original' ? result.downloaded : 0,
-                })
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                taskCenter.complete(taskId, filled)
-            } catch (error) {
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                logger.error('Pixiv restore failed', error instanceof Error ? error.message : error)
-                taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-            } finally {
-                const settled = taskCenter.get(taskId)
-                if (settled && !isTerminalTaskStatus(settled.status)) {
-                    taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-                }
-            }
-        })().catch((error: unknown) => {
-            logger.error(
-                'Pixiv restore background task failed unexpectedly',
-                error instanceof Error ? error.message : error,
-            )
-        })
-    }
-
-    /**
-     * 按需轻量更新 Pixiv 资料库。
-     *
-     * 不创建任务、不写任务进度、不进任务中心：只在用户手动触发时做一轮增量翻页，
-     * 同一时间的重复触发复用同一次在途请求；失败只记录日志并回传调用方，
-     * 已缓存的本地数据保持不变。
-     *
-     * @returns 本次同步结果
-     */
-    let librarySyncInFlight: ReturnType<typeof syncPixivLibrary> | null = null
-    function requestPixivLibrarySync(signal?: AbortSignal): ReturnType<typeof syncPixivLibrary> {
-        if (librarySyncInFlight !== null) {
-            return librarySyncInFlight
-        }
-        const run = (async () => {
-            try {
-                const result = await syncPixivLibrary({
-                    database,
-                    dataDir,
-                    logger,
-                    ...(signal === undefined ? {} : { signal }),
-                })
-                clearPixivOnlineCache()
-                logger.info('Pixiv library lightweight sync completed', {
-                    synced: result.synced,
-                    skipped: result.skipped,
-                    complete: result.complete,
-                })
-                // 资料库可能刚写入新的头像/推荐图地址，后台补一轮本地缓存。
-                syncProfileImages()
-                // 元数据入库不等于本地有图：开了自动下载就把资料库里还缺副本的作品补进相册。
-                startPixivLibraryFill()
-                return result
-            } catch (error) {
-                logger.warn('Pixiv library lightweight sync failed', {
-                    message: error instanceof Error ? error.message : String(error),
-                })
-                throw error
-            }
-        })()
-        librarySyncInFlight = run
-        void run
-            .finally(() => {
-                if (librarySyncInFlight === run) {
-                    librarySyncInFlight = null
-                }
-            })
-            .catch(() => undefined)
-        return run
-    }
-
-    /** 自动下载的目标相册；未选择时为空串。 */
-    function pixivDownloadAlbumId(): string {
-        const albumId = settingsStore.get('pixiv.downloadAlbumId')
-        return typeof albumId === 'string' ? albumId.trim() : ''
-    }
-
-    /**
-     * 判断是否需要补一轮本地作品。
-     *
-     * 只有打开「同步时自动下载新收藏」并选好目标相册才补图；除此之外
-     * 同步只写元数据，绝不因为一次同步悄悄往相册里堆几百件原图。
-     *
-     * @returns 需要补图时返回 true
-     */
-    function shouldFillLibrary(): boolean {
-        return (
-            settingsStore.get('pixiv.autoDownloadBookmarked') === true &&
-            pixivDownloadAlbumId().length > 0
-        )
-    }
-
-    /**
-     * 在资料库同步之后补一轮本地作品。
-     *
-     * 独立成一个任务：补图要逐件下原图，耗时远大于翻页同步，塞进同步任务
-     * 会让前端等待超时，也没法单独取消。
-     *
-     * @returns 无
-     */
-    function startPixivLibraryFill(): void {
-        if (!shouldFillLibrary()) {
-            return
-        }
-        const albumId = pixivDownloadAlbumId()
-        if (countMissingLibraryWorks(database, albumId) === 0) {
-            return
-        }
-        // 已有在跑的补图任务就复用，避免连续同步堆出多个下载队列。
-        const running = taskCenter
-            .list()
-            .items.find((item) => item.type === 'pixiv-fill' && !isTerminalTaskStatus(item.status))
-        if (running) {
-            return
-        }
-        const task = taskCenter.create({ type: 'pixiv-fill', albumId })
-        launchPixivLibraryFill(task.id)
-    }
-
-    /**
-     * 后台把资料库里还没有本地副本的作品下载进相册。
-     *
-     * @param taskId 任务 ID
-     * @returns 无
-     */
-    function launchPixivLibraryFill(taskId: string): void {
-        const albumId = pixivDownloadAlbumId()
-        if (albumId.length === 0) {
-            taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-            return
-        }
-        try {
-            taskCenter.start(taskId)
-        } catch (error) {
-            logger.error(
-                'Pixiv local fill failed to start',
-                error instanceof Error ? error.message : error,
-            )
-            taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-            return
-        }
-        logger.info(`Pixiv request proxy: ${describePixivRequestRoute()}`)
-        const signal = taskCenter.signal(taskId)
-        void (async () => {
-            try {
-                const result = await fillMissingLibraryWorks({
-                    database,
-                    dataDir,
-                    albumId,
-                    client: await pixivClientFor(dataDir, 'background'),
-                    ugoiraToGif: settingsStore.get('pixiv.ugoiraToGif') !== false,
-                    bookmarkAfter: false,
-                    deviceId: getOrCreateMachineId(dataDir),
-                    signal,
-                    waitIfPaused: () => taskCenter.waitIfPaused(taskId, signal),
-                    logger,
-                    onProgress: (done, total, current) => {
-                        taskCenter.reportProgress(taskId, done, total, current)
-                    },
-                })
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                taskCenter.complete(taskId, result)
-                emitPixivRefresh('library-fill', albumId)
-                logger.info('Pixiv local fill completed', { ...result })
-            } catch (error) {
-                if (signal.aborted) {
-                    taskCenter.cancel(taskId)
-                    return
-                }
-                logger.error(
-                    'Pixiv local fill failed',
-                    error instanceof Error ? error.message : error,
-                )
-                taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-            } finally {
-                const settled = taskCenter.get(taskId)
-                if (settled && !isTerminalTaskStatus(settled.status)) {
-                    taskCenter.fail(taskId, 'PIXIV_SYNC_FAILED')
-                }
-            }
-        })().catch((error: unknown) => {
-            logger.error(
-                'Pixiv library fill background task failed unexpectedly',
-                error instanceof Error ? error.message : error,
-            )
-        })
-    }
-
-    /**
-     * 按任务载荷重启中断的 Pixiv 任务。
-     *
-     * @param task 中断任务
-     * @returns 无
-     */
-    const relaunchTask = (task: TaskSummary): void => {
-        if (task.type === 'pixiv-sync') {
-            const payload = task.payload as {
-                seqs?: unknown
-                limit?: unknown
-                downloadMissingPages?: unknown
-            } | null
-            const seqs = Array.isArray(payload?.seqs)
-                ? (payload.seqs as unknown[]).filter(
-                      (value): value is number => typeof value === 'number',
-                  )
-                : undefined
-            const limit =
-                typeof payload?.limit === 'number' && payload.limit > 0 ? payload.limit : undefined
-            if (!task.albumId) {
-                throw new AppError('CONFLICT', 'Pixiv 同步任务缺少相册')
-            }
-            launchPixivSync(
-                task.id,
-                task.albumId,
-                seqs,
-                limit,
-                payload?.downloadMissingPages === true,
-            )
-            return
-        }
-        if (task.type === 'pixiv-restore') {
-            const payload = task.payload as {
-                seqs?: unknown
-                target?: unknown
-                minIntervalMs?: unknown
-            } | null
-            const seqs = Array.isArray(payload?.seqs)
-                ? (payload.seqs as unknown[]).filter(
-                      (value): value is number => typeof value === 'number',
-                  )
-                : undefined
-            if (!task.albumId) {
-                throw new AppError('CONFLICT', 'Pixiv 缺失补全任务缺少相册')
-            }
-            launchPixivRestore(task.id, task.albumId, {
-                ...(seqs === undefined ? {} : { seqs }),
-                target: payload?.target === 'original' ? 'original' : 'thumb',
-                ...(typeof payload?.minIntervalMs === 'number'
-                    ? { minIntervalMs: payload.minIntervalMs }
-                    : {}),
-            })
-            return
-        }
-        if (task.type === 'pixiv-fill') {
-            launchPixivLibraryFill(task.id)
-        }
-    }
-    const unregisterLauncher = registerTaskLauncher('pixiv-sync', relaunchTask)
-    effects.push(() => unregisterLauncher)
-    const unregisterRestore = registerTaskLauncher('pixiv-restore', relaunchTask)
-    effects.push(() => unregisterRestore)
-    const unregisterFill = registerTaskLauncher('pixiv-fill', relaunchTask)
-    effects.push(() => unregisterFill)
-
-    // 相册被删除或解除关联时清理模块自有表与不再被引用的本地缓存；
-    // 引擎不认识这些表，模块必须自己兜住孤儿行。
     const unsubscribeDeleted = onAlbumDeleted((albumId) => {
-        void cleanupUnlinkedAlbum({
-            database,
-            cache: pixivImageCache,
-            albumId,
-        })
-            .then((result) => {
-                database.prepare('DELETE FROM pixiv_marks WHERE album_id = ?').run(albumId)
-                database.prepare('DELETE FROM pixiv_ignored_assets WHERE album_id = ?').run(albumId)
-                database.prepare('DELETE FROM pixiv_fill_retries WHERE album_id = ?').run(albumId)
-                logger.debug('Pixiv album delete cleanup completed', { albumId, ...result })
-                emitPixivRefresh('album.deleted', albumId)
-            })
-            .catch((error: unknown) => {
-                logger.debug('Pixiv album delete cleanup failed', { albumId, error })
-            })
+        emitPixivRefresh('album.deleted', albumId)
     })
     effects.push(() => unsubscribeDeleted)
     const unsubscribeUnlinked = onAlbumUnlinked((albumId) => {
-        void cleanupUnlinkedAlbum({
-            database,
-            cache: pixivImageCache,
-            albumId,
-        })
-            .then((result) => {
-                // 解绑同样要清掉相册级 Pixiv 标记与补齐重试记录，避免残留孤儿行。
-                database.prepare('DELETE FROM pixiv_marks WHERE album_id = ?').run(albumId)
-                database.prepare('DELETE FROM pixiv_ignored_assets WHERE album_id = ?').run(albumId)
-                database.prepare('DELETE FROM pixiv_fill_retries WHERE album_id = ?').run(albumId)
-                logger.debug('Pixiv album unlink cleanup completed', { albumId, ...result })
-                emitPixivRefresh('album.unlinked', albumId)
-            })
-            .catch((error: unknown) => {
-                logger.debug('Pixiv album unlink cleanup failed', { albumId, error })
-            })
+        emitPixivRefresh('album.unlinked', albumId)
     })
     effects.push(() => unsubscribeUnlinked)
 
@@ -860,23 +572,249 @@ export function registerPixivModule(context: PixivModuleContext): () => void {
         database,
         taskCenter,
         pixivCoverUrl,
-        launchPixivSync,
-        syncPixivLibrary: requestPixivLibrarySync,
+        onWorkIngested: () => emitPixivRefresh('work.ingested', null, 'works'),
+        ...(onAssetsWritten ? { onAssetsWritten } : {}),
+        onPixivSyncKick: () => scheduleSyncKick(0),
         assertPixivImageUrl,
         pixivImageCache,
         mediaSecret,
-        ...(readQuery === undefined ? {} : { readQuery }),
+        queryPool,
         imageFailureThrottle: createFailureThrottle(60_000),
-        launchPixivRestore,
         requirePixivClient: () => pixivClientFor(dataDir),
         resetPixivClient: () => resetPixivClient(dataDir),
         toUserPage,
         userOffset,
     })
     logger.info('Pixiv routes registered')
+    // 相册自动扫描登记到 pixiv_sync_queue 的缺失作品：后台按限速拉取详情并写入 pixiv.db。
+    /** 单批同步的作品数：整批处理完立即续下一批，不再每个轮询周期只处理 5 条。 */
+    const SYNC_BATCH_SIZE = 20
+    /** 本地缺口回填只做一次，避免每个轮询周期重扫相册。 */
+    let queueBackfilled = false
+
+    /**
+     * 把本地相册里缺失详情、却不在队列中的作品补登记到同步队列。
+     *
+     * 旧版本或异常中断可能漏登记；不补齐的话同步卡片会一直显示「待同步」但队列为空，
+     * 用户看到的就是状态不明。
+     *
+     * @returns 无
+     */
+    function backfillSyncQueue(): void {
+        if (queueBackfilled) {
+            return
+        }
+        queueBackfilled = true
+        try {
+            const ids = [...localIllustIds(database)]
+            if (ids.length === 0) {
+                return
+            }
+            const queued = new Set(
+                (
+                    database.prepare('SELECT illust_id FROM pixiv_sync_queue').all() as {
+                        illust_id: string
+                    }[]
+                ).map((row) => row.illust_id),
+            )
+            const known = new Set<string>()
+            for (let start = 0; start < ids.length; start += 200) {
+                const chunk = ids.slice(start, start + 200)
+                const placeholders = chunk.map(() => '?').join(', ')
+                const rows = database
+                    .prepare(
+                        `SELECT illust_id FROM main.pixiv_illusts WHERE illust_id IN (${placeholders})`,
+                    )
+                    .all(...chunk) as { illust_id: string }[]
+                for (const row of rows) {
+                    known.add(row.illust_id)
+                }
+            }
+            const missing = ids.filter((id) => !queued.has(id) && !known.has(id))
+            if (missing.length === 0) {
+                return
+            }
+            const nowSec = Math.floor(Date.now() / 1000)
+            const insert = database.prepare(
+                'INSERT OR IGNORE INTO pixiv_sync_queue (illust_id, requested_at) VALUES (?, ?)',
+            )
+            database.transaction(() => {
+                for (const id of missing) {
+                    insert.run(id, nowSec)
+                }
+            })
+        } catch (error) {
+            logger.warn('Pixiv sync queue backfill failed', {
+                error: error instanceof Error ? error.message : String(error),
+            })
+        }
+    }
+
+    async function drainPixivQueue(): Promise<void> {
+        if (pixivQueueRunning || isSyncPaused()) {
+            return
+        }
+        if (Date.now() < syncCooldownUntil) {
+            scheduleSyncKick(syncCooldownUntil - Date.now() + 200)
+            return
+        }
+        const status = readPixivStatus(dataDir)
+        if (!status.configured || !status.loggedIn) {
+            return
+        }
+        backfillSyncQueue()
+        const hasDue = database
+            .prepare('SELECT 1 AS due FROM pixiv_sync_queue WHERE next_retry_at <= ? LIMIT 1')
+            .get(Math.floor(Date.now() / 1000))
+        if (hasDue === undefined) {
+            return
+        }
+        pixivQueueRunning = true
+        let stats = readPixivSyncCounts(database)
+        let ingested = false
+        emitPixivSync(true, stats)
+        try {
+            const client = await pixivClientFor(dataDir, 'background')
+            // 并发通道数跟同步节奏走；客户端自身负责串行预约请求时间槽，不会突破限速。
+            const lanes = Math.max(
+                1,
+                pixivPaceProfile(getSettingsStore(dataDir).get('pixiv.syncPace')).lanes,
+            )
+            let halted = false
+            while (!halted && !isSyncPaused()) {
+                const batch = database
+                    .prepare(
+                        `SELECT illust_id, attempts FROM pixiv_sync_queue
+                         WHERE next_retry_at <= ?
+                         ORDER BY requested_at ASC LIMIT ?`,
+                    )
+                    .all(Math.floor(Date.now() / 1000), SYNC_BATCH_SIZE) as {
+                    illust_id: string
+                    attempts: number
+                }[]
+                if (batch.length === 0) {
+                    break
+                }
+                let cursor = 0
+                const worker = async (): Promise<void> => {
+                    for (;;) {
+                        if (halted || isSyncPaused()) {
+                            return
+                        }
+                        const row = batch[cursor]
+                        cursor += 1
+                        if (!row) {
+                            return
+                        }
+                        try {
+                            const detail = await client.illustDetail(row.illust_id)
+                            upsertPixivWork(database, detail, Date.now())
+                            database
+                                .prepare('DELETE FROM pixiv_sync_queue WHERE illust_id = ?')
+                                .run(row.illust_id)
+                            stats = {
+                                total: stats.total,
+                                linked: Math.min(stats.total, stats.linked + 1),
+                                pending: Math.max(0, stats.pending - 1),
+                                failed:
+                                    Number(row.attempts) > 0
+                                        ? Math.max(0, stats.failed - 1)
+                                        : stats.failed,
+                            }
+                            ingested = true
+                        } catch (error) {
+                            const message =
+                                error instanceof Error ? error.message.slice(0, 300) : String(error)
+                            if (isPixivRateLimitError(error)) {
+                                // 限流时整批停下，不计惩罚次数：冷却结束后原队列继续。
+                                halted = true
+                                const waitMs = Math.max(30_000, client.rateLimitRemainingMs())
+                                syncCooldownUntil = Date.now() + waitMs
+                                logger.warn('Pixiv sync paused by rate limit', { waitMs })
+                                return
+                            }
+                            if (isTerminalPixivQueueError(error)) {
+                                // 作品已删除/无权访问或参数被拒：重试永远不会成功。
+                                // 补一条 missing 本地资料行再移出队列，本地图片仍可在作品库与详情中查看，
+                                // 只是标记为上游不可见，不再无限重试。
+                                const wasFailed = Number(row.attempts) > 0
+                                recordMissingWork(row.illust_id)
+                                database
+                                    .prepare('DELETE FROM pixiv_sync_queue WHERE illust_id = ?')
+                                    .run(row.illust_id)
+                                stats = {
+                                    total: stats.total,
+                                    linked: Math.min(stats.total, stats.linked + 1),
+                                    pending: Math.max(0, stats.pending - 1),
+                                    failed: wasFailed
+                                        ? Math.max(0, stats.failed - 1)
+                                        : stats.failed,
+                                }
+                                ingested = true
+                            } else if (error instanceof AppError && error.code === 'UNAUTHORIZED') {
+                                // 登录失效是全局问题：停下本轮，不把每个作品都记成失败。
+                                halted = true
+                                logger.warn('Pixiv sync halted: authorization required')
+                                return
+                            } else {
+                                const attempts = Number(row.attempts) + 1
+                                if (attempts === 1) {
+                                    stats = { ...stats, failed: stats.failed + 1 }
+                                }
+                                const delaySec = Math.min(3600, 60 * 2 ** Math.min(attempts, 6))
+                                database
+                                    .prepare(
+                                        `UPDATE pixiv_sync_queue
+                                         SET attempts = ?, next_retry_at = ?, last_error = ?
+                                         WHERE illust_id = ?`,
+                                    )
+                                    .run(
+                                        attempts,
+                                        Math.floor(Date.now() / 1000) + delaySec,
+                                        message,
+                                        row.illust_id,
+                                    )
+                            }
+                        }
+                        emitPixivSync(true, stats)
+                    }
+                }
+                await Promise.all(
+                    Array.from({ length: Math.min(lanes, batch.length) }, () => worker()),
+                )
+            }
+        } catch (error) {
+            logger.warn('Pixiv sync queue failed', {
+                error: error instanceof Error ? error.message : String(error),
+            })
+        } finally {
+            pixivQueueRunning = false
+            emitPixivSync(false)
+            if (ingested) {
+                emitPixivRefresh('sync.ingested', null, 'works')
+            }
+            if (syncCooldownUntil > Date.now()) {
+                scheduleSyncKick(syncCooldownUntil - Date.now() + 200)
+            }
+        }
+    }
+    const queueTimer = setInterval(() => {
+        void drainPixivQueue()
+    }, 5_000)
+    queueTimer.unref?.()
+    effects.push(() => clearInterval(queueTimer))
+    effects.push(() => {
+        if (syncKickTimer !== null) {
+            clearTimeout(syncKickTimer)
+            syncKickTimer = null
+        }
+    })
+    // 启动后主动检查一次队列：不必等第一个轮询周期，登录后的待同步作品能立刻开始。
+    scheduleSyncKick(1_500)
     return () => {
         for (const off of effects) {
             off()
         }
+        database.close()
     }
 }

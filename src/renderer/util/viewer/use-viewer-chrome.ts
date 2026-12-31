@@ -7,6 +7,7 @@ import type { AssetSummary } from '../../contracts'
 import { t } from '../i18n'
 import { pickThumbUrl } from '../thumbnail-lod'
 import { viewerMediaTier } from '../visuals'
+import { thumbLargeSize } from '../../contracts/thumbnail-sizes'
 import type { ViewerChromeCapability } from '../../components/viewer/viewer-capabilities'
 
 /** 工具条能力依赖。 */
@@ -59,10 +60,7 @@ export function useViewerChrome(options: ViewerChromeOptions) {
             return { backgroundImage: 'none' }
         }
         const url =
-            pickThumbUrl(
-                asset,
-                viewerMediaTier(options.devicePixelRatio.value > 1.5 ? 4096 : 2048),
-            ) ??
+            pickThumbUrl(asset, viewerMediaTier(thumbLargeSize)) ??
             asset.thumbUrl ??
             asset.previewUrl ??
             asset.originalUrl

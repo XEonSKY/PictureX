@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 import {
     AppError,
@@ -12,6 +12,7 @@ import { detectMedia, previewImport } from '../data/import'
 import { listDirectory, statPath } from '../data/fs'
 import { type TaskCenter } from '../data/jobs'
 import { type Router } from '../../renderer/contracts'
+import { getAlbumRecord } from '../data/album/registry'
 
 /**
  * 目录浏览、导入预览与导入任务路由。
@@ -23,7 +24,7 @@ export interface ImportRouteDeps {
     taskCenter: TaskCenter
     launchImport: (
         taskId: string,
-        albumId: string,
+        albumId: number,
         sourceRoot: string,
         sources?: readonly string[],
         importOptions?: {
@@ -40,14 +41,22 @@ export interface ImportRouteDeps {
  *
  * @param sourceRoot 主源
  * @param sources 额外源
+ * @param signal 取消信号
  * @returns 无
  * @throws {AppError} 源不存在或单文件不是媒体时抛出 BAD_REQUEST
  */
-function assertImportSources(sourceRoot: string, sources: readonly string[]): void {
+async function assertImportSources(
+    sourceRoot: string,
+    sources: readonly string[],
+    signal?: AbortSignal,
+): Promise<void> {
     for (const source of [sourceRoot, ...sources]) {
-        let stats: ReturnType<typeof statSync>
+        if (signal?.aborted === true) {
+            throw new AppError('UNAVAILABLE', '请求已取消')
+        }
+        let stats: Awaited<ReturnType<typeof stat>>
         try {
-            stats = statSync(source)
+            stats = await stat(source)
         } catch {
             throw new AppError('BAD_REQUEST', `导入源不存在：${source}`)
         }
@@ -77,16 +86,14 @@ export function registerImportRoutes(router: Router, deps: ImportRouteDeps): voi
     router.on(statPathRoute, async (ctx) => statPath(ctx.body.path))
 
     router.on(previewImportRoute, async (ctx) => {
-        const album = database
-            .prepare('SELECT id, kind FROM albums WHERE id = ?')
-            .get(ctx.body.albumId) as { id: string; kind: string } | undefined
+        const album = getAlbumRecord(database, ctx.body.albumId)
         if (!album) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }
-        if (album.kind === 'linked') {
+        if (album.type === 'link') {
             throw new AppError('CONFLICT', '关联文件夹不支持导入，文件不会被写入源目录')
         }
-        assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [])
+        await assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [], ctx.signal)
         return previewImport(
             database,
             ctx.body.albumId,
@@ -96,21 +103,25 @@ export function registerImportRoutes(router: Router, deps: ImportRouteDeps): voi
         )
     })
 
-    router.on(startImportRoute, (ctx) => {
-        const row = database
-            .prepare('SELECT root_path, kind FROM albums WHERE id = ?')
-            .get(ctx.body.albumId) as { root_path: string; kind: string } | undefined
+    router.on(startImportRoute, async (ctx) => {
+        const row = getAlbumRecord(database, ctx.body.albumId)
         if (!row) {
             throw new AppError('NOT_FOUND', '相册不存在')
         }
-        if (row.kind === 'linked') {
+        if (row.type === 'link') {
             throw new AppError('CONFLICT', '关联文件夹不支持导入，文件不会被写入源目录')
         }
-        if (!row.root_path) {
+        if (!row.path) {
             throw new AppError('CONFLICT', '相册尚未绑定本地目录')
         }
-        assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [])
+        await assertImportSources(ctx.body.sourceRoot, ctx.body.sources ?? [], ctx.signal)
         const importOptions = ctx.body.options ?? { onDuplicate: 'auto' as const }
+        // 同一相册同一时刻只推进一个导入；重复拖放/按钮并发在主进程侧合并，
+        // 避免渲染层任务事件尚未到达时产生第二个任务并撞写锁。
+        const active = taskCenter.findActive('import', ctx.body.albumId)
+        if (active) {
+            return { taskId: active.id }
+        }
         const task = taskCenter.create({
             type: 'import',
             albumId: ctx.body.albumId,

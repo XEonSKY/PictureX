@@ -4,7 +4,6 @@ import { extname, join, relative, resolve } from 'node:path'
 const repoRoot = resolve(import.meta.dirname, '..')
 const allowedTopLevelDirs = new Set([
     '.agents',
-    '.dev',
     // 本地工具目录，已在 .gitignore 中忽略。
     '.workbuddy',
     '.screenshots',
@@ -21,6 +20,8 @@ const allowedTopLevelDirs = new Set([
     'docs',
     'node_modules',
     'scripts',
+    // Windows 资源管理器缩略图组件与安装助手的 Rust 源码。
+    'native',
 ])
 const allowedTopLevelFiles = new Set([
     // git worktree 的 .git 是指向主仓库的文本文件，克隆里则是目录。
@@ -49,11 +50,11 @@ const allowedTopLevelFiles = new Set([
     'electron-builder.yml',
     'electron.vite.config.ts',
     'index.html',
+    'viewer.html',
     'vitest.config.ts',
 ])
 const ignoredDirs = new Set([
     '.agents',
-    '.dev',
     '.git',
     '.vitepress',
     '.workbuddy',

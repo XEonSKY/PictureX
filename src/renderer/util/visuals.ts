@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue'
+import { thumbMediumSize, type ThumbnailTier } from '../contracts/thumbnail-sizes'
 
 /** 视觉档位：full 完整材质，performance 关闭重效果并降低媒体档位。 */
 export type VisualsMode = 'full' | 'performance'
@@ -18,16 +19,16 @@ export function setVisualsMode(mode: VisualsMode): void {
 }
 
 /** performance 档下调查看器媒体档位，控制解码峰值内存。 */
-const VIEWER_PERFORMANCE_TIER = 1024
+const VIEWER_PERFORMANCE_TIER = thumbMediumSize
 
 /** 查看器允许的缩略图档位。 */
-export type ViewerLodSize = 64 | 256 | 1024 | 2048 | 4096
+export type ViewerLodSize = ThumbnailTier
 
 /**
  * 按当前视觉档位取查看器媒体档位。
  *
  * @param tier full 档目标档位（通常按 devicePixelRatio 决定）
- * @returns performance 档固定 1024，其余原样返回
+ * @returns performance 档固定使用 540 中图，其余原样返回
  */
 export function viewerMediaTier(tier: ViewerLodSize): ViewerLodSize {
     return visualsMode.value === 'performance' ? VIEWER_PERFORMANCE_TIER : tier

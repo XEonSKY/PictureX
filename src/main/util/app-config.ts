@@ -42,7 +42,7 @@ export function readAppConfig(configDir: string): AppConfig {
 /**
  * 只切换数据目录指针。
  *
- * 设置由引擎进程维护，主进程手里那份快照可能已经过期；整份写回会把引擎刚保存的
+ * 设置由内核维护，主进程手里那份快照可能已经过期；整份写回会把内核刚保存的
  * 设置回退掉，所以这里只改 `dataDir`，其余字段沿用磁盘值。
  *
  * @param configDir Electron 数据目录

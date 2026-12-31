@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { AlbumSummary } from '../../contracts'
-import { PxButton, PxDialog, PxIcon } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxDialog from '../../design-system/components/PxDialog.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 import { removeAlbum } from '../../util/engine'
 import { t } from '../../util/i18n'
 import ExportDialog from '../ExportDialog.vue'
@@ -25,7 +27,7 @@ const emit = defineEmits<{
     /** 已按外部请求打开移除确认框。 */
     'remove-opened': []
     /** 相册已移除。 */
-    removed: [albumId: string]
+    removed: [albumId: number]
 }>()
 
 /** 导出对话框开关。 */
@@ -135,5 +137,6 @@ async function submitRemove(): Promise<void> {
     margin: var(--px-space-8) 0 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

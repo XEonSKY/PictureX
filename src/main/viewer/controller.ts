@@ -389,9 +389,10 @@ export function createViewerController(options: ViewerHostOptions): ViewerContro
         })
         options.hardenWebContents(viewer.webContents)
         options.watchDiagnostics(viewer)
+        // 独立查看器使用轻入口 viewer.html，不再加载主应用 App.vue 与整包首屏资源。
         const entryUrl = options.rendererUrl
-            ? `${options.rendererUrl}?${params.toString()}`
-            : `app://shell?${params.toString()}`
+            ? `${options.rendererUrl.replace(/\/$/, '')}/viewer.html?${params.toString()}`
+            : `app://shell/viewer.html?${params.toString()}`
         // loadURL 失败必须记日志而非裸 void 丢弃，否则查看器白屏无从定位（SEC-10）。
         void viewer.loadURL(entryUrl).catch((error: unknown) => {
             mainLogger.error('[viewer] window failed to load', {

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { PxButton, PxIcon, PxPixivLogo } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxPixivLogo from '../../design-system/components/PxPixivLogo.vue'
 
 /** 分类图标：按设置分区 ID 取，未知分类回落到设置齿轮。 */
 const categoryIcons = {
@@ -350,6 +352,7 @@ function onGroupClick(item: NavItem): void {
         padding-inline: var(--px-space-12);
         border-radius: var(--px-radius-12);
         font-size: var(--px-font-size-14);
+        line-height: 20px;
     }
 
     /* 分组头：整行是一个按钮，箭头贴在行尾表示展开状态。 */

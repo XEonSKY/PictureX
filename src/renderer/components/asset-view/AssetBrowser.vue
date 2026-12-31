@@ -21,7 +21,7 @@ const props = withDefaults(
         /** 缩略图版本号 */
         thumbRevision?: number
         /** 宿主相册 id */
-        albumId?: string
+        albumId?: number
         /** 受控选中集合（资产 ID） */
         selectedIds?: string[]
         /** 当前窗口在完整列表中的起始下标 */
@@ -33,7 +33,7 @@ const props = withDefaults(
         loadingMore: false,
         total: undefined,
         thumbRevision: 0,
-        albumId: '',
+        albumId: 0,
         selectedIds: undefined,
         startIndex: 0,
     },
@@ -48,7 +48,6 @@ const emit = defineEmits<{
     'selection-change': [ids: string[]]
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
-    'thumbs-warmed': []
     /** 请求直接跳到完整列表的某个下标 */
     seek: [index: number]
 }>()
@@ -79,7 +78,6 @@ const innerProps = computed(() => ({
         @selection-change="emit('selection-change', $event)"
         @context-menu="emit('context-menu', $event)"
         @load-more="emit('load-more')"
-        @thumbs-warmed="emit('thumbs-warmed')"
         @seek="emit('seek', $event)"
     />
 </template>

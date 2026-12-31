@@ -183,5 +183,6 @@ onBeforeUnmount(() => {
     border-radius: var(--px-radius-8);
     background: var(--px-color-media-stage-deep);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 </style>

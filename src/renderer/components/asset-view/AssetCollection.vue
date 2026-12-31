@@ -1,12 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import {
-    attachOverlayScrollbar,
-    PxIcon,
-    PxIconButton,
-    PxSpin,
-    type OverlayScrollbar,
-} from '../../design-system'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
+import { attachOverlayScrollbar } from '../../design-system/scrollbar.ts'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import type { OverlayScrollbar } from '../../design-system/scrollbar.ts'
 import type { AssetSummary } from '../../contracts'
 import type { AssetLayout } from '../../util/asset-layout'
 import { useAssetCollectionLayout } from '../../util/asset-grid/use-asset-collection-layout'
@@ -25,8 +22,13 @@ import {
 import type { AssetListColumn } from '../../util/asset-grid/list-columns'
 import { listRowY } from '../../util/asset-grid/list-geometry'
 import type { PositionedAsset } from '../../util/asset-grid/types'
+import { matrixVisibleRange } from '../../util/asset-grid/matrix-geometry'
 import { usePreferences } from '../../util/preferences'
-import { useDevicePixelRatio } from '../../util/thumbnail-lod'
+import {
+    classifyThumbPriority,
+    useDevicePixelRatio,
+    type ThumbPriority,
+} from '../../util/thumbnail-lod'
 import { t } from '../../util/i18n'
 import AssetTile from './AssetTile.vue'
 
@@ -48,7 +50,7 @@ const props = withDefaults(
         /** 缩略图版本号 */
         thumbRevision?: number
         /** 宿主相册 id */
-        albumId?: string
+        albumId?: number
         /** 受控选中集合（资产 ID） */
         selectedIds?: string[]
         /** 当前窗口在完整列表中的起始下标 */
@@ -70,7 +72,7 @@ const props = withDefaults(
         loadingMore: false,
         total: undefined,
         thumbRevision: 0,
-        albumId: '',
+        albumId: 0,
         selectedIds: undefined,
         startIndex: 0,
         bleed: false,
@@ -91,7 +93,6 @@ const emit = defineEmits<{
     'selection-change': [ids: string[]]
     'context-menu': [payload: { asset: AssetSummary; x: number; y: number }]
     'load-more': []
-    'thumbs-warmed': []
     seek: [index: number]
 }>()
 
@@ -101,6 +102,8 @@ const { isSelected, selected, toggleSelect, selectAll, setSelection } = useAsset
     selectedIds: () => props.selectedIds,
     onSelectionChange: (ids) => emit('selection-change', ids),
 })
+
+const { strictThumbnails, lowResourceMode } = usePreferences()
 
 /** 布局几何、虚拟化窗口与滚动桥接。 */
 const {
@@ -116,12 +119,9 @@ const {
     columns,
     masonryGeometry,
     matrixMetrics,
-    windowBottom,
     contentHeight,
     onScroll,
     scrolling,
-    beyondLoaded,
-    resizing,
     visibleTiles,
     loadedTiles,
     tierWidth,
@@ -142,6 +142,7 @@ const {
     startIndex: () => props.startIndex,
     listColumns: () => props.listColumns,
     selectionEnabled: () => props.selectionEnabled,
+    lowResourceMode: () => lowResourceMode.value,
     onLoadMore: () => emit('load-more'),
     onSeek: (index) => emit('seek', index),
 })
@@ -162,32 +163,77 @@ function headerLabel(column: AssetListColumn): string {
     return column.labelKey ? t(column.labelKey) : ''
 }
 
-const { strictThumbnails } = usePreferences()
 const devicePixelRatio = useDevicePixelRatio()
 
-const { srcFor, upgradeTick } = useThumbLod({
+const { srcFor } = useThumbLod({
     layout: () => props.layout,
-    albumId: () => props.albumId,
     tileWidth: () => (tierWidth.value > 0 ? tierWidth.value : displayWidth.value),
     forceTiny: () => props.layout === 'grid' && zoom.value <= 0.5 && !strictThumbnails.value,
     strict: () => strictThumbnails.value,
     revision: () => props.thumbRevision,
-    visible: () => visibleTiles.value,
-    scrollTop,
-    viewportHeight,
-    scrolling,
-    resizing,
     devicePixelRatio,
-    onWarmed: () => emit('thumbs-warmed'),
 })
 
 /** 缩略图签名过期后的原地重签。 */
-const { tileSrc, onTileResign, resignTick } = useAssetThumbResign({ srcFor })
+const { tileSrc, onTileResign } = useAssetThumbResign({ srcFor })
 
-/** 加载中的浮动提示。 */
-const showFilling = computed(
-    () => props.hasMore && (props.loadingMore || beyondLoaded.value) && props.items.length > 0,
-)
+/**
+ * 瓦片缩略图加载优先级：可见区 high、近屏 low、远屏 lazy。
+ *
+ * @param tile 瓦片几何
+ * @returns 加载优先级
+ */
+function thumbPriority(tile: PositionedAsset): ThumbPriority {
+    return classifyThumbPriority(tile, scrollTop.value, viewportHeight.value)
+}
+
+/**
+ * 跨区跳转等待新窗口期间，为尚未加载的可见行铺骨架占位。
+ *
+ * 只覆盖可见区里不在已加载窗口范围内的行：页面不会整片空白，
+ * 也不会因为旧窗口停在远处而只剩底部一条缩略图。
+ */
+const waitingTiles = computed(() => {
+    if (
+        props.layout !== 'grid' ||
+        props.items.length === 0 ||
+        viewportHeight.value <= 0 ||
+        _totalCount.value <= 0
+    ) {
+        return []
+    }
+    const metrics = matrixMetrics.value
+    const range = matrixVisibleRange({
+        metrics,
+        scrollTop: scrollTop.value,
+        viewportHeight: viewportHeight.value,
+        overscan: 0,
+        count: _totalCount.value,
+    })
+    const firstLoadedRow = Math.floor(startIndexValue() / Math.max(1, metrics.columns))
+    const lastLoadedRow = Math.floor(
+        (startIndexValue() + props.items.length - 1) / Math.max(1, metrics.columns),
+    )
+    const tiles: { key: number; x: number; y: number; size: number }[] = []
+    for (let row = range.startRow; row < range.endRow; row += 1) {
+        if (row >= firstLoadedRow && row <= lastLoadedRow) {
+            continue
+        }
+        for (let column = 0; column < metrics.columns; column += 1) {
+            const absolute = row * metrics.columns + column
+            if (absolute >= _totalCount.value) {
+                break
+            }
+            tiles.push({
+                key: absolute,
+                x: gutter.value + column * metrics.stride,
+                y: row * metrics.stride,
+                size: metrics.tile,
+            })
+        }
+    }
+    return tiles
+})
 
 /**
  * 单张瓦片的内联定位样式。
@@ -240,7 +286,7 @@ function scrollFocusIntoView(index: number): void {
         height = tile.height
     } else if (props.layout === 'grid') {
         const row = Math.floor(absolute / columns.value)
-        top = gutter.value + row * matrixMetrics.value.stride
+        top = row * matrixMetrics.value.stride
         height = matrixMetrics.value.tile
     } else {
         top = listRowY(absolute)
@@ -387,7 +433,7 @@ const {
 })
 
 /** 矩阵缩放过渡与 Ctrl+滚轮。 */
-const { setZoom, onWheel, disposeZoom } = useAssetZoomAnimation({
+const { setZoom, attachZoomWheel, disposeZoom } = useAssetZoomAnimation({
     scroller,
     viewportHeight: () => viewportHeight.value,
     contentHeight: () => contentHeight.value,
@@ -452,6 +498,7 @@ defineExpose({ focusIndex, scrollTop, contentHeight, scrollToTop })
 let manualScrollbar: OverlayScrollbar | null = null
 
 onMounted(() => {
+    attachZoomWheel()
     if (tierWidth.value === 0) {
         tierWidth.value = displayWidth.value
     }
@@ -459,6 +506,33 @@ onMounted(() => {
     if (element && !element.classList.contains('px-scrollbar-host')) {
         manualScrollbar = attachOverlayScrollbar(element)
     }
+})
+
+// KeepAlive 缓存页移出文档时浏览器会把滚动位置归零；回到该页时按记录位置写回，
+// 否则已加载窗口停在远处而视口在顶部，整块网格看起来像空了。
+onActivated(() => {
+    const element = scroller.value
+    if (!element) {
+        return
+    }
+    const target = scrollTop.value
+    if (target <= 0) {
+        return
+    }
+    let remaining = 4
+    const restore = (): void => {
+        if (!element.isConnected) {
+            return
+        }
+        if (Math.abs(element.scrollTop - target) >= 1) {
+            element.scrollTop = target
+        }
+        remaining -= 1
+        if (remaining > 0 && Math.abs(element.scrollTop - target) >= 1) {
+            window.requestAnimationFrame(restore)
+        }
+    }
+    restore()
 })
 
 onBeforeUnmount(() => {
@@ -516,7 +590,6 @@ onBeforeUnmount(() => {
             tabindex="0"
             @scroll.passive="onScroll"
             @keydown="onKeydown"
-            @wheel="onWheel"
             @pointerdown="onScrollerPointerDown"
             @pointermove="onScrollerPointerMove"
             @pointerup="onScrollerPointerUp"
@@ -529,26 +602,20 @@ onBeforeUnmount(() => {
                 aria-multiselectable="true"
             >
                 <div
+                    v-for="tile in waitingTiles"
+                    :key="'wait:' + tile.key"
+                    class="asset-collection__waiting"
+                    :style="{
+                        width: String(tile.size) + 'px',
+                        height: String(tile.size) + 'px',
+                        transform:
+                            'translate3d(' + String(tile.x) + 'px, ' + String(tile.y) + 'px, 0)',
+                    }"
+                    aria-hidden="true"
+                />
+                <div
                     v-for="(tile, order) in visibleTiles"
                     :key="props.layout + ':' + tile.item.id"
-                    v-memo="[
-                        tile.index,
-                        tile.x,
-                        tile.y,
-                        tile.width,
-                        tile.height,
-                        isSelected(tile.item.id),
-                        tile.item.favorite,
-                        tile.item.filename,
-                        props.thumbRevision,
-                        resignTick,
-                        upgradeTick,
-                        tierWidth,
-                        devicePixelRatio,
-                        props.trash,
-                        focusIndex === tile.index,
-                        props.layout,
-                    ]"
                     class="asset-collection__tile"
                     :class="'asset-collection__tile--' + props.layout"
                     :style="tileStyle(tile, order)"
@@ -566,6 +633,8 @@ onBeforeUnmount(() => {
                         :columns="listLayout"
                         :grid-template="listLayout.template"
                         :index="tile.index"
+                        :priority="thumbPriority(tile)"
+                        :defer-load="scrolling"
                         @open="onTileOpen"
                         @toggle="onTileToggle"
                         @favorite="emit('favorite', $event)"
@@ -602,6 +671,8 @@ onBeforeUnmount(() => {
                             :compact="compactTiles"
                             :columns="null"
                             :index="tile.index"
+                            :priority="thumbPriority(tile)"
+                            :defer-load="scrolling"
                             @open="onTileOpen"
                             @toggle="onTileToggle"
                             @favorite="emit('favorite', $event)"
@@ -622,15 +693,6 @@ onBeforeUnmount(() => {
                 <div v-if="props.items.length === 0" class="asset-collection__empty">
                     <slot name="empty" />
                 </div>
-
-                <div
-                    v-if="props.loadingMore"
-                    class="asset-collection__footer"
-                    :style="{ top: String(windowBottom) + 'px' }"
-                >
-                    <PxSpin size="small" />
-                    <span>{{ t('common.loading') }}</span>
-                </div>
             </div>
 
             <div
@@ -639,11 +701,6 @@ onBeforeUnmount(() => {
                 :style="marqueeStyle"
                 aria-hidden="true"
             />
-
-            <div v-if="showFilling" class="asset-collection__filling" aria-hidden="true">
-                <PxSpin size="small" />
-                <span>{{ t('common.loading') }}</span>
-            </div>
         </div>
 
         <div

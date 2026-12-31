@@ -5,6 +5,18 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="color-scheme" content="light dark" />
         <title>PictureX</title>
+        <style>
+            html,
+            body {
+                margin: 0;
+                min-height: 100%;
+                /* 不得给 html/body 铺不透明底色：高级视觉下系统亚克力/云母要从它们后面透出来。 */
+                background: transparent;
+            }
+            #app {
+                min-height: 100vh;
+            }
+        </style>
     </head>
     <body>
         <div id="app"></div>

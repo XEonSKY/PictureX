@@ -13,6 +13,10 @@ const assetPattern = /^[0-9a-f]{8}-[0-9a-f]{12}-[0-9a-f]{8}$/
  * 生成 12 位相册 ID。
  * @returns 相册 ID
  */
+/**
+ * 公开接口。
+ * @public
+ */
 export function generateAlbumId(): string {
     return randomBytes(6).toString('hex')
 }
@@ -46,6 +50,10 @@ export function formatSeq(seq: number): string {
  * @returns 全局资产 ID
  * @throws {TypeError} 任一 ID 格式不合法时抛出
  */
+/**
+ * 公开接口。
+ * @public
+ */
 export function createAssetId(machineId: string, albumId: string, seq: number): string {
     if (!isMachineId(machineId) || !isAlbumId(albumId)) {
         throw new TypeError('ID 格式不合法')
@@ -57,6 +65,10 @@ export function createAssetId(machineId: string, albumId: string, seq: number): 
  * 解析全局资产 ID。
  * @param value 全局资产 ID
  * @returns 三段 ID；格式非法返回 null
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function parseAssetId(
     value: string,
@@ -93,6 +105,10 @@ export function isMachineId(value: string): boolean {
  * 判断全局资产 ID 是否合法。
  * @param value 候选值
  * @returns 是否合法
+ */
+/**
+ * 公开接口。
+ * @public
  */
 export function isAssetId(value: string): boolean {
     return assetPattern.test(value)

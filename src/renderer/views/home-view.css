@@ -10,7 +10,7 @@
     display: flex;
     align-items: center;
     gap: var(--px-space-8);
-    padding: 0 var(--px-page-gutter) var(--px-space-8);
+    padding: var(--px-space-8) var(--px-page-gutter) var(--px-space-8);
 }
 
 .home__load-more {
@@ -34,6 +34,7 @@
     background: var(--px-color-bg-2);
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .home__filter-bar :deep(.ant-tag-close-icon) {
@@ -49,6 +50,7 @@
     padding: var(--px-space-4) var(--px-page-gutter) 0;
     color: var(--px-color-success-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 补全失败：与成功提示同一行位置，改用危险色并要求读屏立即播报。 */
@@ -83,6 +85,7 @@
     background: color-mix(in srgb, var(--px-color-brand) 10%, var(--px-color-bg-1));
     color: var(--px-color-brand);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: 500;
     pointer-events: none;
 }
@@ -139,6 +142,11 @@
     min-height: 0;
     flex-direction: column;
     overflow-y: auto;
+}
+
+/* 发现区与相册列表同处一屏时留出独立分区间距，搜索直达时不额外撑开。 */
+.home__albums :deep(.discover + .album-grid) {
+    margin-top: var(--px-space-16);
 }
 
 @media (prefers-reduced-motion: reduce) {

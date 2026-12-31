@@ -1,10 +1,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, type ComputedRef, type Ref } from 'vue'
-import { getAssetThumbnailRoute } from '../../../contracts'
+import { getAssetThumbnailRoute } from '../../../contracts/commands'
 import type { PixivIllustDetail, PixivImageUsage, PixivWorkDetail } from '../../../contracts'
 import { getAssetInfo } from '../../../util/api/assets'
 import { createRequest, requestData } from '../../../util/api/core'
 import { formatBytes } from '../../../util/format'
 import { t } from '../../../util/i18n'
+import { thumbLargeSize } from '../../../contracts/thumbnail-sizes'
 import { describeIpcError } from '../../../util/ipc-error'
 import { getPixivIllust } from '../../api/pixiv'
 import {
@@ -19,8 +20,8 @@ import {
 import { originalFromPixivThumbUrl, upgradePixivThumbUrl } from '../../components/pixiv-card'
 import type { PixivThumbStatus } from '../../components/use-pixiv-thumb'
 
-/** 本地页缩略图档位：2048 足够放大查看，又不至于像原图那样吃内存。 */
-const LOCAL_PAGE_SIZE = 2048
+/** 本地页缩略图档位：使用与 Pixiv 大图一致的 1200 档。 */
+const LOCAL_PAGE_SIZE = thumbLargeSize
 
 /**
  * 远程原图较大的判定阈值（像素数）。
@@ -93,6 +94,12 @@ export interface UseWorkPagesResult {
     upgradeProgress: ComputedRef<number | null>
     /** 升级中的已下载字节文案；没有采样时为空串 */
     upgradeReceivedText: ComputedRef<string>
+    /** 当前是否只显示临时缩略图占位、仍在等待原图 */
+    placeholderActive: ComputedRef<boolean>
+    /** 占位阶段的原始原图下载进度（0..1）；长度未知时为 null */
+    placeholderProgress: ComputedRef<number | null>
+    /** 占位阶段的已下载字节文案；没有采样时为空串 */
+    placeholderReceivedText: ComputedRef<string>
     /** 正在升级到的目标档位 */
     upgradeTarget: Ref<'original' | 'large' | null>
     /** 下载速度文案 */
@@ -158,9 +165,8 @@ export function resolveUpgradeProgress(
 /**
  * 由方形缩略图地址推导 1200px 大图地址。
  *
- * 上游只有方形缩略图与 master1200 两档时，把路径里唯一的 c/尺寸_质量/ 段换成
- * c/1200x1200/、文件名后缀 _square1200 换成 _master1200；有多段 c/ 或换完
- * 没变化的地址一律放弃，交给调用方保留缩略图。
+ * 把路径里唯一的 c/尺寸_质量/ 段换成 c/1200x1200/、文件名后缀 _square1200
+ * 换成 _master1200；已经是 1200 档时原样返回，有多段 c/ 的地址放弃。
  *
  * @param thumbUrl 上游方形缩略图地址
  * @returns 1200px 大图地址；无法推导时为 null
@@ -177,7 +183,7 @@ function deriveLargeImageUrl(thumbUrl: string | null): string | null {
     const next = thumbUrl
         .replace(segment, '/c/1200x1200/')
         .replace(/_square1200(\.[A-Za-z0-9]+)?$/, '_master1200$1')
-    return next === thumbUrl ? null : next
+    return next
 }
 
 /**
@@ -324,13 +330,37 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
         return resolveUpgradeProgress(loadProgress.value, loadBytes.value)
     })
     /** 已下载字节文案：长度未知时至少让用户看到下载在推进。 */
-    const upgradeReceivedText = computed<string>(() => {
-        if (!upgradeActive.value) {
-            return ''
-        }
+    const downloadReceivedText = computed<string>(() => {
         const bytes = loadBytes.value
         return bytes !== null && bytes.received > 0 ? formatBytes(bytes.received) : ''
     })
+    /** 升级阶段的已下载字节文案。 */
+    const upgradeReceivedText = computed<string>(() =>
+        upgradeActive.value ? downloadReceivedText.value : '',
+    )
+    /**
+     * 是否只用临时缩略图占位：缩略图已上屏但更高清的原图仍在下载。
+     *
+     * 正常原图请求直接等待时不显示占位图，由舞台中央的进度环负责；
+     * 这里只处理「已有临时占位图」且尚未升级到原图/大图的窗口。
+     */
+    const placeholderActive = computed<boolean>(
+        () =>
+            pageUrl.value !== null &&
+            pageLoading.value &&
+            quality.value === 'thumb' &&
+            upgradeTarget.value === null,
+    )
+    /** 占位阶段原图下载进度（0..1）；长度未知时为 null。 */
+    const placeholderProgress = computed<number | null>(() =>
+        placeholderActive.value
+            ? resolveUpgradeProgress(loadProgress.value, loadBytes.value)
+            : null,
+    )
+    /** 占位阶段已下载字节文案。 */
+    const placeholderReceivedText = computed<string>(() =>
+        placeholderActive.value ? downloadReceivedText.value : '',
+    )
     /** 下载速度文案：跟随当前原图请求；缓存命中时不显示。 */
     const speedText = computed<string>(() => {
         const speed = loadSpeed.value
@@ -386,7 +416,7 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      * @returns 可展示地址；失败时为 null
      */
     async function readLocalPage(
-        albumId: string,
+        albumId: number,
         seq: number,
         page: number,
     ): Promise<string | null> {
@@ -425,7 +455,7 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
      * @param seq 资产序号
      * @returns 原图地址；不可用时为 null
      */
-    async function readLocalOriginal(albumId: string, seq: number): Promise<string | null> {
+    async function readLocalOriginal(albumId: number, seq: number): Promise<string | null> {
         const key = `${albumId}:${String(seq)}`
         const cached = localOriginals.get(key)
         if (cached !== undefined) {
@@ -539,6 +569,23 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
         }
         thumbPages.set(page, resolved.url)
         return resolved.url
+    }
+
+    /**
+     * 在线图先用已有缩略图占位，原图或大图就绪后会被覆盖。
+     *
+     * 仅当当前页还没有任何图片时生效；本地已有资源或缓存命中时不会被它抢先。
+     *
+     * @param page 页序号
+     * @param token 当前页请求令牌
+     * @returns 无
+     */
+    async function showThumbPlaceholder(page: number, token: number): Promise<void> {
+        const url = await readThumb(page)
+        if (token !== pageToken || url === null || pageUrl.value !== null) {
+            return
+        }
+        applyImage(url, 'thumb')
     }
 
     /**
@@ -840,10 +887,8 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
             const localAlbumId = entry?.albumId ?? firstLocal?.albumId ?? null
             const localSeq = entry?.seq ?? firstLocal?.seq ?? null
             if (localAlbumId && localSeq !== null) {
-                const [local, full] = await Promise.all([
-                    readLocalPage(localAlbumId, localSeq, page),
-                    readLocalOriginal(localAlbumId, localSeq),
-                ])
+                // 先取签名原图地址：本地原图可用时直接展示，不再经 IPC 拉回 1200 档缩略图字节。
+                const full = await readLocalOriginal(localAlbumId, localSeq)
                 if (token !== pageToken) {
                     return
                 }
@@ -851,11 +896,17 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
                     applyImage(full, 'local')
                     return
                 }
+                const local = await readLocalPage(localAlbumId, localSeq, page)
+                if (token !== pageToken) {
+                    return
+                }
                 if (local) {
                     applyImage(local, 'local-thumb')
                     return
                 }
             }
+            // 本地没有可用图片时，先并行把已有缩略图放上屏占位，原图/大图继续加载。
+            void showThumbPlaceholder(page, token)
             // 二级：远程取图（缓存优先；过大时先大图后原图）。
             await loadRemotePage(page, token)
         } catch (caught) {
@@ -1012,6 +1063,9 @@ export function useWorkPages(options: UseWorkPagesOptions): UseWorkPagesResult {
         upgradeActive,
         upgradeProgress,
         upgradeReceivedText,
+        placeholderActive,
+        placeholderProgress,
+        placeholderReceivedText,
         upgradeTarget,
         speedText,
         ringFading,

@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-    PxButton,
-    PxIcon,
-    PxIconButton,
-    PxProgress,
-    PxSelect,
-    PxSlider,
-    PxTooltip,
-} from '../design-system'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxProgress from '../design-system/components/PxProgress.vue'
+import PxSelect from '../design-system/components/PxSelect.vue'
+import PxSlider from '../design-system/components/PxSlider.vue'
+import PxTooltip from '../design-system/components/PxTooltip.vue'
 import { t } from '../util/i18n'
 import { matchesBinding } from '../util/keybindings'
 import { usePreferences } from '../util/preferences'
@@ -24,7 +22,7 @@ import { useWindowFullscreen } from '../util/viewer/fullscreen'
 /** 组件属性。 */
 const props = defineProps<{
     /** 相册 ID */
-    albumId: string
+    albumId: number
     /** 资产序号 */
     seq: number
     /** 原文件地址，直出模式下作为后备来源 */
@@ -814,12 +812,14 @@ defineExpose({ handleKey })
 .video-player__state-title {
     margin: 0;
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .video-player__state-detail {
     margin: 0;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     word-break: break-word;
 }
 
@@ -836,6 +836,7 @@ defineExpose({ handleKey })
     background: var(--px-color-media-panel-soft);
     color: var(--px-color-text-on-accent);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /*
@@ -948,6 +949,7 @@ defineExpose({ handleKey })
     background: var(--px-color-media-panel-strong);
     color: var(--px-color-text-on-accent);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     pointer-events: none;
@@ -1004,6 +1006,7 @@ defineExpose({ handleKey })
     background: transparent;
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     transition:
         background var(--px-motion-fast) var(--px-ease-standard),
         color var(--px-motion-fast) var(--px-ease-standard);
@@ -1050,6 +1053,7 @@ defineExpose({ handleKey })
     padding-inline: var(--px-space-4);
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }

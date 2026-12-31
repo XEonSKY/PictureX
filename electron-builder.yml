@@ -1,5 +1,6 @@
 appId: com.xeonsky.picturex
 productName: PictureX
+copyright: Copyright © 2026 XEonSKY Studio
 executableName: picturex
 artifactName: PictureX-${version}-${os}-${arch}.${ext}
 # 更新源固定为 GitHub Releases：owner/repo 由打包脚本从仓库配置注入，
@@ -14,7 +15,22 @@ directories:
 files:
     - dist/out/desktop/**/*
     - package.json
+    # PK-04：只裁掉运行时不使用的说明、测试、示例与 source map；保留 LICENSE 与 package.json。
+    - '!node_modules/**/{README,README.*,CHANGELOG,CHANGELOG.*,HISTORY,HISTORY.*}'
+    - '!node_modules/**/{test,tests,__tests__,example,examples,docs,doc,benchmark,benchmarks}/**'
+    - '!node_modules/**/*.map'
+    - '!node_modules/**/*.d.ts'
+    - '!node_modules/**/*.ts'
+    # HEIC 解码只加载 libheif-js 内嵌 wasm 的 CJS 构建，asm.js 版与 ESM 版从不使用。
+    - '!node_modules/libheif-js/libheif/**'
+    - '!node_modules/libheif-js/libheif-wasm/libheif-bundle.mjs'
 asar: true
+# 仅保留应用实际支持的界面语言资源，避免随包分发其余 50 余种 Electron locale。
+electronLanguages:
+    - zh-CN
+    - en-US
+# 最大压缩安装器；运行时体积不受影响，降低下载与安装包体积。
+compression: maximum
 # 分发安装包时附带许可证。
 extraResources:
     - from: LICENSE
@@ -31,38 +47,33 @@ asarUnpack:
     - '**/*.node'
     - node_modules/sharp/**
     - node_modules/@img/**
-    - node_modules/ffmpeg-static/**
-    - node_modules/ffprobe-static/**
-    # 计算/解码 worker 由 utilityProcess 启动（可选 PX_WORKER_POOL=child 仍走子进程），需要能在
-    # app.asar 之外被加载；连带共享 chunk 一起解包，worker 里 `require('./chunks/…')` 才能解析到实际文件。
+    # sharp 的 ESM 入口在运行时 import detect-libc 与 semver；npm 可能把它们提升到根
+    # node_modules，不随 sharp/** 解包，unpacked 里的 worker 加载 sharp 时会解析失败。
+    - node_modules/detect-libc/**
+    - node_modules/semver/**
+    # HEIC/HEIF 预览由 decode-worker 从 unpacked 路径加载 heic-convert；
+    # 其运行时会继续加载这些依赖，npm 提升到根目录的包也必须一起解包。
+    - node_modules/heic-convert/**
+    - node_modules/heic-decode/**
+    - node_modules/jpeg-js/**
+    - node_modules/pngjs/**
+    - node_modules/libheif-js/**
+    # 只读查询 worker 运行在 unpacked 目录，运行时会加载这些外部依赖（以及延迟加载的拼音词典）。
+    # zod 已由 Vite 打进 main/worker bundle，无需再解包。
+    - node_modules/pinyin-pro/**
+    # 查询 worker 运行在 unpacked 目录，查询热路径使用的 lru-cache 也必须解包；
+    # 否则 worker 里 require('lru-cache') 只能看到 asar 内的副本而解析失败。
+    - node_modules/lru-cache/**
+    - node_modules/write-file-atomic/**
+    - node_modules/signal-exit/**
+    # 计算/解码/查询 worker 运行在 worker_threads 或子进程池中，需要能在 app.asar 之外被加载；
+    # 连带共享 chunk 一起解包，worker 里 `require('./chunks/…')` 才能解析到实际文件。
     - dist/out/desktop/main/hash-worker.js
     - dist/out/desktop/main/analyze-worker.js
     - dist/out/desktop/main/decode-worker.js
+    - dist/out/desktop/main/encode-worker.js
+    - dist/out/desktop/main/query-worker.js
     - dist/out/desktop/main/chunks/**
-fileAssociations:
-    - ext:
-          - jpg
-          - jpeg
-          - png
-          - webp
-          - gif
-          - bmp
-          - avif
-          - heic
-          - heif
-      name: PictureX Image
-      description: Image file
-      role: Viewer
-      mimeType: image/*
-    - ext:
-          - mp4
-          - mov
-          - webm
-          - mkv
-      name: PictureX Video
-      description: Video file
-      role: Viewer
-      mimeType: video/*
 # 自定义协议：pixiv:// 用于系统浏览器回传 OAuth 授权码，picturex:// 预留给应用外链。
 protocols:
     - name: PictureX
@@ -79,19 +90,28 @@ win:
         - target: nsis
           arch:
               - x64
+    # 安装助手与静态兜底图标（由 scripts/native-dist.ts 收集）；缩略图由系统处理器生成。
+    extraResources:
+        - from: dist/native/thumbnail
+          to: thumbnail
+    # FFmpeg 与依赖 DLL 放在安装目录根下的 bin/，并随安装登记到系统 PATH。
+    extraFiles:
+        - from: build/ffmpeg/win32-x64/bin
+          to: bin
     # 代码签名通过环境变量提供：CSC_LINK / CSC_KEY_PASSWORD。
     # publisherName 必须与证书 Subject 完全一致，否则更新校验会失败。
     # electron-builder 26 起 publisherName 归入 signtoolOptions。
     signtoolOptions:
-        publisherName: XEonSKY
+        publisherName: XEonSKY Studio
 nsis:
     oneClick: false
-    # 按用户安装（%LOCALAPPDATA%\Programs），不需要管理员权限。
-    # perMachine 会装到 Program Files，而 electron-updater 无法提权执行安装程序，
-    # 覆盖升级会静默失败；自动更新依赖安装目录对当前用户可写。
-    perMachine: false
-    allowElevation: false
-    menuCategory: XEonSKY
+    # 安装向导的默认查看器与 PATH 选项、缩略图与关联注册（见 build/installer.nsh）。
+    include: build/installer.nsh
+    # 仅允许管理员权限安装：按机器安装到 Program Files，安装器强制请求提权。
+    # 注意：electron-updater 自动更新同样需要管理员权限运行安装程序。
+    perMachine: true
+    allowElevation: true
+    menuCategory: XEonSKY Studio
     allowToChangeInstallationDirectory: true
     shortcutName: PictureX
     artifactName: PictureX-${version}-win-${arch}-setup.${ext}
@@ -101,6 +121,35 @@ linux:
           arch:
               - x64
     category: Graphics
+    # Linux AppImage 的文件类型关联；Windows 的文件关联与默认程序由安装向导按选项注册。
+    fileAssociations:
+        - ext:
+              - jpg
+              - jpeg
+              - png
+              - webp
+              - gif
+              - bmp
+              - avif
+              - heic
+              - heif
+          name: PictureX Image
+          role: Viewer
+          mimeType: image/*
+        - ext:
+              - mp4
+              - mov
+              - webm
+              - mkv
+          name: PictureX Video
+          role: Viewer
+          mimeType: video/*
+    # FFmpeg 放在 AppDir 根下的 bin/ 与 lib/；二进制 rpath 为 $ORIGIN/../lib。
+    extraFiles:
+        - from: build/ffmpeg/linux-x64/bin
+          to: bin
+        - from: build/ffmpeg/linux-x64/lib
+          to: lib
 appImage:
     artifactName: PictureX-${version}-linux-${arch}.${ext}
 mac:

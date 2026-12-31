@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { PixivTagSummary } from '../../contracts'
-import { PxButton, PxEmpty, PxIcon, PxInput, PxStatePanel } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxEmpty from '../../design-system/components/PxEmpty.vue'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
+import PxInput from '../../design-system/components/PxInput.vue'
+import PxStatePanel from '../../design-system/components/PxStatePanel.vue'
 import PixivRemoteThumb from './PixivRemoteThumb.vue'
 import { listPixivTags, refreshPixivTagCovers } from '../api/pixiv'
 import { t } from '../../util/i18n'
@@ -424,20 +429,33 @@ onBeforeUnmount(() => {
         @scroll.passive="handleScroll"
     >
         <header class="pixiv-tags__head">
-            <div>
-                <h2 class="pixiv-tags__title">{{ t('pixiv.section.tags') }}</h2>
-                <p class="pixiv-tags__hint">{{ t('pixiv.tags.total', { count: total }) }}</p>
+            <div class="pixiv-tags__titles">
+                <span class="pixiv-tags__title-icon" aria-hidden="true">
+                    <PxIcon name="tag" :size="20" />
+                </span>
+                <div class="pixiv-tags__titles-text">
+                    <h2 class="pixiv-tags__title">{{ t('pixiv.section.tags') }}</h2>
+                    <p class="pixiv-tags__hint">{{ t('pixiv.tags.total', { count: total }) }}</p>
+                </div>
             </div>
-            <div class="pixiv-tags__search">
-                <PxInput
-                    v-model="search"
-                    size="small"
-                    :placeholder="t('pixiv.filter.tagSearch')"
-                    @update:model-value="onSearchInput"
-                />
-                <PxButton size="small" :loading="loading" @click="load">
-                    {{ t('common.refresh') }}
-                </PxButton>
+            <div class="pixiv-tags__actions">
+                <div class="pixiv-tags__search">
+                    <PxIcon class="pixiv-tags__search-icon" name="search" :size="16" />
+                    <PxInput
+                        v-model="search"
+                        :placeholder="t('pixiv.filter.tagSearch')"
+                        @keydown.enter="load"
+                        @update:model-value="onSearchInput"
+                    />
+                </div>
+                <PxIconButton
+                    :label="t('common.refresh')"
+                    :loading="loading"
+                    :disabled="loading"
+                    @click="load"
+                >
+                    <PxIcon name="refresh" :size="16" />
+                </PxIconButton>
             </div>
         </header>
 
@@ -477,19 +495,21 @@ onBeforeUnmount(() => {
                                     <PxIcon name="tag" :size="20" />
                                 </template>
                             </PixivRemoteThumb>
+                            <span class="pixiv-tag-card__count">
+                                {{ t('pixiv.filter.works', { count: entry.works }) }}
+                            </span>
                         </span>
-                        <span class="pixiv-tag-card__name">{{ entry.tag }}</span>
-                        <span v-if="entry.translatedName" class="pixiv-tag-card__translated">
-                            {{ entry.translatedName }}
-                        </span>
-                        <span class="pixiv-tag-card__count">
-                            {{ t('pixiv.filter.works', { count: entry.works }) }}
+                        <span class="pixiv-tag-card__body">
+                            <span class="pixiv-tag-card__name">{{ entry.tag }}</span>
+                            <span v-if="entry.translatedName" class="pixiv-tag-card__translated">
+                                {{ entry.translatedName }}
+                            </span>
                         </span>
                     </button>
                 </div>
             </div>
             <div v-if="hasMore" class="pixiv-tags__more">
-                <PxButton size="small" :loading="loadingMore" @click="loadMore">
+                <PxButton :loading="loadingMore" @click="loadMore">
                     {{ t('pixiv.filter.more') }}
                 </PxButton>
             </div>
@@ -504,77 +524,154 @@ onBeforeUnmount(() => {
     min-height: 0;
     flex-direction: column;
     gap: var(--px-space-16);
-    padding: var(--px-space-12) var(--px-page-gutter) var(--px-page-gutter);
+    padding: 0 var(--px-page-gutter) var(--px-page-gutter);
     overflow-y: auto;
 }
 
+/* 页头：图标标题 + 同一行的搜索框与刷新，控件统一 40px 高。 */
 .pixiv-tags__head {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--px-space-16);
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--px-space-12);
+}
+
+.pixiv-tags__titles {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--px-space-12);
+}
+
+.pixiv-tags__title-icon {
+    display: inline-flex;
+    width: var(--px-control-h-md);
+    height: var(--px-control-h-md);
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--px-radius-12);
+    background: color-mix(in srgb, var(--px-color-pixiv-brand) 12%, transparent);
+    color: var(--px-color-pixiv-brand);
+}
+
+.pixiv-tags__titles-text {
+    min-width: 0;
 }
 
 .pixiv-tags__title {
     margin: 0;
-    font-size: var(--px-font-size-22);
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-18);
     font-weight: var(--px-font-weight-bold);
+    letter-spacing: var(--px-tracking-tight);
+    line-height: var(--px-line-height-tight);
 }
 
 .pixiv-tags__hint {
-    margin: var(--px-space-4) 0 0;
+    margin: var(--px-space-2) 0 0;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: var(--px-line-height-tight);
+}
+
+.pixiv-tags__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--px-space-8);
 }
 
 .pixiv-tags__search {
+    position: relative;
     display: flex;
+    width: min(240px, 60vw);
     align-items: center;
-    gap: var(--px-space-8);
+}
+
+.pixiv-tags__search-icon {
+    position: absolute;
+    z-index: 1;
+    inset-inline-start: var(--px-space-12);
+    color: var(--px-color-text-3);
+    pointer-events: none;
+}
+
+.pixiv-tags__search :deep(.ant-input) {
+    padding-inline-start: var(--px-space-32);
+    border-radius: var(--px-radius-12);
 }
 
 .pixiv-tags__grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
     gap: var(--px-space-12);
 }
 
+/* 标签卡：固定高度封面 + 两行文字；统计数字做成封面角标，避免卡片底部留白。 */
 .pixiv-tag-card {
-    /* 虚拟窗口按固定行高占位：卡片撑满行高，超出部分裁掉，避免压到下一行。 */
-    height: 100%;
-    overflow: hidden;
     display: flex;
-    align-items: center;
+    height: 100%;
+    min-width: 0;
     flex-direction: column;
     gap: var(--px-space-8);
-    padding: var(--px-space-12);
+    padding: 10px;
+    overflow: hidden;
     border: 1px solid var(--px-color-border-subtle);
     border-radius: var(--px-radius-16);
     background: var(--px-color-bg-1);
     color: var(--px-color-text-1);
     cursor: pointer;
-    text-align: center;
-    transition: border-color var(--px-motion-fast) var(--px-ease-standard);
+    text-align: start;
+    transition:
+        border-color var(--px-motion-fast) var(--px-ease-standard),
+        box-shadow var(--px-motion-fast) var(--px-ease-standard);
 }
 
 .pixiv-tag-card:hover {
-    border-color: var(--px-color-brand);
+    border-color: color-mix(in srgb, var(--px-color-brand) 35%, transparent);
+    box-shadow: var(--px-shadow-1);
+}
+
+.pixiv-tag-card:focus-visible {
+    outline: none;
+    box-shadow: var(--px-focus-ring);
 }
 
 .pixiv-tag-card__cover {
     position: relative;
     display: flex;
     width: 100%;
-    aspect-ratio: 16 / 10;
-    flex: 0 0 auto;
+    height: 96px;
+    flex: 0 0 96px;
     align-items: center;
     justify-content: center;
-    margin-bottom: var(--px-space-4);
+    overflow: hidden;
     border-radius: var(--px-radius-12);
     background: var(--px-color-bg-2);
     color: var(--px-color-text-3);
-    overflow: hidden;
+}
+
+.pixiv-tag-card__count {
+    position: absolute;
+    padding: 0 var(--px-space-8);
+    border-radius: var(--px-radius-full);
+    background: var(--px-material-solid-bg);
+    color: var(--px-color-text-1);
+    font-size: var(--px-font-size-11);
+    font-variant-numeric: tabular-nums;
+    line-height: 18px;
+    inset-block-end: var(--px-space-8);
+    inset-inline-end: var(--px-space-8);
+}
+
+.pixiv-tag-card__body {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--px-space-2);
+    padding-inline: var(--px-space-2);
 }
 
 .pixiv-tag-card__name {
@@ -582,18 +679,19 @@ onBeforeUnmount(() => {
     overflow: hidden;
     font-size: var(--px-font-size-14);
     font-weight: var(--px-font-weight-medium);
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .pixiv-tag-card__translated {
+    max-width: 100%;
+    overflow: hidden;
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
-}
-
-.pixiv-tag-card__count {
-    color: var(--px-color-text-3);
-    font-size: var(--px-font-size-11);
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .pixiv-tags__more {

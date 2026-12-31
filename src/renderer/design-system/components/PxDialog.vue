@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Modal } from 'antdv-next'
+import Modal from 'antdv-next/dist/modal/index'
 import { pxZIndex } from '../z-index'
 
 /** Dialog props. */
@@ -111,9 +111,14 @@ const mediaRootClass = computed<string | undefined>(() =>
     --px-surface-danger: var(--px-color-danger-on-media);
 }
 
-/* 面板：默认 tone 与 media tone 共用同一段结构，差异全部来自变量。 */
-:global(.px-dialog .ant-modal-container),
-:global(.px-dialog .ant-modal-content) {
+/*
+ * 面板：默认 tone 与 media tone 共用同一段结构，差异全部来自变量。
+ * 选择器带 `.ant-modal-root` 前缀（0,3,0），必须高于组件库运行期注入的
+ * `.ant-modal .ant-modal-container` / `.ant-modal .ant-modal-title`（0,2,0）：
+ * 后者在挂载时才写入 <head>，同特异性下会覆盖这里按 tone 设定的底色与文字色。
+ */
+:global(.ant-modal-root.px-dialog .ant-modal-container),
+:global(.ant-modal-root.px-dialog .ant-modal-content) {
     padding: var(--px-space-24);
     border: 1px solid var(--px-surface-line);
     border-radius: var(--px-radius-24);
@@ -126,19 +131,19 @@ const mediaRootClass = computed<string | undefined>(() =>
     -webkit-backdrop-filter: blur(var(--px-surface-blur)) saturate(var(--px-surface-saturate));
 }
 
-:global(.px-dialog .ant-modal-header) {
+:global(.ant-modal-root.px-dialog .ant-modal-header) {
     margin-block-end: var(--px-space-16);
     background: transparent;
 }
 
-:global(.px-dialog .ant-modal-title) {
+:global(.ant-modal-root.px-dialog .ant-modal-title) {
     color: var(--px-surface-ink);
     font-size: var(--px-font-size-18);
     font-weight: var(--px-font-weight-bold);
     letter-spacing: var(--px-tracking-tight);
 }
 
-:global(.px-dialog .ant-modal-body) {
+:global(.ant-modal-root.px-dialog .ant-modal-body) {
     color: var(--px-surface-ink);
 }
 
@@ -153,50 +158,50 @@ const mediaRootClass = computed<string | undefined>(() =>
     line-height: var(--px-line-height-normal);
 }
 
-:global(.px-dialog .ant-modal-mask) {
+:global(.ant-modal-root.px-dialog .ant-modal-mask) {
     background: var(--px-surface-mask);
     backdrop-filter: blur(var(--px-media-blur-thin));
     -webkit-backdrop-filter: blur(var(--px-media-blur-thin));
 }
 
 /* 次要文案在两种 tone 下都退一档，避免与正文同色。 */
-:global(.px-dialog .ant-modal-body .ant-typography-secondary),
-:global(.px-dialog .ant-modal-body small) {
+:global(.ant-modal-root.px-dialog .ant-modal-body .ant-typography-secondary),
+:global(.ant-modal-root.px-dialog .ant-modal-body small) {
     color: var(--px-surface-ink-2);
 }
 
 /* 关闭键只在 media tone 下重绘：默认 tone 沿用组件库的中性色。 */
-:global(.px-dialog--media .ant-modal-close) {
+:global(.ant-modal-root.px-dialog--media .ant-modal-close) {
     color: var(--px-surface-ink-2);
 }
 
-:global(.px-dialog--media .ant-modal-close:hover) {
+:global(.ant-modal-root.px-dialog--media .ant-modal-close:hover) {
     background: var(--px-color-media-fill-hover);
     color: var(--px-surface-ink);
 }
 
 /* 按钮同样只在 media tone 下覆盖：默认 tone 的品牌色按钮由组件库负责。 */
-:global(.px-dialog--media .ant-modal-footer .ant-btn-default) {
+:global(.ant-modal-root.px-dialog--media .ant-modal-footer .ant-btn-default) {
     border: 1px solid var(--px-surface-line);
     background: transparent;
     color: var(--px-surface-ink);
 }
 
-:global(.px-dialog--media .ant-modal-footer .ant-btn-default:hover),
-:global(.px-dialog--media .ant-modal-footer .ant-btn-default:focus-visible) {
+:global(.ant-modal-root.px-dialog--media .ant-modal-footer .ant-btn-default:hover),
+:global(.ant-modal-root.px-dialog--media .ant-modal-footer .ant-btn-default:focus-visible) {
     border-color: var(--px-surface-line);
     background: var(--px-color-media-fill-hover);
     color: var(--px-surface-ink);
 }
 
-:global(.px-dialog--media .ant-modal-footer .ant-btn-primary) {
+:global(.ant-modal-root.px-dialog--media .ant-modal-footer .ant-btn-primary) {
     border: 1px solid var(--px-color-brand);
     background: var(--px-color-brand);
     color: var(--px-color-text-on-accent);
 }
 
-:global(.px-dialog--media .ant-modal-footer .ant-btn-primary:hover),
-:global(.px-dialog--media .ant-modal-footer .ant-btn-primary:focus-visible) {
+:global(.ant-modal-root.px-dialog--media .ant-modal-footer .ant-btn-primary:hover),
+:global(.ant-modal-root.px-dialog--media .ant-modal-footer .ant-btn-primary:focus-visible) {
     border-color: var(--px-color-brand);
     background: color-mix(in srgb, var(--px-color-brand) 88%, var(--px-color-media-fill-hover));
     color: var(--px-color-text-on-accent);

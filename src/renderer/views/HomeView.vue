@@ -1,16 +1,14 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
-import {
-    PxButton,
-    PxDropdown,
-    PxEmpty,
-    PxIcon,
-    PxIconButton,
-    PxSegmented,
-    PxStatePanel,
-    PxTag,
-    type PxMenuItem,
-} from '../design-system'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import PxButton from '../design-system/components/PxButton.vue'
+import PxDropdown from '../design-system/components/PxDropdown.vue'
+import PxEmpty from '../design-system/components/PxEmpty.vue'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
+import PxSegmented from '../design-system/components/PxSegmented.vue'
+import PxStatePanel from '../design-system/components/PxStatePanel.vue'
+import PxTag from '../design-system/components/PxTag.vue'
+import type { PxMenuItem } from '../design-system/components/types.ts'
 import AlbumGrid from '../components/AlbumGrid.vue'
 import AssetTagEditor from '../components/AssetTagEditor.vue'
 import AssetToolbar from '../components/AssetToolbar.vue'
@@ -18,6 +16,7 @@ import BatchActionBar from '../components/BatchActionBar.vue'
 import BatchRenameDialog from '../components/BatchRenameDialog.vue'
 import BatchTagDialog from '../components/BatchTagDialog.vue'
 import GroupBoard from '../components/GroupBoard.vue'
+import TrashToolbar from '../components/TrashToolbar.vue'
 import ExportDialog from '../components/ExportDialog.vue'
 import PxContextMenu from '../components/PxContextMenu.vue'
 import AlbumAssetPanel from '../components/home/AlbumAssetPanel.vue'
@@ -62,6 +61,12 @@ const emit = defineEmits<{
 const homeHeaderRef = ref<{ focusSearch: () => void } | null>(null)
 const discoverRef = ref<{ refresh: () => void } | null>(null)
 const toolbarRef = ref<{ focusSearch: () => void } | null>(null)
+const groupBoardRef = ref<{ requestKeepBest: () => void } | null>(null)
+/** 页头一键保留最佳按钮状态，由分组面板同步。 */
+const groupKeepBestAvailable = ref(false)
+const groupKeepBestRunning = ref(false)
+/** 标签页编辑模式：由页头按钮控制，面板内不再重复放按钮。 */
+const tagsEditMode = ref(false)
 const assetAreaRef = ref<HTMLElement | null>(null)
 const albumListRef = ref<HTMLElement | null>(null)
 
@@ -186,6 +191,22 @@ const {
     albumListRef,
 })
 
+/**
+ * 同步分组页箭头按钮状态。
+ *
+ * @param state 分组面板上报的可用与执行中状态
+ * @returns 无
+ */
+function onGroupKeepBestState(state: { available: boolean; running: boolean }): void {
+    groupKeepBestAvailable.value = state.available
+    groupKeepBestRunning.value = state.running
+}
+
+// 切换页签或相册时退出标签编辑模式，避免下次进入仍停在编辑态。
+watch([tab, () => activeAlbum.value?.id], () => {
+    tagsEditMode.value = false
+})
+
 /** 相册媒体工具栏的「更多」菜单：导入（合并原导入按钮）与导出集中在此。 */
 const albumMoreItems = computed<PxMenuItem[]>(() => [
     { key: 'import-folder', label: t('import.folder'), icon: 'folder' },
@@ -241,31 +262,58 @@ function onAlbumMoreSelect(key: string): void {
                     v-if="activeAlbum && tab === 'groups'"
                     v-model="groupModeValue"
                     class="home__group-switch"
-                    size="sm"
                     :items="groupModeItems"
                     :label="t('groups.modeLabel')"
                 />
             </template>
             <template #album-tools>
-                <AssetToolbar
-                    v-if="activeAlbum && tab === 'assets'"
-                    ref="toolbarRef"
-                    v-model:search="filters.search"
-                    v-model:tag-ids="filters.tagIds"
-                    :layout="assetLayout"
-                    :album-id="activeAlbum.id"
-                    @change="applyFilters"
-                    @search="onSearchQuery"
-                    @update:layout="onPageChange"
-                >
-                    <template #more>
-                        <PxDropdown :items="albumMoreItems" @select="onAlbumMoreSelect">
-                            <PxIconButton :label="t('common.more')" :tooltip="false">
-                                <PxIcon name="more" :size="16" />
-                            </PxIconButton>
-                        </PxDropdown>
-                    </template>
-                </AssetToolbar>
+                <template v-if="activeAlbum">
+                    <!-- 媒体与收藏共用同一套筛选、排序与布局切换，全部收在页头。 -->
+                    <AssetToolbar
+                        v-if="tab === 'assets' || tab === 'favorites'"
+                        ref="toolbarRef"
+                        v-model:search="filters.search"
+                        v-model:tag-ids="filters.tagIds"
+                        :layout="assetLayout"
+                        :album-id="activeAlbum.id"
+                        @change="applyFilters"
+                        @search="onSearchQuery"
+                        @update:layout="onPageChange"
+                    >
+                        <template #more>
+                            <PxDropdown :items="albumMoreItems" @select="onAlbumMoreSelect">
+                                <PxIconButton :label="t('common.more')" :tooltip="false">
+                                    <PxIcon name="more" :size="16" />
+                                </PxIconButton>
+                            </PxDropdown>
+                        </template>
+                    </AssetToolbar>
+                    <!-- 分组页：一键保留最佳（操作依赖分组数据，按钮在页头统一呈现）。 -->
+                    <PxButton
+                        v-else-if="tab === 'groups'"
+                        :loading="groupKeepBestRunning"
+                        :disabled="!groupKeepBestAvailable"
+                        :title="t('groups.keepBestHint')"
+                        @click="groupBoardRef?.requestKeepBest()"
+                    >
+                        {{ t('groups.keepBest') }}
+                    </PxButton>
+                    <!-- 标签页：进入/退出编辑模式。 -->
+                    <PxButton
+                        v-else-if="tab === 'tags' && albumTags.length > 0"
+                        @click="tagsEditMode = !tagsEditMode"
+                    >
+                        {{ tagsEditMode ? t('tags.albumDone') : t('tags.albumEdit') }}
+                    </PxButton>
+                    <!-- 回收站：清理动作在页头，内容区只留列表。 -->
+                    <TrashToolbar
+                        v-else-if="tab === 'trash'"
+                        :album-id="activeAlbum.id"
+                        :selected-seqs="selectedSeqs"
+                        :item-count="trashAssets.length"
+                        @purged="onTrashPurged"
+                    />
+                </template>
             </template>
         </HomeHeader>
 
@@ -318,7 +366,12 @@ function onAlbumMoreSelect(key: string): void {
             :title="t('common.loading')"
         />
 
-        <GlobalAlbumPanel v-else-if="isGlobalAlbum" :ready="props.ready" @back="goHome" />
+        <GlobalAlbumPanel
+            v-else-if="isGlobalAlbum"
+            :ready="props.ready"
+            :loose-album-id="activeAlbum?.id"
+            @back="goHome"
+        />
 
         <Transition v-else name="home-swap" mode="out-in">
             <div
@@ -362,7 +415,6 @@ function onAlbumMoreSelect(key: string): void {
                         @context-menu="openAssetMenu"
                         @load-more="tab === 'favorites' ? loadMoreFavorites() : loadMoreAssets()"
                         @seek="onGridSeek"
-                        @thumbs-warmed="thumbRevision += 1"
                     />
                     <!-- 拖放高亮覆盖层：不拦截指针，投放仍由 asset-page 处理。 -->
                     <div
@@ -376,12 +428,15 @@ function onAlbumMoreSelect(key: string): void {
                 </div>
                 <GroupBoard
                     v-else-if="tab === 'groups'"
+                    ref="groupBoardRef"
                     v-model:mode="groupMode"
                     :album-id="activeAlbum.id"
                     @changed="onGroupsChanged"
+                    @keep-best-state="onGroupKeepBestState"
                 />
                 <AlbumTagsPanel
                     v-else-if="tab === 'tags'"
+                    v-model:edit-mode="tagsEditMode"
                     :album-id="activeAlbum.id"
                     :tags="albumTags"
                     :loading="albumTagsLoading"
@@ -405,12 +460,10 @@ function onAlbumMoreSelect(key: string): void {
                     @selection-change="onGridSelection"
                     @context-menu="openAssetMenu"
                     @load-more="loadMoreTrash"
-                    @thumbs-warmed="thumbRevision += 1"
                 />
                 <AlbumSettingsStack
                     v-else
                     :album="activeAlbum"
-                    :ready="props.ready"
                     @updated="onAlbumUpdated"
                     @removed="onAlbumRemoved"
                 />

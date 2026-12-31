@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { PxIcon } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
 
 /**
  * 查看器详情面板外壳。
@@ -75,10 +75,12 @@ const emit = defineEmits<{
     background: transparent;
 }
 
+/* 头部信息块：预览图 + 标题区 + 关闭键，固定在面板顶部便于随时识别当前资产。 */
 .detail-panel__hero {
     display: flex;
     align-items: center;
     gap: var(--px-space-12);
+    padding-bottom: var(--px-space-4);
 }
 
 .detail-panel__heading {
@@ -97,6 +99,7 @@ const emit = defineEmits<{
     margin: 0;
     color: var(--px-detail-ink-1);
     font-size: var(--px-font-size-16);
+    line-height: 24px;
     font-weight: var(--px-font-weight-bold);
     letter-spacing: var(--px-tracking-tight);
 }
@@ -106,26 +109,40 @@ const emit = defineEmits<{
     margin: 0;
     color: var(--px-detail-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* 关闭键与抽屉右缘对齐，视觉上属于头部的第一个动作。 */
+/* 关闭键做成圆形玻璃按钮，与抽屉里的其它胶囊控件保持同一套手感。 */
 .detail-panel__close {
     display: flex;
-    width: 28px;
-    height: 28px;
+    width: var(--px-control-h-sm);
+    height: var(--px-control-h-sm);
     flex: 0 0 auto;
     align-items: center;
     justify-content: center;
-    border: 0;
-    border-radius: var(--px-radius-8);
-    background: transparent;
+    border: 1px solid var(--px-detail-close-border, transparent);
+    border-radius: var(--px-radius-full);
+    background: var(--px-detail-close-bg, transparent);
     color: var(--px-detail-ink-3);
     cursor: pointer;
+    transition:
+        background var(--px-motion-fast) var(--px-ease-standard),
+        color var(--px-motion-fast) var(--px-ease-standard);
+}
+
+.detail-panel--media .detail-panel__close {
+    --px-detail-close-border: var(--px-color-media-line);
+    --px-detail-close-bg: var(--px-color-media-fill);
 }
 
 .detail-panel__close:hover {
+    background: var(--px-detail-close-hover, var(--px-color-bg-2));
     color: var(--px-detail-ink-1);
+}
+
+.detail-panel--media .detail-panel__close:hover {
+    --px-detail-close-hover: var(--px-color-media-fill-hover);
 }
 </style>

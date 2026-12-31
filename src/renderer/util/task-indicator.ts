@@ -51,7 +51,7 @@ function upsertTask(task: TaskSummary): void {
  * @param items 任务摘要列表
  * @returns 无
  */
-function seedTaskStore(items: readonly TaskSummary[]): void {
+export function seedTaskStore(items: readonly TaskSummary[]): void {
     const next = new Map<string, TaskSummary>()
     for (const task of items) {
         next.set(task.id, task)
@@ -116,6 +116,26 @@ export function applyTaskEvent(event: TaskStatusEvent | TaskProgressEvent): void
         total: nextTotal,
         ...(event.current === undefined ? {} : { current: event.current }),
     })
+}
+
+/**
+ * 判断是否已有活动任务；拖放、文件选择和按钮导入共用此守卫。
+ *
+ * @param type 任务类型（如 import）
+ * @param albumId 可选相册 ID
+ * @returns 存在排队/运行/暂停中的同类任务时为 true
+ */
+export function hasActiveTask(type: string, albumId?: number): boolean {
+    for (const task of tasksById.value.values()) {
+        if (
+            task.type === type &&
+            activeStatuses.has(task.status) &&
+            (albumId === undefined || task.albumId === albumId)
+        ) {
+            return true
+        }
+    }
+    return false
 }
 
 /**

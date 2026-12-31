@@ -1,20 +1,16 @@
-import { existsSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { AppError, type PixivImportResult } from '../../../renderer/contracts'
 import type { AppDatabase } from '../../data/database'
-import { backupPixivDatabase, PIXDB_FORMAT, PIXDB_VERSION, readPixivTableCounts } from './export'
-import { pixivDataDir } from './paths'
-import { convertPixivTimesToSeconds } from './schema'
+import { PIXDB_FORMAT, PIXDB_VERSION, readPixivTableCounts } from './export'
 
-/** 导入时必须存在的表。 */
 const REQUIRED_TABLES = [
     'pixiv_illusts',
+    'pixiv_illust_tags',
+    'pixiv_illust_pages',
     'pixiv_authors',
     'pixiv_tags',
-    'pixiv_links',
-    'pixiv_marks',
-    'pixiv_custom_tags',
 ] as const
 
 /** 导入选项。 */
@@ -23,14 +19,7 @@ export interface PixivImportOptions {
     readonly now?: Date
 }
 
-/**
- * 读取 .pixdb 的 meta 表。
- *
- * @param source 已打开的导出库
- * @returns 键值映射
- * @throws {AppError} 不是 .pixdb 或版本不受支持时抛出
- */
-function readPixdbMeta(source: DatabaseSync): Record<string, string> {
+function readPixdbMeta(source: DatabaseSync): void {
     const exists = source
         .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
         .get()
@@ -41,26 +30,15 @@ function readPixdbMeta(source: DatabaseSync): Record<string, string> {
         key: string
         value: string
     }[]
-    const meta: Record<string, string> = {}
-    for (const row of rows) {
-        meta[row.key] = row.value
-    }
-    if (meta.format !== PIXDB_FORMAT) {
+    const meta = Object.fromEntries(rows.map((row) => [row.key, row.value]))
+    if (meta['format'] !== PIXDB_FORMAT) {
         throw new AppError('BAD_REQUEST', '不是有效的 .pixdb 文件')
     }
-    if (meta.version !== String(PIXDB_VERSION)) {
+    if (meta['version'] !== String(PIXDB_VERSION)) {
         throw new AppError('BAD_REQUEST', '不支持的 .pixdb 版本，请重新导出')
     }
-    return meta
 }
 
-/**
- * 校验导出库包含全部必需表。
- *
- * @param source 已打开的导出库
- * @returns 无
- * @throws {AppError} 缺少表时抛出
- */
 function assertPixdbTables(source: DatabaseSync): void {
     const rows = source
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -74,17 +52,16 @@ function assertPixdbTables(source: DatabaseSync): void {
 }
 
 /**
- * 把 .pixdb 合并进当前库。
+ * 把目标格式 `.pixdb`（meta + 5 张全局资料表）合并进 `pixiv.db`。
  *
- * 作品/作者/标签/标记按主键覆盖，本地映射保留已有行（`INSERT OR IGNORE`），
- * 避免导入把本机已有页映射冲掉；导入前自动备份 app.db，失败整体回滚。
+ * 作品、作者按主键覆盖；标签按业务键 `tag` 合并并重映射 `pixiv_tag_id`；导入前备份
+ * `pixiv.db`，失败整体回滚。导入文件中的相册级记录（links/marks）不再携带。
  *
  * @param database 应用数据库
  * @param dataDir 引擎数据目录
- * @param sourcePath 用户选择的 .pixdb 绝对路径
+ * @param sourcePath `.pixdb` 绝对路径
  * @param options 导入选项
  * @returns 导入结果与导入后的各表计数
- * @throws {AppError} 文件不存在、扩展名/格式/版本不受支持或合并失败时抛出
  */
 export function importPixivData(
     database: AppDatabase,
@@ -102,37 +79,59 @@ export function importPixivData(
     if (extname(absolute).toLowerCase() !== '.pixdb') {
         throw new AppError('BAD_REQUEST', '导入文件必须是 .pixdb')
     }
-    if (absolute === resolve(database.path)) {
+    if (absolute === resolve(database.path) || absolute === resolve(join(dataDir, 'pixiv.db'))) {
         throw new AppError('BAD_REQUEST', '不能导入当前正在使用的数据库')
     }
-    const source = new DatabaseSync(absolute)
-    // ATTACH 必须在事务外执行；整个合并过程放在一个立即事务里，失败可整体回滚。
+    const source = new DatabaseSync(absolute, { readOnly: true })
     let attached = false
     try {
         readPixdbMeta(source)
         assertPixdbTables(source)
-        const backupPath = backupPixivDatabase(
-            database,
-            join(pixivDataDir(dataDir), 'backup'),
-            options.now ?? new Date(),
-        )
+        const backupDir = join(dataDir, 'backups')
+        mkdirSync(backupDir, { recursive: true })
+        const stamp = (options.now ?? new Date()).toISOString().replace(/[-:.]/g, '')
+        const backupPath = join(backupDir, `pixiv-${stamp}.db`)
+        if (existsSync(join(dataDir, 'pixiv.db'))) {
+            copyFileSync(join(dataDir, 'pixiv.db'), backupPath)
+        }
         database.handle.prepare('ATTACH DATABASE ? AS src').run(absolute)
         attached = true
         database.handle.exec('BEGIN IMMEDIATE')
         try {
-            for (const table of REQUIRED_TABLES) {
-                const conflict = table === 'pixiv_links' ? 'OR IGNORE' : 'OR REPLACE'
-                database.handle.exec(
-                    `INSERT ${conflict} INTO main."${table}" SELECT * FROM src."${table}"`,
-                )
-            }
-            // 历史导出可能只带链接不带上标记：导入后按链接补一次。
             database.handle.exec(
-                `UPDATE main.pixiv_illusts SET has_local_ever = 1
-                 WHERE id IN (SELECT DISTINCT illust_id FROM main.pixiv_links)`,
+                'INSERT OR REPLACE INTO main.pixiv_illusts SELECT * FROM src.pixiv_illusts',
             )
-            // 旧版 .pixdb 内的毫秒时间在导入时统一换算为 Unix 秒。
-            convertPixivTimesToSeconds(database)
+            database.handle.exec(
+                'INSERT OR REPLACE INTO main.pixiv_authors SELECT * FROM src.pixiv_authors',
+            )
+            // SQLite 只在 SELECT 带 WHERE 时把 ON CONFLICT 解析成 upsert，
+            // 否则会把 ON 当成 JOIN 约束并报 near "DO": syntax error。
+            database.handle.exec(
+                `INSERT INTO main.pixiv_tags (tag, translated_name, fetched_at, cover_url, cover_local_key, cover_fetched_at, cover_source)
+                 SELECT tag, translated_name, fetched_at, cover_url, cover_local_key, cover_fetched_at, cover_source FROM src.pixiv_tags
+                 WHERE true
+                 ON CONFLICT(tag) DO UPDATE SET
+                    translated_name = CASE WHEN excluded.translated_name <> '' THEN excluded.translated_name ELSE pixiv_tags.translated_name END,
+                    fetched_at = CASE WHEN excluded.fetched_at > 0 THEN excluded.fetched_at ELSE pixiv_tags.fetched_at END,
+                    cover_url = COALESCE(excluded.cover_url, pixiv_tags.cover_url),
+                    cover_local_key = COALESCE(excluded.cover_local_key, pixiv_tags.cover_local_key),
+                    cover_fetched_at = MAX(excluded.cover_fetched_at, pixiv_tags.cover_fetched_at),
+                    cover_source = CASE WHEN excluded.cover_source <> '' THEN excluded.cover_source ELSE pixiv_tags.cover_source END`,
+            )
+            database.handle.exec(
+                `DELETE FROM main.pixiv_illust_tags WHERE illust_id IN (SELECT illust_id FROM src.pixiv_illust_tags)`,
+            )
+            database.handle.exec(
+                `INSERT INTO main.pixiv_illust_tags (illust_id, position, pixiv_tag_id)
+                 SELECT it.illust_id, it.position, local_tag.pixiv_tag_id
+                 FROM src.pixiv_illust_tags it
+                 JOIN src.pixiv_tags src_tag ON src_tag.pixiv_tag_id = it.pixiv_tag_id
+                 JOIN main.pixiv_tags local_tag ON local_tag.tag = src_tag.tag`,
+            )
+            database.handle.exec(
+                `INSERT OR REPLACE INTO main.pixiv_illust_pages (illust_id, page_index, url)
+                 SELECT illust_id, page_index, url FROM src.pixiv_illust_pages`,
+            )
             database.handle.exec('COMMIT')
         } catch (error) {
             database.handle.exec('ROLLBACK')

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { GlobalTag } from '../contracts'
-import { PxIcon, PxIconButton } from '../design-system'
+import PxIcon from '../design-system/components/PxIcon.vue'
+import PxIconButton from '../design-system/components/PxIconButton.vue'
 import { t } from '../util/i18n'
 
 /** 组件属性。 */
@@ -162,11 +163,13 @@ function onFocusOut(event: FocusEvent): void {
 
 .tag-chip__name {
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .tag-chip__count {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 

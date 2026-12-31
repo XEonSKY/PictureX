@@ -6,6 +6,9 @@ const minColumnWidth = 200
 /** 瀑布流固定列间距。 */
 const columnGap = 12
 
+/** 尺寸缺失或仍是 1×1 占位时的回落比例，避免整屏退化成等宽方块。 */
+const fallbackAspect = 0.75
+
 /** 瀑布流几何参数。 */
 export interface MasonryMetrics {
     /** 列数 */
@@ -56,7 +59,7 @@ export function resolveMasonryMetrics(input: {
  *
  * @param items 已加载资产
  * @param metrics 几何参数
- * @param gutter 页面边距
+ * @param gutter 横向页面边距与底部留白
  * @param topOffset 窗口之前已跳过的内容高度（像素）
  * @returns 瓦片、已加载高度与平均高度
  */
@@ -76,7 +79,7 @@ export function buildMasonryGeometry(
             : null
     const heights = reusable
         ? [...reusable.heights]
-        : Array.from({ length: metrics.columns }, () => gutter + topOffset)
+        : Array.from({ length: metrics.columns }, () => topOffset)
     const tiles: PositionedAsset[] = reusable ? [...reusable.tiles] : []
     const startIndex = reusable ? reusable.items.length : 0
     const addedTiles: PositionedAsset[] = []
@@ -85,7 +88,8 @@ export function buildMasonryGeometry(
         if (!item) {
             continue
         }
-        const ratio = item.width > 0 && item.height > 0 ? item.width / item.height : 1
+        const hasKnownAspect = item.width > 1 && item.height > 1
+        const ratio = hasKnownAspect ? item.width / item.height : fallbackAspect
         const height = Math.round(metrics.columnWidth / Math.min(2.2, Math.max(0.5, ratio)))
         let target = 0
         for (let column = 1; column < heights.length; column += 1) {
@@ -93,7 +97,7 @@ export function buildMasonryGeometry(
                 target = column
             }
         }
-        const y = heights[target] ?? gutter
+        const y = heights[target] ?? topOffset
         const tile: PositionedAsset = {
             item,
             index,
@@ -107,7 +111,7 @@ export function buildMasonryGeometry(
         heights[target] = y + height + metrics.gap
     }
     const maxHeight = heights.reduce((max, value) => Math.max(max, value), 0)
-    const loadedHeight = maxHeight > 0 ? maxHeight - metrics.gap + gutter : gutter * 2
+    const loadedHeight = maxHeight > 0 ? maxHeight - metrics.gap + gutter : gutter
     const averageHeight =
         tiles.length > 0
             ? tiles.reduce((sum, tile) => sum + tile.height + metrics.gap, 0) / tiles.length

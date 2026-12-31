@@ -1,4 +1,4 @@
-import { startImportRoute } from '../../contracts'
+import { startImportRoute } from '../../contracts/commands'
 import { createRequest, requestData } from './core'
 
 /** 导入选项。 */
@@ -22,13 +22,13 @@ export interface ImportOptions {
  * @returns 新任务 ID
  */
 export function startImport(
-    albumId: string,
+    albumId: number,
     sourceRoot: string,
     sources: string[] = [],
     options: ImportOptions = {},
 ): Promise<{ taskId: string }> {
     const body: {
-        albumId: string
+        albumId: number
         sourceRoot: string
         sources?: string[]
         options?: ImportOptions

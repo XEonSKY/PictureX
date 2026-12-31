@@ -3,8 +3,8 @@ import type { AssetSummary } from '../../contracts'
 /**
  * 合并一页资产。
  *
- * 追加分页时原地追加到已加载列表末尾（数组已由响应式 ref 代理，push 会触发更新），
- * 避免每页都整数组复制造成 O(N²) 累计开销；首次加载时直接替换列表。
+ * 追加分页必须返回新数组：宿主用 shallowRef 持有列表，原地 push 不会改变引用，
+ * 下游布局 computed 会一直复用旧数组，瀑布流分页后不再追加新瓦片。
  *
  * @param current 已加载的资产
  * @param items 本页返回的资产
@@ -19,10 +19,7 @@ export function nextAssetPageItems(
     if (!append) {
         return items
     }
-    for (const item of items) {
-        current.push(item)
-    }
-    return current
+    return [...current, ...items]
 }
 
 /**
@@ -55,18 +52,4 @@ export function nextAssetTotal(
  */
 export function toggleTagId(tagIds: string[], tagId: string): string[] {
     return tagIds.includes(tagId) ? tagIds.filter((id) => id !== tagId) : [...tagIds, tagId]
-}
-
-/**
- * 把网格上报的资产 ID 换算成当前列表内的序号。
- *
- * 网格以资产 ID 作为选择键；收藏页与回收站的条目来源不同，必须按当前页签取候选列表。
- *
- * @param candidates 当前页签列表
- * @param ids 选中的资产 ID
- * @returns 命中资产的序号列表
- */
-export function selectionSeqs(candidates: AssetSummary[], ids: string[]): number[] {
-    const wanted = new Set(ids)
-    return candidates.filter((item) => wanted.has(item.id)).map((item) => item.seq)
 }

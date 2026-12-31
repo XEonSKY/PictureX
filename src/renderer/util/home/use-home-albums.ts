@@ -1,11 +1,10 @@
-import { computed, ref, watch, type Ref } from 'vue'
-import { looseAlbumRootPath, type AlbumPage, type AlbumSummary } from '../../contracts'
+import { ref, type Ref } from 'vue'
+import type { AlbumPage, AlbumSummary } from '../../contracts'
 import type { AlbumListDirection, AlbumListSort } from '../api/albums'
-import { listAlbums, warmThumbnails } from '../engine'
+import { listAlbums } from '../engine'
 import { t } from '../i18n'
 import { describeIpcError } from '../ipc-error'
 import { createResource, invalidateResource } from '../resource'
-import { pickThumbnailSize, useDevicePixelRatio } from '../thumbnail-lod'
 
 /** 首页相册列表的检索与排序条件；进入相册再返回列表时保留。 */
 interface HomeAlbumQuery {
@@ -42,7 +41,7 @@ export interface UseHomeAlbums {
     albumQuery: Ref<HomeAlbumQuery>
     /** 是否已完成首批加载 */
     loaded: Ref<boolean>
-    /** 相册封面缩略图版本号，补图后递增以触发重取 */
+    /** 相册封面缩略图版本号；系统唤醒等全局失效时递增以触发重取 */
     coverRevision: Ref<number>
     /** 相册对话框是否可见 */
     albumDialogOpen: Ref<boolean>
@@ -74,7 +73,7 @@ type AlbumFirstPage =
     | { readonly ok: false; readonly caught: unknown }
 
 /**
- * 管理首页相册列表：分页、检索、排序、封面临时档与增删改对话框。
+ * 管理首页相册列表：分页、检索、排序与增删改对话框。
  *
  * @param options 与资产列表共用的加载与错误状态
  * @returns 相册列表状态与操作方法
@@ -91,12 +90,8 @@ export function useHomeAlbums(options: UseHomeAlbumsOptions): UseHomeAlbums {
     })
     /** 相册列表请求序号，用于丢弃过期响应。 */
     let albumRequestId = 0
-    /** 封面预热运行的取消控制器：新一轮列表加载开始时中止上一轮。 */
-    let coverWarmAbort: AbortController | null = null
     const loaded = ref(false)
-    const devicePixelRatio = useDevicePixelRatio()
     const coverRevision = ref(0)
-    const coverWarmSize = computed(() => pickThumbnailSize(devicePixelRatio.value, 320))
     const albumDialogOpen = ref(false)
     const albumDialogMode = ref<HomeAlbumDialogMode>('create')
     const createMode = ref<'owned' | 'linked'>('owned')
@@ -117,53 +112,6 @@ export function useHomeAlbums(options: UseHomeAlbumsOptions): UseHomeAlbums {
             return { ok: false, caught }
         }
     })
-
-    /**
-     * 预热相册封面的高分辨率档；失败保持基础档。
-     *
-     * @param items 首页展示的相册
-     * @returns 无
-     */
-    async function ensureCoverThumbnails(items: AlbumSummary[]): Promise<void> {
-        // 封面预热是逐册 IPC：串行提交会让首屏按「相册数 × 往返耗时」累积延迟。
-        // 这里保持 3 路并发，既不淹没引擎的缩略图队列，也避免整轮串行等待。
-        coverWarmAbort?.abort()
-        const abort = new AbortController()
-        coverWarmAbort = abort
-        const targets = items.filter(
-            (album) =>
-                album.coverSeq &&
-                album.coverUrls &&
-                // 全局相册的封面来自别的相册，按它自己的 albumId 预热只会写错分区。
-                !(album.kind === 'linked' && album.rootPath === looseAlbumRootPath),
-        )
-        let generated = 0
-        let cursor = 0
-        const worker = async (): Promise<void> => {
-            while (cursor < targets.length) {
-                const album = targets[cursor]
-                cursor += 1
-                if (!album?.coverSeq) {
-                    continue
-                }
-                try {
-                    const result = await warmThumbnails(
-                        album.id,
-                        coverWarmSize.value,
-                        [album.coverSeq],
-                        abort.signal,
-                    )
-                    generated += result.queued
-                } catch {
-                    // 封面无法预热时保持基础档
-                }
-            }
-        }
-        await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()))
-        if (generated > 0) {
-            coverRevision.value += 1
-        }
-    }
 
     /**
      * 读取首页相册列表。
@@ -200,9 +148,6 @@ export function useHomeAlbums(options: UseHomeAlbumsOptions): UseHomeAlbums {
             albums.value = result.page.items
             albumCursor.value = result.page.nextCursor
             loaded.value = true
-            // 封面版本只在预热真写出新缩略图时推进（见 ensureCoverThumbnails）：
-            // 静默刷新等无新产物的轮次不再触发 60 张封面重取重解码。
-            void ensureCoverThumbnails(result.page.items)
         } finally {
             if (requestId === albumRequestId) {
                 loading.value = false
@@ -235,7 +180,6 @@ export function useHomeAlbums(options: UseHomeAlbumsOptions): UseHomeAlbums {
             }
             albums.value = [...albums.value, ...page.items]
             albumCursor.value = page.nextCursor
-            void ensureCoverThumbnails(page.items)
         } catch (caught) {
             // 过期请求（搜索/切换后）不得再写错误（UI-25）。
             if (requestId !== albumRequestId) {
@@ -313,12 +257,6 @@ export function useHomeAlbums(options: UseHomeAlbumsOptions): UseHomeAlbums {
         albumDialogMode.value = 'remove'
         albumDialogOpen.value = true
     }
-
-    watch(coverWarmSize, () => {
-        if (albums.value.length > 0) {
-            void ensureCoverThumbnails(albums.value)
-        }
-    })
 
     return {
         albums,

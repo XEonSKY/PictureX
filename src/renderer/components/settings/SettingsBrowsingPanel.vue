@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '../../contracts'
-import { PxSelect, PxSlider, PxSwitch } from '../../design-system'
+import PxSelect from '../../design-system/components/PxSelect.vue'
+import PxSlider from '../../design-system/components/PxSlider.vue'
+import PxSwitch from '../../design-system/components/PxSwitch.vue'
 import { assetLayouts, useAssetLayout } from '../../util/asset-layout'
 import { useAssetSort } from '../../util/asset-sort'
 import { t } from '../../util/i18n'
@@ -167,6 +169,7 @@ function onDirectionChange(value: string): void {
     min-width: 40px;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     text-align: end;
 }

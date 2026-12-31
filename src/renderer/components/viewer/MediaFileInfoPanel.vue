@@ -381,14 +381,14 @@ const bitrateText = computed(() => {
 <style scoped>
 .file-info__preview {
     display: flex;
-    width: 64px;
-    height: 64px;
+    width: 72px;
+    height: 72px;
     flex: 0 0 auto;
     align-items: center;
     justify-content: center;
     overflow: hidden;
     border: 1px solid var(--px-color-media-line-strong);
-    border-radius: var(--px-radius-12);
+    border-radius: var(--px-radius-16);
     background: var(--px-color-media-fill);
 }
 
@@ -401,6 +401,7 @@ const bitrateText = computed(() => {
 .file-info__badge {
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .file-info__copy {
@@ -412,6 +413,7 @@ const bitrateText = computed(() => {
     color: var(--px-color-media-ink-2);
     font-family: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     cursor: pointer;
 }
 
@@ -424,28 +426,39 @@ const bitrateText = computed(() => {
     display: flex;
     margin: 0;
     flex-direction: column;
-    gap: var(--px-space-8);
 }
 
 .file-info__row {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    align-items: start;
     gap: var(--px-space-12);
+    padding-block: 7px;
+    border-bottom: 1px solid var(--px-color-media-line-subtle);
+}
+
+.file-info__row:last-child {
+    padding-block-end: 0;
+    border-bottom: 0;
+}
+
+.file-info__row:first-child {
+    padding-block-start: 0;
 }
 
 .file-info__row dt {
-    flex: 0 0 auto;
-    color: var(--px-color-media-ink-3);
+    color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 20px;
 }
 
 .file-info__row dd {
+    min-width: 0;
     margin: 0;
     overflow: hidden;
     color: var(--px-color-media-ink-1);
     font-size: var(--px-font-size-12);
-    text-align: end;
+    line-height: 20px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -467,6 +480,7 @@ const bitrateText = computed(() => {
     color: var(--px-color-media-ink-1);
     font-family: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     cursor: pointer;
     transition: background var(--px-motion-fast) var(--px-ease-standard);
 }

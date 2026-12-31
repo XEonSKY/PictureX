@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { PxBulkBar, PxButton, PxSpin } from '../../design-system'
+import PxBulkBar from '../../design-system/components/PxBulkBar.vue'
+import PxButton from '../../design-system/components/PxButton.vue'
+import PxSpin from '../../design-system/components/PxSpin.vue'
 import { t } from '../../util/i18n'
 
 /**
@@ -57,25 +59,18 @@ const emit = defineEmits<{
         <template #actions>
             <PxSpin v-if="props.bookmarking" size="small" />
             <PxButton
-                size="small"
                 :disabled="!props.canBookmark || props.bookmarking"
                 @click="emit('bookmark', true)"
             >
                 {{ t('pixiv.bulk.bookmark') }}
             </PxButton>
             <PxButton
-                size="small"
                 :disabled="!props.canBookmark || props.bookmarking"
                 @click="emit('bookmark', false)"
             >
                 {{ t('pixiv.bulk.unbookmark') }}
             </PxButton>
-            <PxButton
-                type="primary"
-                size="small"
-                :disabled="!props.canDownload"
-                @click="emit('download')"
-            >
+            <PxButton type="primary" :disabled="!props.canDownload" @click="emit('download')">
                 {{ t('pixiv.bulk.download', { count: props.count }) }}
             </PxButton>
         </template>
@@ -86,6 +81,7 @@ const emit = defineEmits<{
 .bulk__count {
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
 }
 </style>

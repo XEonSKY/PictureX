@@ -1,8 +1,9 @@
 import type { AssetLayout } from '../asset-layout'
 import type { ThumbLodSize } from '../thumbnail-lod'
+import { thumbnailTiers, thumbLargeSize, thumbMediumSize } from '../../contracts/thumbnail-sizes'
 
 /** 缩略图尺寸组标识：按瓦片在屏幕上的物理像素需求归档。 */
-type ThumbGroupKey = 'tiny' | 'small' | 'medium' | 'large' | 'huge'
+type ThumbGroupKey = 'medium' | 'large'
 
 /** 一个尺寸组：给出进入可见区的基础档与停留后的升级档。 */
 export interface ThumbSizeGroup {
@@ -23,21 +24,18 @@ export interface ThumbSizeGroup {
  * 换算成物理需求后落到同一个桶里，升级策略因此只有一份，不会三处各写一套。
  */
 export const thumbSizeGroups: readonly ThumbSizeGroup[] = [
-    { key: 'tiny', from: 0, base: 64, idle: 64 },
-    { key: 'small', from: 96, base: 256, idle: 256 },
-    { key: 'medium', from: 280, base: 256, idle: 1024 },
-    { key: 'large', from: 600, base: 1024, idle: 2048 },
-    { key: 'huge', from: 1100, base: 2048, idle: 4096 },
+    { key: 'medium', from: 0, base: thumbMediumSize, idle: thumbMediumSize },
+    { key: 'large', from: 600, base: thumbLargeSize, idle: thumbLargeSize },
 ]
 
 /** 严格清晰度使用的档位阶梯，从小到大。 */
-const strictLadder: readonly ThumbLodSize[] = [64, 256, 1024, 2048, 4096]
+const strictLadder: readonly ThumbLodSize[] = thumbnailTiers
 
 /**
  * 计算「不小于显示像素」的最小档位。
  *
- * 严格清晰度下档位不允许小于实际显示像素：宁可多读一档，也不要把 256 拉到 384 的格子里
- * 放大糊掉。没有更大的档位时封顶 4096。
+ * 严格清晰度下档位不允许小于实际显示像素：宁可多读一档，也不要把 540 中图
+ * 拉到更大的格子里放大糊掉；超过 1200 档由调用方切到原图。
  *
  * @param cssWidth 瓦片显示宽度（CSS 像素）
  * @param devicePixelRatio 设备像素比
@@ -52,7 +50,7 @@ export function strictTierFor(cssWidth: number, devicePixelRatio: number): Thumb
             return tier
         }
     }
-    return 4096
+    return thumbLargeSize
 }
 
 /** 尺寸组解析输入。 */

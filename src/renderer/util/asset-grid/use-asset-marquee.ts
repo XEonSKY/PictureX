@@ -55,6 +55,8 @@ export function useAssetMarquee(options: AssetMarqueeOptions) {
     let marqueeLastClient = { x: 0, y: 0 }
     /** 框选是否追加。 */
     let marqueeAdditive = false
+    /** pointerdown 时缓存的滚动容器矩形：pointermove 与自动滚动帧不再强制同步布局。 */
+    let cachedScrollerRect: DOMRect | null = null
 
     /** 框选覆盖层样式。 */
     const marqueeStyle = computed<Record<string, string>>(() => {
@@ -83,7 +85,7 @@ export function useAssetMarquee(options: AssetMarqueeOptions) {
         if (!element) {
             return null
         }
-        const rect = element.getBoundingClientRect()
+        const rect = cachedScrollerRect ?? element.getBoundingClientRect()
         return {
             x: clientX - rect.left + element.scrollLeft,
             y: clientY - rect.top + element.scrollTop,
@@ -138,6 +140,7 @@ export function useAssetMarquee(options: AssetMarqueeOptions) {
         }
         marqueeArmed = true
         marqueePointerId = event.pointerId
+        cachedScrollerRect = scroller.value?.getBoundingClientRect() ?? null
         marquee.startX = event.clientX
         marquee.startY = event.clientY
         marquee.endX = event.clientX
@@ -198,6 +201,7 @@ export function useAssetMarquee(options: AssetMarqueeOptions) {
         }
         stopMarqueeScroll()
         marquee.active = false
+        cachedScrollerRect = null
         scroller.value?.releasePointerCapture?.(event.pointerId)
     }
 
@@ -215,7 +219,7 @@ export function useAssetMarquee(options: AssetMarqueeOptions) {
             if (!element) {
                 return
             }
-            const rect = element.getBoundingClientRect()
+            const rect = cachedScrollerRect ?? element.getBoundingClientRect()
             const edge = 42
             const delta =
                 marqueeLastClient.y < rect.top + edge

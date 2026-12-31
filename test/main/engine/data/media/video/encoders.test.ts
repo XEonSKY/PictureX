@@ -20,6 +20,8 @@ const encoderListing = [
     ' ...... = Multithreading capability',
     ' ------',
     ' V....D libx264              H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)',
+    ' V....D h264_mf              H264 via MediaFoundation (codec h264)',
+    ' V....D libopenh264          OpenH264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10 (codec h264)',
     ' V....D libx265              H.265 / HEVC (codec hevc)',
     ' V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)',
     ' V....D hevc_nvenc           NVIDIA NVENC hevc encoder (codec hevc)',
@@ -68,9 +70,18 @@ describe('编码器选择', () => {
         ])
     })
 
-    it('硬件都不可用时回退软件编码', () => {
-        const choice = selectVideoEncoder(new Set(['libx264', 'libx265']))
+    it('没有硬件时按 h264_mf → libopenh264 → libx264 选择软件编码', () => {
+        expect(selectVideoEncoder(new Set(['h264_mf', 'libopenh264', 'libx264'])).name).toBe(
+            'h264_mf',
+        )
+        expect(selectVideoEncoder(new Set(['libopenh264', 'libx264'])).name).toBe('libopenh264')
+        expect(selectVideoEncoder(new Set(['libx264'])).name).toBe('libx264')
+    })
+
+    it('没有任何已知软件编码器时回退到内置软件编码', () => {
+        const choice = selectVideoEncoder(new Set(['libx265']))
         expect(choice).toBe(softwareEncoder)
+        expect(choice.name).toBe('libopenh264')
         expect(choice.hardware).toBe(false)
         expect(choice.vendor).toBe('software')
         expect(choice.args).toEqual(transcodeVideoArgs)
@@ -88,10 +99,11 @@ describe('编码器选择', () => {
     })
 
     it('偏好支持厂商别名与软件别名', () => {
-        const available = new Set(['h264_nvenc', 'h264_qsv'])
+        const available = new Set(['h264_nvenc', 'h264_qsv', 'libopenh264'])
         expect(selectVideoEncoder(available, 'intel').name).toBe('h264_qsv')
         expect(selectVideoEncoder(available, 'nvidia').name).toBe('h264_nvenc')
-        expect(selectVideoEncoder(available, 'software').name).toBe('libx264')
+        expect(selectVideoEncoder(available, 'software').name).toBe('libopenh264')
+        expect(selectVideoEncoder(new Set(['h264_nvenc', 'libx264']), 'x264').name).toBe('libx264')
         expect(selectVideoEncoder(available, 'unknown').name).toBe('h264_nvenc')
     })
 })
@@ -110,6 +122,8 @@ describe('编码器检测', () => {
         expect(names.has('h264_amf')).toBe(true)
         expect(names.has('hevc_amf')).toBe(true)
         expect(names.has('libx264')).toBe(true)
+        expect(names.has('libopenh264')).toBe(true)
+        expect(names.has('h264_mf')).toBe(true)
         expect(names.has('libx265')).toBe(true)
         // 表头与说明行不能被当成编码器名。
         expect(names.has('Video')).toBe(false)
@@ -175,7 +189,8 @@ describe('转码指纹与硬件回退判据', () => {
             reportProgress: true,
             videoArgs: softwareEncoder.args,
         })
-        expect(args).toContain('libx264')
+        expect(args).toContain(softwareEncoder.name)
+        expect(args).not.toContain('libx264')
         expect(args).toContain('-an')
     })
 })

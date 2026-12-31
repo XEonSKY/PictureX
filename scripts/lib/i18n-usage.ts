@@ -18,7 +18,11 @@ export function findUnusedLocaleKeys(repoRoot: string, keys: readonly string[]):
     const files: string[] = []
     const walk = (dir: string): void => {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
-            if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === '.dev') {
+            if (
+                entry.name === 'node_modules' ||
+                entry.name === 'dist' ||
+                entry.name === '.agents'
+            ) {
                 continue
             }
             const full = join(dir, entry.name)

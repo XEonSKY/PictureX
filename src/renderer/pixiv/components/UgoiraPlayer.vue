@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { UgoiraMeta, UgoiraResult } from '../../contracts'
-import { PxButton } from '../../design-system'
+import PxButton from '../../design-system/components/PxButton.vue'
 import { convertUgoira, getUgoiraMeta } from '../api/pixiv'
 import { t } from '../../util/i18n'
 import { describeIpcError } from '../../util/ipc-error'
@@ -272,6 +272,7 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .ugoira__pending,
@@ -333,6 +334,7 @@ onBeforeUnmount(() => {
 .ugoira__hint {
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .ugoira__fallback .ugoira__panel {
@@ -353,6 +355,7 @@ onBeforeUnmount(() => {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: 600;
 }
 

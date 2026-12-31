@@ -88,15 +88,19 @@ export function resolveMatrixMetrics(input: {
  *
  * @param metrics 几何参数
  * @param total 当前过滤条件下的资产总数
- * @param gutter 页面边距
+ * @param bottomPad 底部留白
  * @returns 画布高度
  */
-export function matrixContentHeight(metrics: MatrixMetrics, total: number, gutter: number): number {
+export function matrixContentHeight(
+    metrics: MatrixMetrics,
+    total: number,
+    bottomPad: number,
+): number {
     const rows = Math.ceil(Math.max(0, total) / metrics.columns)
     if (rows <= 0) {
-        return gutter * 2
+        return Math.max(0, bottomPad)
     }
-    return rows * metrics.stride - metrics.gap + gutter * 2
+    return rows * metrics.stride - metrics.gap + Math.max(0, bottomPad)
 }
 
 /**
@@ -126,7 +130,7 @@ export function matrixVisibleRange(input: {
 /**
  * 生成矩阵可见瓦片。
  *
- * @param input 资产列表、几何参数、页面边距、行区间与列表起始下标
+ * @param input 资产列表、几何参数、横向页面边距、行区间与列表起始下标
  * @returns 带绝对坐标的瓦片
  */
 export function matrixTiles(input: {
@@ -154,7 +158,7 @@ export function matrixTiles(input: {
             item,
             index: absolute - offset,
             x: input.gutter + column * metrics.stride,
-            y: input.gutter + row * metrics.stride,
+            y: row * metrics.stride,
             width: metrics.tile,
             height: metrics.tile,
         })

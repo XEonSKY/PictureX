@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { OpenFileRequest } from '../contracts'
-import { PxIcon } from '../design-system'
+import PxIcon from '../design-system/components/PxIcon.vue'
 import { t } from '../util/i18n'
 import { matchedPixivViewerPanels } from '../pixiv/module'
 import { useStandaloneViewerWindow } from './viewer-window'
@@ -564,7 +564,7 @@ onBeforeUnmount(() => {
                 ref="videoPlayer"
                 :key="media.path"
                 class="file-viewer__video"
-                album-id=""
+                :album-id="0"
                 :seq="0"
                 :direct-url="media.url"
                 :title="media.name"

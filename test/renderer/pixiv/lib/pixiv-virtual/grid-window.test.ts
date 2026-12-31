@@ -11,15 +11,15 @@ import {
 describe('Pixiv 固定行高网格列数', () => {
     it('与 CSS minmax 的 auto-fill 语义一致', () => {
         expect(resolvePixivFixedGridColumns(0, pixivAuthorGridMetrics)).toBe(1)
-        expect(resolvePixivFixedGridColumns(180, pixivAuthorGridMetrics)).toBe(1)
-        // (371 + 12) / (180 + 12) = 1.99，仍是一列。
-        expect(resolvePixivFixedGridColumns(371, pixivAuthorGridMetrics)).toBe(1)
-        expect(resolvePixivFixedGridColumns(372, pixivAuthorGridMetrics)).toBe(2)
+        expect(resolvePixivFixedGridColumns(200, pixivAuthorGridMetrics)).toBe(1)
+        // (411 + 12) / (200 + 12) = 1.99，仍是一列。
+        expect(resolvePixivFixedGridColumns(411, pixivAuthorGridMetrics)).toBe(1)
+        expect(resolvePixivFixedGridColumns(412, pixivAuthorGridMetrics)).toBe(2)
     })
 
-    it('标签网格的最小列宽是 160', () => {
-        expect(resolvePixivFixedGridColumns(331, pixivTagGridMetrics)).toBe(1)
-        expect(resolvePixivFixedGridColumns(332, pixivTagGridMetrics)).toBe(2)
+    it('标签网格的最小列宽是 176', () => {
+        expect(resolvePixivFixedGridColumns(363, pixivTagGridMetrics)).toBe(1)
+        expect(resolvePixivFixedGridColumns(364, pixivTagGridMetrics)).toBe(2)
     })
 
     it('非法宽度与最小列宽回落到至少一列', () => {

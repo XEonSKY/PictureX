@@ -7,14 +7,12 @@ import type {
     PixivStatus,
     Settings,
 } from '../../../contracts'
-import {
-    PxButton,
-    PxDialog,
-    PxInput,
-    PxSelect,
-    PxStatePanel,
-    PxSwitch,
-} from '../../../design-system'
+import PxButton from '../../../design-system/components/PxButton.vue'
+import PxDialog from '../../../design-system/components/PxDialog.vue'
+import PxInput from '../../../design-system/components/PxInput.vue'
+import PxSelect from '../../../design-system/components/PxSelect.vue'
+import PxStatePanel from '../../../design-system/components/PxStatePanel.vue'
+import PxSwitch from '../../../design-system/components/PxSwitch.vue'
 import { listAlbums } from '../../../util/api/albums'
 import {
     getPixivStatus,
@@ -126,12 +124,11 @@ const configured = computed(() => status.value?.configured === true)
 /** 下载与收藏区块涉及的设置字段子集。 */
 type PixivDownloadSettings = Pick<
     Settings,
+    | 'pixivDownloadTargetMode'
     | 'pixivDownloadAlbumId'
     | 'pixivDownloadDir'
-    | 'pixivDownloadAskEachTime'
     | 'pixivUgoiraToGif'
     | 'pixivAutoBookmarkAfterDownload'
-    | 'pixivAutoDownloadBookmarked'
     | 'pixivShowR18'
     | 'pixivBlurSensitive'
     | 'pixivHiddenTags'
@@ -164,12 +161,11 @@ let saveQueue: Promise<void> = Promise.resolve()
  */
 function pickDownload(settings: Settings): PixivDownloadSettings {
     return {
+        pixivDownloadTargetMode: settings.pixivDownloadTargetMode,
         pixivDownloadAlbumId: settings.pixivDownloadAlbumId,
         pixivDownloadDir: settings.pixivDownloadDir,
-        pixivDownloadAskEachTime: settings.pixivDownloadAskEachTime,
         pixivUgoiraToGif: settings.pixivUgoiraToGif,
         pixivAutoBookmarkAfterDownload: settings.pixivAutoBookmarkAfterDownload,
-        pixivAutoDownloadBookmarked: settings.pixivAutoDownloadBookmarked,
         pixivShowR18: settings.pixivShowR18,
         pixivBlurSensitive: settings.pixivBlurSensitive,
         pixivHiddenTags: settings.pixivHiddenTags,
@@ -194,40 +190,58 @@ async function loadAlbums(): Promise<void> {
     }
 }
 
-/** 默认下载相册下拉选项；空值表示不指定相册，改落到默认文件夹。 */
+/** 默认下载相册下拉选项；空值表示尚未选择。 */
 const albumOptions = computed(() => [
     { label: t('settings.pixivDownloadAlbumNone'), value: '' },
-    ...albums.value.map((album) => ({ label: album.name, value: album.id })),
+    ...albums.value.map((album) => ({ label: album.name, value: String(album.id) })),
 ])
 
-/** 默认位置是否可用：设置了默认相册或默认文件夹任一即可。 */
-const hasDefaultLocation = computed<boolean>(() => {
+/** 下载位置模式：每次询问 / 固定文件夹 / 固定相册。 */
+type DownloadTargetMode = Settings['pixivDownloadTargetMode']
+
+/** 默认下载位置模式选项。 */
+const targetModeOptions = computed(() => [
+    { label: t('settings.pixivDownloadTargetAsk'), value: 'ask' },
+    { label: t('settings.pixivDownloadTargetFolder'), value: 'folder' },
+    { label: t('settings.pixivDownloadTargetAlbum'), value: 'album' },
+])
+
+/** 当前下载位置模式。 */
+const targetMode = computed<DownloadTargetMode>({
+    get: () => download.value?.pixivDownloadTargetMode ?? 'ask',
+    set: (value: DownloadTargetMode) => {
+        applyDownloadPatch({ pixivDownloadTargetMode: value })
+    },
+})
+
+/** 当前模式是否已配置可用位置。 */
+const targetReady = computed<boolean>(() => {
     const current = download.value
     if (!current) {
         return false
     }
-    return current.pixivDownloadAlbumId !== null || current.pixivDownloadDir !== ''
+    if (current.pixivDownloadTargetMode === 'ask') {
+        return true
+    }
+    if (current.pixivDownloadTargetMode === 'folder') {
+        return current.pixivDownloadDir.trim() !== ''
+    }
+    return current.pixivDownloadAlbumId !== null
 })
 
-/** 仅登录后可用字段的禁用原因；未登录时说明为什么置灰。 */
-const autoDownloadDisabledReason = computed<string>(() =>
-    configured.value ? '' : t('settings.pixivDownloadNeedLogin'),
-)
-
-/** 「每次询问下载位置」开关。 */
-const askEachTime = computed<boolean>({
-    get: () => download.value?.pixivDownloadAskEachTime ?? true,
-    set: (value: boolean) => {
-        applyDownloadPatch({ pixivDownloadAskEachTime: value })
-    },
-})
-
-/** 「每次询问下载位置」说明：关闭时说明会直接使用默认位置。 */
-const askEachTimeHint = computed<string>(() =>
-    askEachTime.value
-        ? t('settings.pixivDownloadAskEachTimeHint')
-        : t('settings.pixivDownloadAskEachTimeOff'),
-)
+/**
+ * 切换默认下载位置模式。
+ *
+ * @param value 下拉框原始值
+ * @returns 无
+ */
+function onTargetModeChange(value: string): void {
+    const next: DownloadTargetMode = value === 'folder' || value === 'album' ? value : 'ask'
+    if (next === targetMode.value) {
+        return
+    }
+    targetMode.value = next
+}
 
 /** 「动图转 GIF」开关。 */
 const ugoiraToGif = computed<boolean>({
@@ -306,14 +320,6 @@ const hideAiWorks = computed<boolean>({
     },
 })
 
-/** 「同步时自动下载新收藏」开关。 */
-const autoDownloadBookmarked = computed<boolean>({
-    get: () => download.value?.pixivAutoDownloadBookmarked ?? false,
-    set: (value: boolean) => {
-        applyDownloadPatch({ pixivAutoDownloadBookmarked: value })
-    },
-})
-
 /** 自定义图片图床；空值表示只走官方 i.pximg.net。 */
 const imageHost = computed<string>({
     get: () => download.value?.pixivImageHost ?? '',
@@ -369,7 +375,10 @@ async function persistDownload(patch: Partial<PixivDownloadSettings>): Promise<v
  * @returns 无
  */
 function onAlbumChange(value: string): void {
-    applyDownloadPatch({ pixivDownloadAlbumId: value === '' ? null : value })
+    const albumId = value === '' ? 0 : Number(value)
+    applyDownloadPatch({
+        pixivDownloadAlbumId: Number.isInteger(albumId) && albumId > 0 ? albumId : null,
+    })
 }
 
 /**
@@ -750,48 +759,69 @@ watch(
         </p>
 
         <SettingsRow
-            :label="t('settings.pixivDownloadAlbum')"
-            :hint="t('settings.pixivDownloadAlbumHint')"
+            :label="t('settings.pixivDownloadTarget')"
+            :hint="t('settings.pixivDownloadTargetHint')"
             control="grow"
         >
             <PxSelect
-                :model-value="download.pixivDownloadAlbumId ?? ''"
-                :options="albumOptions"
+                :model-value="targetMode"
+                :options="targetModeOptions"
                 :max-width="260"
                 :disabled="downloadSaving"
-                @update:model-value="onAlbumChange"
+                @update:model-value="onTargetModeChange"
             />
         </SettingsRow>
-        <p v-if="albumsError" class="pixiv__message pixiv__error" role="alert">
-            {{ albumsError }}
-        </p>
 
-        <SettingsRow
-            :label="t('settings.pixivDownloadDir')"
-            :hint="t('settings.pixivDownloadDirHint')"
-            control="grow"
-        >
-            <DirectoryField
-                :model-value="download.pixivDownloadDir"
-                :placeholder="t('settings.pixivDownloadDirEmpty')"
-                :disabled="downloadSaving"
-                :loading="downloadSaving"
-                :enter-button="t('settings.pixivDownloadDirPick')"
-                @update:model-value="applyDownloadPatch({ pixivDownloadDir: $event })"
-                @pick="pickDownloadDir"
-            />
-        </SettingsRow>
-        <p v-if="!hasDefaultLocation" class="pixiv__message pixiv__link" role="status">
-            {{ t('settings.pixivDownloadNoTarget') }}
-        </p>
+        <template v-if="targetMode === 'album'">
+            <SettingsRow
+                :label="t('settings.pixivDownloadAlbum')"
+                :hint="t('settings.pixivDownloadAlbumHint')"
+                control="grow"
+            >
+                <PxSelect
+                    :model-value="
+                        download.pixivDownloadAlbumId === null
+                            ? ''
+                            : String(download.pixivDownloadAlbumId)
+                    "
+                    :options="albumOptions"
+                    :max-width="260"
+                    :disabled="downloadSaving"
+                    @update:model-value="onAlbumChange"
+                />
+            </SettingsRow>
+            <p v-if="albumsError" class="pixiv__message pixiv__error" role="alert">
+                {{ albumsError }}
+            </p>
+            <p v-if="!targetReady" class="pixiv__message pixiv__link" role="status">
+                {{ t('settings.pixivDownloadNeedAlbum') }}
+            </p>
+        </template>
 
-        <SettingsRow :label="t('settings.pixivDownloadAskEachTime')" :hint="askEachTimeHint">
-            <PxSwitch
-                v-model="askEachTime"
-                :disabled="downloadSaving"
-                :aria-label="t('settings.pixivDownloadAskEachTime')"
-            />
-        </SettingsRow>
+        <template v-else-if="targetMode === 'folder'">
+            <SettingsRow
+                :label="t('settings.pixivDownloadDir')"
+                :hint="t('settings.pixivDownloadDirHint')"
+                control="grow"
+            >
+                <DirectoryField
+                    :model-value="download.pixivDownloadDir"
+                    :placeholder="t('settings.pixivDownloadDirEmpty')"
+                    :disabled="downloadSaving"
+                    :loading="downloadSaving"
+                    :enter-button="t('settings.pixivDownloadDirPick')"
+                    @update:model-value="applyDownloadPatch({ pixivDownloadDir: $event })"
+                    @pick="pickDownloadDir"
+                />
+            </SettingsRow>
+            <p v-if="!targetReady" class="pixiv__message pixiv__link" role="status">
+                {{ t('settings.pixivDownloadNeedTarget') }}
+            </p>
+        </template>
+
+        <p v-else class="pixiv__message pixiv__link" role="status">
+            {{ t('settings.pixivDownloadAskHint') }}
+        </p>
 
         <SettingsRow
             :label="t('settings.pixivUgoiraToGif')"
@@ -877,21 +907,6 @@ watch(
                 :aria-label="t('settings.pixivAutoBookmark')"
             />
         </SettingsRow>
-
-        <SettingsRow
-            :label="t('settings.pixivAutoDownloadBookmarked')"
-            :hint="t('settings.pixivAutoDownloadBookmarkedHint')"
-            :disabled-reason="autoDownloadDisabledReason"
-        >
-            <PxSwitch
-                v-model="autoDownloadBookmarked"
-                :disabled="!configured || downloadSaving"
-                :aria-label="t('settings.pixivAutoDownloadBookmarked')"
-            />
-        </SettingsRow>
-        <p v-if="!hasDefaultLocation" class="pixiv__message pixiv__link">
-            {{ t('settings.pixivDownloadNeedTarget') }}
-        </p>
     </SettingsSection>
 
     <SettingsPixivMaintenance @changed="load" />
@@ -919,6 +934,7 @@ watch(
 .pixiv__account {
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -955,6 +971,7 @@ watch(
     background: var(--px-color-bg-2);
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
     user-select: text;

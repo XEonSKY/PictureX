@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { PxSegmented } from '../design-system'
-import type { PxSegmentedItem } from '../design-system'
+import PxSegmented from '../design-system/components/PxSegmented.vue'
+import type { PxSegmentedItem } from '../design-system/components/types.ts'
 import { assetLayouts, type AssetLayout } from '../util/asset-layout'
 import { t } from '../util/i18n'
 
 /** 组件属性。 */
-const props = defineProps<{
-    /** 当前布局 */
-    modelValue: AssetLayout
-}>()
+const props = withDefaults(
+    defineProps<{
+        /** 当前布局 */
+        modelValue: AssetLayout
+        /** 分段控件尺寸；Pixiv 页面工具条统一用 md，与下拉/按钮保持同高 */
+        size?: 'sm' | 'md'
+    }>(),
+    { size: 'sm' },
+)
 
 /** 组件事件。 */
 const emit = defineEmits<{
@@ -50,7 +55,7 @@ function select(value: string): void {
 <template>
     <PxSegmented
         class="view-switch"
-        size="sm"
+        :size="props.size"
         :model-value="props.modelValue"
         :items="options"
         :label="t('asset.layout')"

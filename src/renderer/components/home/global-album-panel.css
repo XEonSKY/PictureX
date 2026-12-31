@@ -94,6 +94,7 @@
     background: transparent;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .library__tab:hover {
@@ -164,6 +165,7 @@
     background: var(--px-color-bg-2);
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .library__filter-bar :deep(.ant-tag-close-icon) {
@@ -185,6 +187,7 @@
     background: color-mix(in srgb, var(--px-color-danger) 10%, transparent);
     color: var(--px-color-text-1);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .library__notice-text {
@@ -200,6 +203,7 @@
     background: transparent;
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
     cursor: pointer;
     transition:
         background var(--px-motion-fast) var(--px-ease-standard),
@@ -240,6 +244,7 @@
     gap: var(--px-space-8);
     color: var(--px-color-text-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     white-space: nowrap;
 }
 

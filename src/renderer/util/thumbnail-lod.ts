@@ -1,16 +1,60 @@
 import { onBeforeUnmount, ref, type Ref } from 'vue'
+import { thumbnailTiers, thumbLargeSize, type ThumbnailTier } from '../contracts/thumbnail-sizes'
 
-/** 可选择的缩略图档位。 */
-export type ThumbLodSize = 64 | 256 | 1024 | 2048 | 4096
+/** 可选择的缩略图档位：540 中图与 1200 大图。 */
+export type ThumbLodSize = ThumbnailTier
 
 /** 由小到大的档位顺序。 */
-const lodTiers: readonly ThumbLodSize[] = [64, 256, 1024, 2048, 4096]
+const lodTiers: readonly ThumbLodSize[] = thumbnailTiers
+
+/** 缩略图加载优先级：可见区 high，近屏 low，远屏 lazy。 */
+export type ThumbPriority = 'high' | 'low' | 'lazy'
+
+/** 首屏尚未测量视口时默认优先的前若干张。 */
+const initialEagerCount = 24
+
+/** 近屏预加载的前后余量（视口高度的倍数）。 */
+const nearScreenFactor = 0.5
+
+/**
+ * 按瓦片在滚动视口中的位置判定缩略图优先级。
+ *
+ * 可见区：`loading="eager"` + `fetchpriority="high"`；
+ * 近屏（视口外半屏内）：仍然 eager 但 `fetchpriority="low"`，提前预热；
+ * 其余（虚拟窗口缓冲区里的远屏瓦片）：`loading="lazy"`，让浏览器自行推迟。
+ *
+ * @param tile 瓦片几何（纵向位置与高度）
+ * @param scrollTop 当前滚动位置
+ * @param viewportHeight 视口高度；未测量时为 0
+ * @returns 加载优先级
+ */
+export function classifyThumbPriority(
+    tile: { readonly index: number; readonly y: number; readonly height: number },
+    scrollTop: number,
+    viewportHeight: number,
+): ThumbPriority {
+    if (!(viewportHeight > 0)) {
+        return tile.index < initialEagerCount ? 'high' : 'lazy'
+    }
+    const top = tile.y
+    const bottom = tile.y + tile.height
+    const viewportBottom = scrollTop + viewportHeight
+    if (bottom > scrollTop && top < viewportBottom) {
+        return 'high'
+    }
+    const nearTop = scrollTop - viewportHeight * nearScreenFactor
+    const nearBottom = viewportBottom + viewportHeight * nearScreenFactor
+    if (bottom > nearTop && top < nearBottom) {
+        return 'low'
+    }
+    return 'lazy'
+}
 
 /**
  * 根据设备像素比与显示宽度选择缩略图档位。
  *
  * 目标物理像素超过当前档位时才提升，避免普通屏幕无谓地生成大图。
- * 极小的密集网格落在 64 档，显著降低同时渲染上千张图时的解码内存。
+ * 小尺寸统一使用 540 中图，超过阈值时切到 1200 大图。
  *
  * @param devicePixelRatio 设备像素比
  * @param displayWidth 图片在 CSS 像素下的显示宽度
@@ -25,7 +69,19 @@ export function pickThumbnailSize(devicePixelRatio: number, displayWidth: number
             return tier
         }
     }
-    return 4096
+    return thumbLargeSize
+}
+
+/**
+ * 判断展示所需的物理像素是否已超过大图档位，需要直接使用原图。
+ *
+ * @param devicePixelRatio 设备像素比
+ * @param displayWidth 图片在 CSS 像素下的显示宽度
+ * @returns 需要原图时为 true
+ */
+export function requiresOriginalImage(devicePixelRatio: number, displayWidth: number): boolean {
+    const ratio = Number.isFinite(devicePixelRatio) ? Math.max(1, devicePixelRatio) : 1
+    return Math.max(1, displayWidth) * ratio > thumbLargeSize + 0.5
 }
 
 /**
@@ -91,7 +147,7 @@ function fallbackOrder(size: ThumbLodSize): readonly ThumbLodSize[] {
  * 取指定档位的缩略图地址；缺失时回退到距离最近的可用档位。
  *
  * 回退同时考虑更大与更小的档位，方向与主进程的媒体协议一致：
- * 只生成过 1024 档时，网格请求 256 仍应拿到 1024，而不是模糊的 64。
+ * 只生成过大图时，中图请求仍应拿到大图，而不是空地址。
  * 距离相同时优先较小档，避免为了一点差距放大到更高档。
  *
  * @param asset 含多档地址的资产摘要

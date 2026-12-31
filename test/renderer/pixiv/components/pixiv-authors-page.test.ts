@@ -13,8 +13,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../../src/renderer/pixiv/api/pixiv', () => mocks)
 
-/** 作者网格的行距：行高 224 + 间距 12。 */
-const AUTHOR_STRIDE = 224 + 12
+/** 作者网格的行距：行高 164 + 间距 12。 */
+const AUTHOR_STRIDE = 164 + 12
 
 /**
  * 构造作者摘要。

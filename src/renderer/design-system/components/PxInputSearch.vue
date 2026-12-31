@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Input } from 'antdv-next'
+import Input from 'antdv-next/dist/input/index'
 
 /**
  * 搜索输入框。

@@ -55,6 +55,19 @@ export function useViewerPixelProbe(options: ViewerPixelProbeOptions): ViewerPix
     let surface: ProbeSurface | null = null
     /** 缓存相对原图的缩放比。 */
     let scale = 1
+    /** 最近一次待处理指针事件；rAF 内只采样最后一帧位置。 */
+    let pendingMove: PointerEvent | null = null
+    /** 待执行的采样帧。 */
+    let sampleFrame: number | null = null
+
+    /** 清空待执行的 rAF 采样。 */
+    function cancelSampleFrame(): void {
+        if (sampleFrame !== null) {
+            cancelAnimationFrame(sampleFrame)
+            sampleFrame = null
+        }
+        pendingMove = null
+    }
 
     /**
      * 关闭取色并清理缓存。
@@ -62,6 +75,7 @@ export function useViewerPixelProbe(options: ViewerPixelProbeOptions): ViewerPix
      * @returns 无
      */
     function stop(): void {
+        cancelSampleFrame()
         on.value = false
         sample.value = null
         point.value = null
@@ -77,6 +91,7 @@ export function useViewerPixelProbe(options: ViewerPixelProbeOptions): ViewerPix
      * @returns 无
      */
     function reset(): void {
+        cancelSampleFrame()
         sample.value = null
         point.value = null
     }
@@ -139,7 +154,7 @@ export function useViewerPixelProbe(options: ViewerPixelProbeOptions): ViewerPix
      * @param event 指针事件
      * @returns 无
      */
-    function onMove(event: PointerEvent): void {
+    function sampleAt(event: PointerEvent): void {
         if (!on.value) {
             return
         }
@@ -169,6 +184,30 @@ export function useViewerPixelProbe(options: ViewerPixelProbeOptions): ViewerPix
             a: pixel.a,
         }
         point.value = { x: event.clientX, y: event.clientY }
+    }
+
+    /**
+     * 指针移动只记录事件，真实取样合并到下一帧，避免每个 pointermove 都做布局读取与像素扫描。
+     *
+     * @param event 指针事件
+     * @returns 无
+     */
+    function onMove(event: PointerEvent): void {
+        if (!on.value) {
+            return
+        }
+        pendingMove = event
+        if (sampleFrame !== null) {
+            return
+        }
+        sampleFrame = requestAnimationFrame(() => {
+            sampleFrame = null
+            const pending = pendingMove
+            pendingMove = null
+            if (pending !== null) {
+                sampleAt(pending)
+            }
+        })
     }
 
     return { on, sample, point, toggle, stop, onMove, reset }

@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+import { ensureFfmpegDist } from './ffmpeg-dist.ts'
+import { ensureNativeThumbnail } from './native-dist.ts'
 
 // Electron 与 electron-builder 二进制镜像由环境变量控制（开发者可在 .npmrc 或 CI 中设置）；
 // 脚本不再硬编码国内镜像，避免非国内环境多余延迟。
@@ -138,6 +140,15 @@ const targetPlatform = args.includes('--win')
         : hostPlatform
 const electronDist = join(dirname(require.resolve('electron/package.json')), 'dist')
 
+// 打包前准备随包产物：Windows 需要 Rust 缩略图组件与 ffmpeg/依赖 DLL，
+// Linux 需要 ffmpeg 与共享库；两者都由安装目录根下的 bin/ 承载。
+if (targetPlatform === 'win') {
+    ensureNativeThumbnail()
+}
+if (targetPlatform === 'win' || targetPlatform === 'linux') {
+    ensureFfmpegDist(targetPlatform === 'win' ? 'win32' : 'linux')
+}
+
 if (
     targetPlatform === hostPlatform &&
     existsSync(electronDist) &&
@@ -162,8 +173,8 @@ const child = spawn(process.execPath, [cli, ...args], {
     env: process.env,
 })
 
-child.on('exit', (code) => {
-    process.exit(code ?? 1)
+child.on('close', (code) => {
+    process.exitCode = code ?? 1
 })
 
 child.on('error', (error: Error) => {

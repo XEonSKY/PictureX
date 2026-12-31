@@ -34,6 +34,7 @@ body {
     font-synthesis: none;
     /* 中文字面已经紧凑，全局负字距会破坏小字号可读性，标题只做局部收紧。 */
     letter-spacing: 0;
+    /* 行高必须显式写死，禁止依赖字体默认度量：任何 font-size 规则都要同时声明 line-height（由 check-rules 强制）。 */
     line-height: var(--px-line-height-normal);
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
@@ -236,6 +237,7 @@ button {
 @media (min-width: 840px) {
     .px-page-title {
         font-size: var(--px-font-size-28);
+        line-height: 34px;
     }
 
     .px-panel {
@@ -246,10 +248,12 @@ button {
 @media (max-width: 599px) {
     .px-page-title {
         font-size: var(--px-font-size-22);
+        line-height: 30px;
     }
 
     .px-page-subtitle {
         font-size: var(--px-font-size-12);
+        line-height: 18px;
     }
 }
 
@@ -332,6 +336,7 @@ html[data-visuals='full'] .px-theme-scrim {
  * 高级视觉：窗口本身透明并由系统绘制材质，页面不得再铺底色，
  * 否则会盖住亚克力/云母背景。性能模式仍用不透明底色。
  */
+html[data-visuals='full'],
 html[data-visuals='full'] body {
     background: transparent;
 }
@@ -352,8 +357,12 @@ html[data-visuals='full'] .px-panel {
  * 让底层页面与窗口材质透上来；不能直接沿用 solid 档（0.92 白），
  * 叠在同样偏白的卡片上就是一块实心白板。
  */
-html[data-visuals='full'] .ant-modal-container,
-html[data-visuals='full'] .ant-modal-content,
+/*
+ * 媒体语气弹窗（查看器里的跳跃、另存为、退出确认等）自带深色玻璃表面变量；
+ * 这里的浅色薄底规则特异性更高，若不排除会把浅色主题下的深色弹窗刷成浅色玻璃。
+ */
+html[data-visuals='full'] .ant-modal-root:not(.px-dialog--media) .ant-modal-container,
+html[data-visuals='full'] .ant-modal-root:not(.px-dialog--media) .ant-modal-content,
 html[data-visuals='full'] .ant-drawer-container,
 html[data-visuals='full'] .ant-drawer-content,
 html[data-visuals='full'] .ant-notification-notice,
@@ -509,8 +518,8 @@ html[data-visuals='performance'] .px-global-tip {
     background: transparent;
 }
 
-html[data-visuals='performance'] .ant-modal-container,
-html[data-visuals='performance'] .ant-modal-content,
+html[data-visuals='performance'] .ant-modal-root:not(.px-dialog--media) .ant-modal-container,
+html[data-visuals='performance'] .ant-modal-root:not(.px-dialog--media) .ant-modal-content,
 html[data-visuals='performance'] .ant-drawer-container,
 html[data-visuals='performance'] .ant-drawer-content,
 html[data-visuals='performance'] .ant-notification-notice,

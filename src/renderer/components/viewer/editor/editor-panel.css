@@ -27,6 +27,7 @@
     overflow: hidden;
     color: var(--px-color-media-ink-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -96,6 +97,7 @@
 .editor__label {
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 /* 键盘焦点：深色面板上用品牌色描边环，避免默认 outline 在媒体层不可见。 */

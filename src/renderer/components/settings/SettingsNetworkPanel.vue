@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Settings } from '../../contracts'
-import { PxCheckbox, PxSelect } from '../../design-system'
+import PxCheckbox from '../../design-system/components/PxCheckbox.vue'
+import PxSelect from '../../design-system/components/PxSelect.vue'
 import { t } from '../../util/i18n'
 import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'

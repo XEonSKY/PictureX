@@ -1,10 +1,10 @@
 {
     "schemaVersion": 1,
-    "generatedAt": "2026-12-19T06:33:26.519Z",
+    "generatedAt": "2026-12-25T17:36:25.206Z",
     "environment": {
         "platform": "win32",
         "arch": "x64",
-        "node": "v26.14.0",
+        "node": "v26.15.1",
         "cpuModel": "12th Gen Intel(R) Core(TM) i5-12490F",
         "cpuCount": 12,
         "totalMemoryMb": 65327
@@ -13,45 +13,45 @@
         "assets": 10000,
         "albums": 20,
         "tags": 200,
-        "deleted": 211,
-        "videos": 296
+        "deleted": 0,
+        "videos": 0
     },
-    "rounds": 7,
+    "rounds": 1,
     "metrics": {
         "libraryFirstPage": {
-            "ms": 1.308,
-            "minMs": 1.187,
-            "maxMs": 1.717
+            "ms": 15.581100000000333,
+            "minMs": 15.581100000000333,
+            "maxMs": 15.581100000000333
         },
         "libraryTagFiltered": {
-            "ms": 11.284,
-            "minMs": 10.743,
-            "maxMs": 11.595
+            "ms": 0.7363999999997759,
+            "minMs": 0.7363999999997759,
+            "maxMs": 0.7363999999997759
         },
         "albumFirstPage": {
-            "ms": 0.288,
-            "minMs": 0.281,
-            "maxMs": 0.314
+            "ms": 0.6876000000002023,
+            "minMs": 0.6876000000002023,
+            "maxMs": 0.6876000000002023
         },
         "albumDeepOffset": {
-            "ms": 0.298,
-            "minMs": 0.288,
-            "maxMs": 0.345
+            "ms": 0.7581000000000131,
+            "minMs": 0.7581000000000131,
+            "maxMs": 0.7581000000000131
         },
         "globalTags": {
-            "ms": 0.337,
-            "minMs": 0.28,
-            "maxMs": 0.355
+            "ms": 57.297599999999875,
+            "minMs": 57.297599999999875,
+            "maxMs": 57.297599999999875
         },
         "albumTags": {
-            "ms": 0.456,
-            "minMs": 0.331,
-            "maxMs": 0.667
+            "ms": 2.8768999999992957,
+            "minMs": 2.8768999999992957,
+            "maxMs": 2.8768999999992957
         },
         "thumbnailRandomRead": {
-            "ms": 27.459,
-            "minMs": 26.719,
-            "maxMs": 27.993
+            "ms": 11.49159999999938,
+            "minMs": 11.49159999999938,
+            "maxMs": 11.49159999999938
         }
     }
 }

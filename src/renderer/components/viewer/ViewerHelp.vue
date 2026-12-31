@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { KeybindingOverrides } from '../../contracts'
-import { PxIcon, PxIconButton } from '../../design-system'
+import PxIcon from '../../design-system/components/PxIcon.vue'
+import PxIconButton from '../../design-system/components/PxIconButton.vue'
 import { hasMessage, t } from '../../util/i18n'
 import { keybindingLabel } from '../../util/keybindings'
 import { trapFocusWithin } from '../../util/viewer/focus-trap'
@@ -188,6 +189,7 @@ onBeforeUnmount(() => {
 .viewer-help__title {
     margin: 0;
     font-size: var(--px-font-size-16);
+    line-height: 24px;
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -195,6 +197,7 @@ onBeforeUnmount(() => {
     margin: var(--px-space-4) 0 0;
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .viewer-help__groups {
@@ -207,6 +210,7 @@ onBeforeUnmount(() => {
     margin: 0 0 var(--px-space-8);
     color: var(--px-color-media-ink-2);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: var(--px-font-weight-medium);
 }
 
@@ -225,6 +229,7 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: var(--px-space-12);
     font-size: var(--px-font-size-14);
+    line-height: 20px;
 }
 
 .viewer-help__action {
@@ -244,6 +249,7 @@ onBeforeUnmount(() => {
     color: var(--px-color-media-ink-1);
     font-family: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-variant-numeric: tabular-nums;
     text-align: center;
 }

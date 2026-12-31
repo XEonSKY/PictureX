@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { signCacheUrl, verifyCacheUrl } from '../../../src/renderer/contracts/signing'
 import { parseProfileCacheKey, putProfileImage } from '../../../src/main/domain/pixiv/profile-pack'
-import { resolveCachedImage } from '../../../src/main/protocols/cache'
+import { closeAllPixivCacheDatabases } from '../../../src/main/domain/pixiv/cache-db'
+import { invalidateFdPool } from '../../../src/main/data/io/fd-pool'
+import { resolveCachedImage, resolveCachedImageByKey } from '../../../src/main/protocols/cache'
 
 const secret = 'test-secret'
 
@@ -12,6 +14,7 @@ const secret = 'test-secret'
 let dataDir: string | undefined
 
 afterEach(async () => {
+    closeAllPixivCacheDatabases()
     if (dataDir) {
         await rm(dataDir, { recursive: true, force: true })
         dataDir = undefined
@@ -55,8 +58,11 @@ describe('pxcache 资料图片 pack 键', () => {
     })
 
     it('缩略图 pack 键也被识别，普通单文件保持原语义', () => {
-        expect(parseProfileCacheKey('thumb/a.jpg')).toEqual({ kind: 'thumb', cacheKey: 'a.jpg' })
-        expect(parseProfileCacheKey('thumb/')).toBeNull()
+        expect(parseProfileCacheKey('profile/thumb/k1')).toEqual({
+            kind: 'thumb',
+            cacheKey: 'k1',
+        })
+        expect(parseProfileCacheKey('profile/thumb/')).toBeNull()
         expect(parseProfileCacheKey('abc.jpg')).toBeNull()
     })
 })
@@ -74,11 +80,15 @@ describe('pxcache 图片解析（剪贴板复制用）', () => {
 
     it('pack 分区返回解码后的字节', async () => {
         const root = await makeDataDir()
-        const profileDir = join(root, 'pixiv', 'thumbs')
+        const profileDir = root
         const data = Buffer.from('webp-bytes')
         await putProfileImage({ profileDir, kind: 'thumb', key: 'k1', data, width: 8, height: 8 })
 
-        const resolved = await resolveCachedImage(root, secret, signCacheUrl(secret, 'thumb/k1'))
+        const resolved = await resolveCachedImage(
+            root,
+            secret,
+            signCacheUrl(secret, 'profile/thumb/k1'),
+        )
         expect(resolved?.path).toBeUndefined()
         expect(Buffer.from(resolved?.bytes ?? [])).toEqual(data)
     })
@@ -97,5 +107,86 @@ describe('pxcache 图片解析（剪贴板复制用）', () => {
         const root = await makeDataDir()
         const url = signCacheUrl(secret, 'profile/avatar/0123456789abcdef')
         expect(await resolveCachedImage(root, secret, url)).toBeNull()
+    })
+})
+
+describe('pxcache 资料 pack 协议直读（条件请求与内容版本）', () => {
+    it('首次读取返回字节与内容版本 ETag，再带 ETag 请求直接 304', async () => {
+        const root = await makeDataDir()
+        const data = Buffer.from('RIFF0000WEBPdata')
+        await putProfileImage({
+            profileDir: root,
+            kind: 'avatar',
+            key: 'k1',
+            data,
+            width: 8,
+            height: 8,
+        })
+
+        const first = await resolveCachedImageByKey(root, 'profile/avatar/k1', null)
+        expect(first?.status).toBe('ok')
+        if (!first || first.status !== 'ok') return
+        expect(first.source.bytes?.equals(data)).toBe(true)
+        expect(first.mime).toBe('image/webp')
+        expect(first.etag).toMatch(/^"[0-9a-f]+-\d+"$/)
+
+        const second = await resolveCachedImageByKey(root, 'profile/avatar/k1', first.etag ?? null)
+        expect(second).toEqual({
+            status: 'not-modified',
+            etag: first.etag,
+            mime: 'image/webp',
+        })
+    })
+
+    it('同键写入新内容后版本变化，旧 ETag 返回新字节', async () => {
+        const root = await makeDataDir()
+        await putProfileImage({
+            profileDir: root,
+            kind: 'cover',
+            key: 'k1',
+            data: Buffer.from('old-cover'),
+            width: 8,
+            height: 8,
+        })
+        const first = await resolveCachedImageByKey(root, 'profile/cover/k1', null)
+        if (!first || first.status !== 'ok') throw new Error('首次读取失败')
+        await putProfileImage({
+            profileDir: root,
+            kind: 'cover',
+            key: 'k1',
+            data: Buffer.from('new-cover-bytes'),
+            width: 8,
+            height: 8,
+        })
+        const next = await resolveCachedImageByKey(root, 'profile/cover/k1', first.etag ?? null)
+        expect(next?.status).toBe('ok')
+        if (!next || next.status !== 'ok') return
+        expect(next.source.bytes?.toString()).toBe('new-cover-bytes')
+        expect(next.etag).not.toBe(first.etag)
+    })
+
+    it('索引命中后内存缓存生效，pack 字节不可读时自愈删除索引行', async () => {
+        const root = await makeDataDir()
+        await putProfileImage({
+            profileDir: root,
+            kind: 'thumb',
+            key: 'k1',
+            data: Buffer.from('thumb-bytes'),
+            width: 8,
+            height: 8,
+        })
+        const ok = await resolveCachedImageByKey(root, 'profile/thumb/k1', null)
+        expect(ok?.status).toBe('ok')
+        // 外部删除 pack：读取失败后清掉索引行，下一次请求按未命中返回 null。
+        await invalidateFdPool()
+        await rm(join(root, 'cache', 'pixiv', 'pixiv.medium.pack'), { force: true })
+        expect(await resolveCachedImageByKey(root, 'profile/thumb/k1', null)).toBeNull()
+        expect(await resolveCachedImageByKey(root, 'profile/thumb/k1', null)).toBeNull()
+    })
+
+    it('非法或越界缓存键不命中任何 pack', async () => {
+        const root = await makeDataDir()
+        expect(await resolveCachedImageByKey(root, 'profile/avatar/../secret', null)).toBeNull()
+        expect(await resolveCachedImageByKey(root, 'profile/other/k1', null)).toBeNull()
     })
 })

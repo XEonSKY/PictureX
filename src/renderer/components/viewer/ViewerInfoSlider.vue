@@ -124,6 +124,7 @@ html[data-visuals='performance'] .info-tabs {
     cursor: pointer;
     font: inherit;
     font-size: var(--px-font-size-12);
+    line-height: 18px;
     font-weight: 600;
     white-space: nowrap;
     transition:

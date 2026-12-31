@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import PixivBulkBar from './PixivBulkBar.vue'
 import PixivGridView from './PixivGridView.vue'
 import { usePixivSelection } from '../lib/pixiv-selection'
@@ -30,8 +30,6 @@ const props = defineProps<{
 const emit = defineEmits<{
     /** 打开作品查看器：带上当前可见队列与点击项下标 */
     select: [request: PixivWorkOpenRequest]
-    /** 完整总数变化 */
-    total: [count: number]
 }>()
 
 /** 滚动容器。 */
@@ -155,8 +153,6 @@ async function onSeek(index: number): Promise<void> {
     startIndex.value = Math.max(0, index)
 }
 
-watch(total, (value) => emit('total', value))
-
 onMounted(() => {
     void reloadData()
 })
@@ -165,8 +161,7 @@ onMounted(() => {
 <template>
     <section class="local" :aria-label="t('pixiv.works')">
         <div class="local__toolbar">
-            <span class="local__count px-numeric">{{ total }}</span>
-            <!-- 本地作品已落盘，批量条只保留收藏与清空，不再提供下载。 -->
+            <!-- 总数已由作者/标签资料卡展示，这里不再重复；本地作品已落盘，批量条只保留收藏与清空。 -->
             <PixivBulkBar
                 :selectable-count="items.length"
                 @select-all="selectAll"
@@ -229,20 +224,11 @@ onMounted(() => {
     padding-inline: var(--px-page-gutter);
 }
 
-.local__count {
-    padding: 0 var(--px-space-8);
-    border-radius: var(--px-radius-8);
-    background: var(--px-color-bg-2);
-    color: var(--px-color-text-3);
-    font-size: var(--px-font-size-12);
-    font-variant-numeric: tabular-nums;
-    line-height: 20px;
-}
-
 .local__alert {
     margin: 0;
     color: var(--px-color-danger-fg);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 
 .local__scroll {
@@ -279,5 +265,6 @@ onMounted(() => {
 .local__tail-text {
     color: var(--px-color-text-3);
     font-size: var(--px-font-size-12);
+    line-height: 18px;
 }
 </style>

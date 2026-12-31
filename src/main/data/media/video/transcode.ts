@@ -50,8 +50,8 @@ export interface VideoTranscodeLogger {
 
 /** 转码队列参数。 */
 export interface VideoTranscodeQueueOptions {
-    /** ffmpeg 可执行文件路径 */
-    readonly ffmpegPath: string
+    /** ffmpeg 可执行文件路径，或首次转码时才解析的惰性函数（避免启动期 spawnSync） */
+    readonly ffmpegPath: string | (() => string)
     /** 同时运行的转码进程数上限，默认 1：转码吃满 CPU，多路并行会让渲染进程卡顿 */
     readonly maxConcurrent?: number
     /** 默认视频编码器，默认软件编码 */
@@ -161,10 +161,10 @@ const MAX_TRANSCODE_JOBS = 200
  * 视频转码队列。
  *
  * 同一缓存键只有一个任务；并发请求直接复用进行中的任务。
- * 队列串行执行，避免多路 x264 抢占全部核心。硬件编码失败时自动用软件编码重跑一次。
+ * 队列串行执行，避免多路视频编码抢占全部核心。首选编码器失败时自动用软件编码重跑一次。
  */
 export class VideoTranscodeQueue {
-    private readonly ffmpegPath: string
+    private readonly ffmpegPath: string | (() => string)
     private readonly maxConcurrent: number
     private readonly encoder: VideoEncoderChoice
     private readonly logger: VideoTranscodeLogger | undefined
@@ -512,7 +512,9 @@ export class VideoTranscodeQueue {
         })
         let child: ChildProcess
         try {
-            child = this.spawnProcess(this.ffmpegPath, args, {
+            const ffmpegBinary =
+                typeof this.ffmpegPath === 'function' ? this.ffmpegPath() : this.ffmpegPath
+            child = this.spawnProcess(ffmpegBinary, args, {
                 windowsHide: true,
                 stdio: ['ignore', 'pipe', 'pipe'],
             })
@@ -581,12 +583,12 @@ export class VideoTranscodeQueue {
                 }
                 return
             }
-            if (!isFallback && encoder.hardware) {
-                // 硬件编码不可用属于可恢复失败：清掉半成品，用软件参数重跑一次。
+            if (!isFallback && encoder.name !== softwareEncoder.name) {
+                // 硬件编码器或其它软件候选不可用属于可恢复失败：清掉半成品，用兜底软件编码重跑一次。
                 // 进度不回退：job.processedMs 只增不减，重跑后继续往上走。
                 this.removeTempQuietly(job)
                 this.logger?.warn(
-                    `硬件编码 ${encoder.name} 转码失败，回退到 ${softwareEncoder.name} 软件编码`,
+                    `编码器 ${encoder.name} 转码失败，回退到 ${softwareEncoder.name} 软件编码`,
                     { exitCode: code, detail: stderr.trim().split(/\r?\n/).slice(-1)[0] ?? '' },
                 )
                 this.spawnAttempt(job, softwareEncoder, true)
